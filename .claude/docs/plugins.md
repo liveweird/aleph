@@ -1734,11 +1734,12 @@ function that returns it, the constant, or the function that runs it.
 | one whole statement, given to Exposed's `exec` where it is written, or as a `val` or constant of the file | exact | `exec()` |
 | any other that reads as SQL | possible: nothing shows that it is run | `SQL()` |
 
-- **Whose `exec`:** the one that the platform links to Exposed for certain. Or, in a file that imports Exposed and where
-  it leads to nothing else, one on `TransactionManager.current()`, or with nothing before it: in a block of
-  `suspendTransaction` or `transaction`, or in none that may have another receiver (`client.apply { exec("…") }` is
-  possible only). Which functions of Kotlin give their block none is a list (`forEach`, `let`, `use` and so on); a block
-  of a function that is not on it makes the row possible.
+- **Whose `exec`:** the one that the platform links to Exposed for certain. Or, where it leads to nothing else, one on
+  `TransactionManager.current()`, or with nothing before it in a transaction: what is around it first and has a
+  receiver is a block of `transaction`, `suspendTransaction` or another such function that the file imports from Exposed,
+  or a function that adds to one of Exposed's transactions (`fun R2dbcTransaction.x()`). Blocks of some functions of
+  Kotlin that bring no receiver are passed over (`forEach`, `let`, `use` and so on, a list). In any other block, as in
+  `client.apply { exec("…") }` or a wrapper of the program (`dbQuery { exec("…") }`), the row is possible only.
 - **Which table:** only one that an object of Exposed declares, found as for every query ("From a name to a table").
   Main code means no table of a test where another has the name. A name that no table has is listed with the
   unresolved names only for a text that is run for certain; of any other it may be no SQL at all.
@@ -1863,7 +1864,8 @@ system or a word that it does not know stands where a table does, which gives a 
 **A piece of SQL** (`names_in_piece`, for the plain SQL of Kotlin code). Beside one statement it may be the queries of a
 `with` (`a as (select …), b as (…)`), start with a join or `from`, or be a condition whose subqueries are read, and it may
 close more or less than it opens. To be no sentence, a text that is not seen to be run needs `select`, `from`, `join`,
-`into`, `update` or `with` in capitals, a subquery, `=`, `*`, or a `?` that stands alone; `update t` without `set` names
+`into`, `update` or `with` in capitals, or a sign of SQL: `=`, `*`, `<`, `>`, a `?` that stands alone, a subquery,
+`into t (`, `values (`, or a call before `from`; `update t` without `set` names
 nothing. What the program puts in hides the letters beside it: `text_$x` is no name, `from $x join t` names `t`. Behind a
 table it may be an `order by`, so what follows a comma then is no table (`from t $order, status`).
 

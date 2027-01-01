@@ -16,6 +16,8 @@ priv const TRANSACTIONS: [str; 7] = [
     "inTopLevelSuspendTransaction", "inTopLevelTransaction", "newSuspendedTransaction", "suspendTransaction",
     "suspendTransactionAsync", "suspendedTransactionAsync", "transaction",
 ]
+/// Exposed's transactions, as what a function adds to.
+priv const TRANSACTION_TYPES: [str; 3] = ["JdbcTransaction", "R2dbcTransaction", "Transaction"]
 /// Functions of Kotlin whose block has no receiver, or one that runs no SQL.
 priv const PLAIN: [str; 36] = [
     "all", "also", "any", "associate", "associateBy", "associateWith", "async", "collect", "coroutineScope", "filter",
@@ -66,55 +68,85 @@ pub fn Texts.prepare(mut t: Texts, elements: [aleph.core.Element]) {
     }
 }
 
-priv fn imports_library(facts: aleph.core.FileFacts) -> bool {
-    for one in facts.imports {
-        if "${std.text.join(one.path, ".")}.".starts_with(LIBRARY) { return true }
-    }
-    false
+/// What a file imports from Exposed: the names, and whether everything of a package of its transactions.
+priv struct Imported {
+    names: std.BTreeSet<str>,
+    transactions: bool,
 }
 
+priv fn imported_of(facts: aleph.core.FileFacts) -> Option<Imported> {
+    let out = Imported { names: std.BTreeSet.new(), transactions: false }
+    let found = false
+    for one in facts.imports {
+        if one.path.len() == 0 || !"${std.text.join(one.path, ".")}.".starts_with(LIBRARY) { continue }
+        found = true
+        let last = one.path[one.path.len() - 1].clone()
+        if one.is_wildcard {
+            if last == "transactions" { out.transactions = true }
+        } else if one.alias == "" {
+            let _ = out.names.insert(last)
+        }
+    }
+    if found { .Some(out) } else { .None }
+}
+
+priv fn Imported.has(i: Imported, name: str) -> bool { i.transactions || i.names.contains(name) }
+
 /// Whether the value of a term is `TransactionManager.current()`, the transaction that the code runs in.
-priv fn is_current(facts: aleph.core.FileFacts, term: u64) -> bool {
+priv fn is_current(facts: aleph.core.FileFacts, imported: Imported, term: u64) -> bool {
     if term >= facts.terms.len() || facts.terms[term].sort != .Call || facts.terms[term].name != "current" { return false }
     let .Some(on) = facts.terms[term].of else { return false }
     if on >= facts.terms.len() || facts.terms[on].sort != .Name || facts.terms[on].name != MANAGER { return false }
-    for one in facts.imports {
-        let path = std.text.join(one.path, ".")
-        if one.alias == "" && path.starts_with(LIBRARY) && path.ends_with(".$MANAGER") { return true }
-    }
-    false
+    imported.has(MANAGER)
 }
 
-/// Whether a call with nothing before it, written in `scope`, is one of the transaction's: no block around it may
-/// have another receiver, up to that of a transaction or the function that holds it.
-priv fn in_transaction(facts: aleph.core.FileFacts, scope: u64) -> bool {
+/// Whether a written type is a transaction of Exposed.
+priv fn is_transaction(facts: aleph.core.FileFacts, imported: Imported, at: u64) -> bool {
+    if at >= facts.types.len() || facts.types[at].name.len() == 0 { return false }
+    let name = facts.types[at].name[facts.types[at].name.len() - 1].clone()
+    let known = for one in TRANSACTION_TYPES { if name == one { break true } } else { false }
+    if !known { return false }
+    if facts.types[at].name.len() > 1 { return std.text.join(facts.types[at].name, ".").starts_with(LIBRARY) }
+    imported.names.contains(name)
+}
+
+/// Whether a call with nothing before it, written in `scope`, is one of the transaction's: what is around it
+/// first and has a receiver is a block of Exposed's that runs in a transaction, or a function that adds to one.
+priv fn in_transaction(facts: aleph.core.FileFacts, imported: Imported, scope: u64) -> bool {
     let at = scope
     for _ in 0..MOST_BLOCKS {
-        if at >= facts.scopes.len() || facts.scopes[at].declaration is .Some(_) { return true }
+        if at >= facts.scopes.len() { return false }
+        if facts.scopes[at].declaration is .Some(declared) {
+            if declared >= facts.shapes.len() { return false }
+            if facts.shapes[declared].receiver is .Some(to) { return is_transaction(facts, imported, to) }
+            // What a type takes over may have the name.
+            if facts.shapes[declared].supertypes.len() > 0 { return false }
+        }
         if facts.scopes[at].receiver is .Some(receiver) {
             if receiver >= facts.terms.len() { return false }
             let .Some(held) = facts.terms[receiver].of else { return false }
             if held >= facts.terms.len() { return false }
             let name = facts.terms[held].name.clone()
-            for one in TRANSACTIONS { if name == one { return true } }
+            for one in TRANSACTIONS {
+                if name == one { return facts.terms[held].of is .None && imported.has(one) }
+            }
             let plain = for one in PLAIN { if name == one { break true } } else { false }
             if !plain { return false }
         }
-        let .Some(parent) = facts.scopes[at].parent else { return true }
-        at = parent
+        at = facts.scopes[at].parent ?? return false
     }
     false
 }
 
-/// The references whose call runs the text that it is given, for Exposed. `exec` is a member of the transaction
-/// that code inside `suspendTransaction { .. }` has around it, which the platform does not know: in a file that
-/// imports Exposed, one with nothing written before it, in no block of another receiver, or one on
-/// `TransactionManager.current()`, that leads to nothing else, is Exposed's. One that is called on something else is where the platform links it there for certain.
+/// The references whose call runs the text that it is given, for Exposed. The platform does not know the `exec` of
+/// the transaction that code inside `suspendTransaction { .. }` has around it. One that leads to nothing else is
+/// Exposed's where it is called on `TransactionManager.current()`, or on nothing in a transaction
+/// ([[in_transaction]]). Any other is where the platform links it there for certain.
 priv fn Texts.called(
     t: Texts, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution,
 ) -> std.BTreeSet<u64> {
     let out: std.BTreeSet<u64> = std.BTreeSet.new()
-    if !imports_library(facts) { return out }
+    let .Some(imported) = imported_of(facts) else { return out }
     let given: std.BTreeSet<u64> = std.BTreeSet.new()
     for one in facts.written { for r in one.given_to { let _ = given.insert(r) } }
     for one in facts.passed { if one.text is .Joined(_) { let _ = given.insert(one.reference) } }
@@ -123,7 +155,7 @@ priv fn Texts.called(
         let .Some(term) = facts.references[r].term else { continue }
         if term >= facts.terms.len() { continue }
         let on = facts.terms[term].of
-        let meant = if on is .Some(value) { is_current(facts, value) } else { in_transaction(facts, facts.terms[term].scope) }
+        let meant = if on is .Some(value) { is_current(facts, imported, value) } else { in_transaction(facts, imported, facts.terms[term].scope) }
         if meant { let _ = out.insert(r) }
     }
     for link in resolved.links {

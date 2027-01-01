@@ -145,3 +145,21 @@ class More {
         exec("SELECT * FROM text_teams")
     }
 }
+
+// A transaction of something else, and a function that adds to something else.
+fun foreign(client: Client) {
+    client.transaction { exec("DELETE FROM text_teams") }
+}
+
+fun Client.extension() {
+    exec("DELETE FROM text_teams")
+}
+
+// Nothing shows whose transaction this is, nor that there is one.
+suspend fun wrapped() = dbQuery { exec("DELETE FROM text_teams") }
+
+class Taking : Client() {
+    fun inherited() = exec("DELETE FROM text_teams")
+}
+
+fun inner() = "select count(id) from text_teams"

@@ -179,7 +179,7 @@ priv struct Reading {
     refused: bool,
     /// The text may be a piece of a statement, and the program may put things into it.
     piece: bool,
-    /// One of its words is in capitals, as SQL is often written and a sentence is not.
+    /// One of its words is in capitals, as SQL is often written and a sentence is not, or it is run as SQL.
     capitals: bool,
     /// What is put in may be a query of a `with`, which then hides a table of its name, or the text is not whole:
     /// what it names is not certain.
@@ -626,6 +626,7 @@ priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
     let word = tokens[at].folded.clone()
     // `update` before `set`: a join there is MySQL's update of several tables.
     let changing = r.frame.verb == .Update && !r.frame.set_seen
+    if word == "select" || word == "values" { r.frame.body_seen = true }
     if word == "from" {
         if !compares(tokens, at) { r.source() }
     } else if word == "join" || (word == "straight_join" && (changing || r.frame.list == .Reads)) {
@@ -649,8 +650,6 @@ priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
         let then = word_at(tokens, at + 2)
         if (next == "portion" && then == "of") || (next == "system_time" && then == "from") { r.refused = true }
         r.frame.list = .Over
-    } else if word == "select" || word == "values" {
-        r.frame.body_seen = true
     } else if word == "with" {
         // `insert into t with x as (..) select`: the query that is inserted has queries of its own.
         if r.frame.verb == .Insert && starts_with_at(tokens, at) {
@@ -804,16 +803,27 @@ pub struct Piece {
     pub whole: bool,
 }
 
-/// Whether the text has a sign that is SQL's and no sentence's: a comparison, a `*`, a subquery, or a parameter
-/// that stands alone.
+/// Whether the text has a sign that is SQL's and no sentence's: a comparison, a `*`, a subquery, the columns or
+/// the values of an `insert`, a function that is called before `from`, or a parameter that stands alone.
 priv fn has_sql_sign(text: str, tokens: [Token]) -> bool {
     for i in 0..tokens.len() {
         if tokens[i].sort == .Open && word_at(tokens, i + 1) == "select" { return true }
+        if word_at(tokens, i) == "values" && is_sign(tokens, i + 1, .Open) { return true }
+        if word_at(tokens, i) == "into" && is_word_at(tokens, i + 1) {
+            let (_, end, _) = name_at(tokens, i + 1)
+            if is_sign(tokens, end, .Open) { return true }
+        }
     }
-    if text.contains("=") || text.contains("*") { return true }
+    if text.contains("=") || text.contains("*") || text.contains(" < ") || text.contains(" > ") { return true }
     let bytes: [u8] = text
     for i in 1..bytes.len() {
         if bytes[i] == '?' && (bytes[i - 1] == ' ' || bytes[i - 1] == '(' || bytes[i - 1] == ',') { return true }
+    }
+    // `select count(id) from`, where the parenthesis touches its word.
+    let before = folded(text).replace("\n", " ").split(" from ")[0].clone()
+    let start: [u8] = before
+    for i in 1..start.len() {
+        if start[i] == '(' && start[i - 1] >= 'a' && start[i - 1] <= 'z' { return before.contains("select ") }
     }
     false
 }
@@ -837,7 +847,7 @@ pub fn names_in_piece(text: str, run: bool) -> Option<Piece> {
     let first = start
     let r = Reading.new(.Sql)
     r.piece = true
-    r.capitals = capitals
+    r.capitals = capitals || run
     while is_sign(tokens, first, .Open) || is_sign(tokens, first, .Gap) {
         if is_sign(tokens, first, .Gap) { r.unsure = true }
         first += 1
