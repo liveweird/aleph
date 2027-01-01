@@ -10,6 +10,37 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.19.0",
+    date: "2027-01-01",
+    en: `**Fewer gaps in which code reads and writes a table**
+
+- **\`EntityManager\` of Jakarta Persistence.** \`find\`, \`getReference\`, \`refresh\`, \`persist\`, \`merge\` and \`remove\` lead to
+  the table of the entity.
+- **Queries held in constants.** A query that is a constant of the same file, or is put together from such constants, is
+  read like one written in the call. Only the names of tables are kept, never the text.
+- **Kotlin repositories.** A call of \`save(x)\` leads to the table also where an unrelated interface declares \`save\`, and a
+  bare \`find(..)\` inside a repository of Panache does too. So do calls on the name of an entity, such as
+  \`Hero.findById(1)\`.
+- **More links between Kotlin code.** A function that a class inherits from a library and calls without a receiver now leads
+  to that class, instead of being listed as unresolved.
+
+Aleph leaves out what it is not sure of, or marks it as a candidate. Projects need to be indexed again to get the new links.`,
+    pl: `**Mniej luk w tym, który kod czyta i zapisuje tabelę**
+
+- **\`EntityManager\` z Jakarta Persistence.** \`find\`, \`getReference\`, \`refresh\`, \`persist\`, \`merge\` i \`remove\` prowadzą
+  do tabeli encji.
+- **Zapytania trzymane w stałych.** Zapytanie, które jest stałą z tego samego pliku albo jest z takich stałych złożone, jest
+  czytane tak samo jak zapisane w wywołaniu. Zapamiętywane są tylko nazwy tabel, nigdy sam tekst.
+- **Repozytoria w Kotlinie.** Wywołanie \`save(x)\` prowadzi do tabeli także wtedy, gdy \`save\` deklaruje niezwiązany
+  interfejs, podobnie jak samo \`find(..)\` wewnątrz repozytorium Panache. Tak samo wywołania na nazwie encji, na przykład
+  \`Hero.findById(1)\`.
+- **Więcej linków w kodzie Kotlina.** Funkcja, którą klasa dziedziczy z biblioteki i wywołuje bez odbiorcy, prowadzi teraz do
+  tej klasy, zamiast trafiać do nierozwiązanych nazw.
+
+Aleph pomija to, czego nie jest pewien, albo oznacza to jako kandydata. Projekty trzeba zindeksować ponownie, żeby pojawiły się
+nowe linki.`,
+  },
+  {
     version: "0.18.0",
     date: "2026-12-31",
     en: `**Which code reads and writes a table**
