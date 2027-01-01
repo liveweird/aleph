@@ -26,6 +26,8 @@ test "a call of what a repository takes over reads or writes the table of its en
                 "onThis -> apps spring.reads_table Exact findById()",
                 "parameter -> apps spring.writes_table Exact deleteAll()",
                 "inLambda -> apps spring.writes_table Exact delete()",
+                // A method reference is a row as a call is.
+                "reference -> apps spring.writes_table Exact delete()",
                 // A query of the same declaration that reads the same table is in the same row.
                 "twice -> apps spring.reads_table Exact query(), findAll()",
                 "everything -> namespaces spring.reads_table Exact @Query",
@@ -68,6 +70,58 @@ test "a bare call that an extension around may be meant by is no call of what a 
         // `delete` is a member extension of the class around; `deleteAll` is not, and shows that the
         // repository is one.
         assert found.rows == ["clear -> extended_orders spring.writes_table Exact deleteAll()"]
+    }
+}
+
+test "a method reference to what a repository takes over reads or writes as a call of it does" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "repositories_entities")?, java_query(mut tools, "repositories")?,
+                java_query(mut tools, "repository_references")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            // Those of the methods of the repositories themselves are told above.
+            let holders: Vec<str> = [
+                "field", "onThis", "parameter", "both", "declared", "audit", "noTable", "lookalikes", "called",
+                "referred",
+            ]
+            let rows: Vec<str> = []
+            for row in found.rows {
+                if holders.contains(row.split(" ")[0]) { rows.push(row.clone()) }
+            }
+            assert rows == sorted([
+                "field -> apps spring.writes_table Exact save()",
+                "onThis -> apps spring.reads_table Exact count()",
+                "onThis -> items spring.writes_table Exact save()",
+                "parameter -> apps spring.writes_table Exact deleteById()",
+                "parameter -> apps spring.reads_table Exact findById()",
+                "both -> apps spring.writes_table Exact delete(), deleteAll()",
+                // `everything`, `findAll` and `save` are declared: only what is taken over is told.
+                "declared -> namespaces spring.writes_table Exact deleteById()",
+                "audit -> audits spring.reads_table Candidate count()",
+                // None for `lookalikes`, and none for `called` and `referred`: what is asked of the type above
+                // the repository is told by neither a call nor a reference.
+            ])
+            // `Dog` is mapped and has no table of its own.
+            assert found.untold == 1 && found.missing == []
+        }
+    }
+}
+
+test "in Kotlin a method reference is told as a call, and no reference to a property or a class" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([kotlin_query(mut tools, "repository_references")?])
+        // None for `bare`: the platform links no reference with nothing before it to the repository.
+        assert found.rows == sorted([
+            "clear -> k_seats spring.writes_table Exact deleteById()",
+            "field -> k_seats spring.writes_table Exact save()",
+            "onThis -> k_seats spring.reads_table Exact count()",
+        ])
+        assert found.untold == 0 && found.missing == []
     }
 }
 
