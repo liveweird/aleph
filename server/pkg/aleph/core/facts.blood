@@ -540,6 +540,28 @@ pub const MAX_TEXT_JOINS: u64 = 1_024
 /// escapes and indents make a literal longer than the text it writes.
 pub const MAX_WRITTEN_TEXT: u64 = 65_536
 
+/// The most constants that one text is put together through, one inside another.
+pub const MAX_CONSTANT_DEPTH: u64 = 4
+
+/// A part of a text that is put together of texts and of what names read. What it holds is held as what
+/// an annotation is given is ([[Given]]).
+@derive(Eq)
+pub enum TextPiece {
+    /// What the source writes there, as the program gets it.
+    Text(str)
+    /// The reference that reads a value there, by its place in the list.
+    Named(u64)
+}
+
+impl Show for TextPiece {
+    fn show(piece: Self, mut s: str) {
+        match piece {
+            .Text(_) => s.push("Text"),
+            .Named(_) => s.push("Named"),
+        }
+    }
+}
+
 /// One thing an annotation, the constructor of a supertype or a call is given.
 ///
 /// It is text of the repository and may hold a secret, as a default does. So it lives only while its
@@ -557,6 +579,9 @@ pub enum Given {
     Truth(bool)
     /// Anything else, or over a bound.
     Unread
+    /// Texts and names with `+` between them, told only of what a framework asked for and only where the
+    /// file declares a constant of one of the names ([[Constant]]).
+    Joined(Vec<TextPiece>)
 }
 
 impl Show for Given {
@@ -566,6 +591,7 @@ impl Show for Given {
             .Name(_) => s.push("Name"),
             .Truth(_) => s.push("Truth"),
             .Unread => s.push("Unread"),
+            .Joined(_) => s.push("Joined"),
         }
     }
 }
@@ -616,6 +642,20 @@ pub struct Passed {
     /// Where it names a class and nothing else, as a class literal does: the written type, by its place in
     /// `types`.
     pub class: Option<u64> = .None,
+}
+
+/// A value of the file that is written with its text where it is declared and cannot change. Told only
+/// where a call or annotation of the file that a framework asked for writes its name, or a constant told so
+/// does. What it holds is held as what an annotation is given is ([[Given]]).
+@derive(Eq, Show)
+pub struct Constant {
+    /// Its place in `FileFacts.declarations`.
+    pub declaration: u64,
+    /// `Text` or `Joined`.
+    pub text: Given,
+    /// Whether the compiler puts its value where another constant names it, so that the order in which
+    /// the two get their values does not matter.
+    pub inlined: bool,
 }
 
 /// What the frameworks ask the readers to tell beyond what they tell of every file: names, and no more.
@@ -691,6 +731,9 @@ pub struct FileFacts {
     pub handed: Vec<Handed> = [],
     /// What the calls that a framework asked for are given first, in the order of their references.
     pub passed: Vec<Passed> = [],
+    /// The constants of the file that what is asked for leads to by its name, in the order of their
+    /// declarations.
+    pub constants: Vec<Constant> = [],
     /// The calls that were asked for and the values of annotations that were not read as they would have
     /// been, past [[MAX_ASKED_PER_FILE]].
     pub untold_texts: u64 = 0,
