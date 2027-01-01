@@ -23,6 +23,13 @@ Each scenario runs once per colour scheme, light and dark, with axe on the WCAG 
 1. An administrator opens each page, the repository list among them, and the user list with its filters.
    - *Expected*: no violation.
 
+## Scenario: the page of the tables passes axe in the <scheme> scheme
+
+1. An administrator opens the tables of the `tables` repository, chooses `users`, opens the declarations of a file and
+   the same as a table, keeps the tables of one package, looks at how they relate, and opens the tables of `hub`, which
+   has none.
+   - *Expected*: no violation in any of the five.
+
 ## Scenario: the dialogs and menus pass axe in the <scheme> scheme
 
 1. An administrator opens the one-time password dialog, a row's menu, the delete and reset confirmations, the dialog

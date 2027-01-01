@@ -1,13 +1,15 @@
 // Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA. And that a name
 // which is a link looks like one, which only a browser can say: the style sheet draws the line under it.
-import { sharedRepository } from "../contract/support.mjs";
+import { hubRepository, sharedRepository, tablesRepository } from "../contract/support.mjs";
 import { accountMenu, closeDialog, dialog, expect, expectScheme, fillSignIn, findUser, newUser, rowAction, scan, test, unique } from "./helpers";
 
 let shared: { id: number };
+let shop: { id: number };
+let tableless: { id: number };
 
 test.beforeAll(async () => {
   test.setTimeout(90_000);
-  shared = await sharedRepository();
+  [shared, shop, tableless] = await Promise.all([sharedRepository(), tablesRepository(), hubRepository()]);
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -69,6 +71,38 @@ for (const scheme of ["light", "dark"] as const) {
 
     await findUser(page, user.name);
     await scan(page, "the user list with a filter");
+  });
+
+  test(`the page of the tables passes axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
+    test.slow(); // five scans
+    const page = await newDevice({ colorScheme: scheme, storageState: adminState });
+
+    await page.goto(`/repositories/${shop.id}/tables`);
+    await expectScheme(page, scheme);
+    const matrix = page.getByRole("table", { name: /^Who uses which table\./ });
+    await expect(matrix).toBeVisible();
+    await scan(page, "who uses the tables");
+
+    // With a table chosen, the declarations of a file that may use it open, and the same as a table.
+    await matrix.getByRole("link", { name: "users", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "The chosen table" });
+    await panel.getByRole("button", { name: "Declarations in Report.kt" }).click();
+    await expect(panel.getByText("SQL()")).toBeVisible();
+    await page.getByRole("button", { name: "The same as a table" }).click();
+    await expect(page.getByRole("table", { name: "Tables and who uses them" })).toBeVisible();
+    await scan(page, "a chosen table and the list");
+
+    await matrix.getByRole("link", { name: "report", exact: true }).click();
+    await expect(page.getByText("Only the tables that report uses.")).toBeVisible();
+    await scan(page, "the tables of one package");
+
+    await page.getByRole("radiogroup", { name: "Picture" }).getByText("How they relate", { exact: true }).click();
+    await expect(page.getByRole("group", { name: /^Relations between tables\./ })).toBeVisible();
+    await scan(page, "how the tables relate");
+
+    await page.goto(`/repositories/${tableless.id}/tables`);
+    await expect(page.getByText(/^No table was found in the code\./)).toBeVisible();
+    await scan(page, "a repository without tables");
   });
 
   test(`the dialogs and menus pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
