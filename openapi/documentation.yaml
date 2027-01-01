@@ -1102,6 +1102,81 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/tables:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [revisions]
+      operationId: getTables
+      summary: The tables of a revision, who uses them and how they relate
+      description: |
+        Any signed-in user. The tables of a database that the code declares, with the packages that hold or use them,
+        how many declarations of each package read and write each, and the relations that refer from one to another.
+        A package is one qualified name in one module, so the code and the tests of a package are one.
+
+        Only what is written in the code is here: a table that only a migration creates is not, and a use is told only
+        where the code was understood (`getElement` gives `referencesRead`). A dependency of certainty `CANDIDATE` is
+        a possible use and is counted apart.
+
+        With `test` the tables, their uses and their relations are only those of test code, or only those of the rest.
+        So with `test=true` a test's use of a table that is no test code is not here; `getTableUses` gives it.
+
+        The answer is bounded and says what it left out: `tables` are the `limit` most connected of `totalTables`, and
+        `packages`, `uses` and `relations` are about these. A revision that is not there, or not readable, is `404`.
+      parameters:
+        - $ref: '#/components/parameters/TestFilter'
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 2000, default: 1000 }
+          description: The most `tables` to answer with.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tables' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/revisions/{id}/elements/{elementId}/table-uses:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - $ref: '#/components/parameters/ElementId'
+    get:
+      tags: [revisions]
+      operationId: getTableUses
+      summary: The declarations that read and write a table
+      description: |
+        Any signed-in user. Which functions and other declarations read and write the table, and where. One row is for
+        one declaration, one `access` and one `certainty`. The sure rows come first, then the possible ones
+        (`CANDIDATE`), each by package, path and line.
+
+        For an element that is no table the lists are empty. With `test` only the uses of test code are listed, or
+        only those of the rest.
+
+        The answer is bounded and says what it left out: `uses` are the first `limit` of `totalUses`. A revision that
+        is not there, or not readable, is `404`. So is an element the revision does not have.
+      parameters:
+        - $ref: '#/components/parameters/TestFilter'
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 2000, default: 1000 }
+          description: The most `uses` to answer with.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableUses' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /api/v1/revisions/{id}/co-changes:
     parameters:
       - $ref: '#/components/parameters/ResourceId'
@@ -2312,7 +2387,7 @@ components:
 
     ElementKind:
       type: object
-      required: [kind, plugin, label, category, external]
+      required: [kind, plugin, label, category, external, table]
       properties:
         kind: { type: string, description: 'The kind id, `<plugin>.<word>`.' }
         plugin: { type: string }
@@ -2321,6 +2396,7 @@ components:
           description: The kind in the words of its language, for a person, such as `enum class`.
         category: { $ref: '#/components/schemas/ElementCategory' }
         external: { type: boolean, description: Elements of this kind are declared outside the repository. }
+        table: { type: boolean, description: Elements of this kind are tables of a database. }
 
     DependencyKind:
       type: object
@@ -3018,6 +3094,138 @@ components:
           description: |
             The qualified name of the module that holds it, which tells two packages of one name apart. Text from the
             repository. Absent where no module does.
+
+    Tables:
+      type: object
+      required: [tables, packages, uses, relations, totalTables, truncated]
+      properties:
+        tables:
+          type: array
+          maxItems: 2000
+          description: The most connected tables, by id.
+          items: { $ref: '#/components/schemas/TableSummary' }
+        packages:
+          type: array
+          description: The packages that hold `tables` or are named in `uses`, by name.
+          items: { $ref: '#/components/schemas/GroupedPackage' }
+        uses:
+          type: array
+          maxItems: 50000
+          description: |
+            Which packages read or write which of `tables`, the busiest first. At most 50000 are given: with that
+            many, others can be missing.
+          items: { $ref: '#/components/schemas/TableUseCount' }
+        relations:
+          type: array
+          maxItems: 20000
+          description: |
+            The relations that refer to one of `tables`, the sure ones first. One whose `fromTableId` would name a
+            table that is not among `tables` is left out. At most 20000 are given: with that many, others can be
+            missing.
+          items: { $ref: '#/components/schemas/TableRelation' }
+        totalTables: { type: integer, format: int64, minimum: 0, description: All tables that `test` lets through. }
+        truncated: { type: boolean, description: '`tables` holds fewer than `totalTables`.' }
+
+    TableSummary:
+      type: object
+      required: [id, name, packageId, holderId, holderName, fileId, path, line, test]
+      properties:
+        id: { type: integer, format: int32, minimum: 0, description: The id of the element that is the table. }
+        name: { type: string, description: 'Text from the repository. Two tables may have one name.' }
+        packageId: { type: integer, format: int32, minimum: 0, description: The id of one of `packages`. }
+        holderId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The declaration that the table is written in, such as its class or object.
+        holderName: { type: string, description: Text from the repository. }
+        fileId: { type: integer, format: int32, minimum: 0 }
+        path: { type: string, description: Text from the repository. }
+        line: { type: integer, format: int32, minimum: 1 }
+        test: { type: boolean }
+
+    TableUseCount:
+      type: object
+      required: [tableId, packageId, reading, writing, possiblyReading, possiblyWriting]
+      description: |
+        The declarations of one package that use one table, each counted once for reads and once for writes. One that
+        surely reads it counts in `reading`, one that only possibly does in `possiblyReading`; so with writing.
+      properties:
+        tableId: { type: integer, format: int32, minimum: 0 }
+        packageId: { type: integer, format: int32, minimum: 0 }
+        reading: { type: integer, format: int64, minimum: 0 }
+        writing: { type: integer, format: int64, minimum: 0 }
+        possiblyReading: { type: integer, format: int64, minimum: 0 }
+        possiblyWriting: { type: integer, format: int64, minimum: 0 }
+
+    TableRelation:
+      type: object
+      required: [toTableId, sourceId, sourceName, certainty]
+      properties:
+        toTableId: { type: integer, format: int32, minimum: 0, description: The table that is referred to. }
+        fromTableId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            The first table of what holds the source: of an entity its own table, or a secondary one where the code
+            does not tell its own. Absent where that has none, as a class that is mapped to no table of its own.
+        throughTableId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: 'A table that the source names itself, as a join table. Absent where it names none among `tables`.'
+        sourceId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The declaration with the relation, such as a field or a column.
+        sourceName: { type: string, description: Text from the repository. }
+        certainty: { $ref: '#/components/schemas/Certainty' }
+
+    TableUses:
+      type: object
+      required: [uses, packages, totalUses, truncated]
+      properties:
+        uses:
+          type: array
+          maxItems: 2000
+          items: { $ref: '#/components/schemas/TableUse' }
+        packages:
+          type: array
+          maxItems: 2000
+          description: The packages that hold the declarations of `uses`, by name.
+          items: { $ref: '#/components/schemas/GroupedPackage' }
+        totalUses: { type: integer, format: int64, minimum: 0, description: All rows that `test` lets through. }
+        truncated: { type: boolean, description: '`uses` holds fewer than `totalUses`.' }
+
+    TableAccess:
+      type: string
+      enum: [READS, WRITES]
+      description: '`READS` reads rows of the table, `WRITES` changes them.'
+
+    TableUse:
+      type: object
+      required: [sourceId, sourceName, sourceKind, packageId, fileId, path, access, certainty, places, lines, test]
+      properties:
+        sourceId: { type: integer, format: int32, minimum: 0, description: The declaration that uses the table. }
+        sourceName: { type: string, description: Text from the repository. }
+        sourceKind: { type: string, description: 'The exact kind of the declaration, see `listKinds`.' }
+        packageId: { type: integer, format: int32, minimum: 0, description: The id of one of `packages`. }
+        fileId: { type: integer, format: int32, minimum: 0 }
+        path: { type: string, description: Text from the repository. }
+        access: { $ref: '#/components/schemas/TableAccess' }
+        certainty: { $ref: '#/components/schemas/Certainty' }
+        places: { type: integer, format: int64, minimum: 1, description: How many places in the code use it so. }
+        lines:
+          type: array
+          maxItems: 20
+          description: The first of those places, by line.
+          items: { type: integer, format: int32, minimum: 1 }
+        note:
+          type: string
+          description: 'What the use rests on, as names of calls or annotations, such as `save()`.'
+        test: { type: boolean }
 
     GroupedFile:
       type: object

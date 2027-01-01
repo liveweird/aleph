@@ -58,6 +58,19 @@ pub struct ElementKind {
     /// Its code sets a type up, as a constructor's does. Such a callable is left out of the spread of
     /// scores, where almost all of them would say 0.
     pub sets_up: bool = false,
+    /// Its elements are tables of a database.
+    pub table: bool = false,
+}
+
+/// What a dependency on a table does to it.
+@derive(Eq, Show, Copy)
+pub enum TableUse {
+    /// The source reads rows of the table.
+    Reads
+    /// The source changes rows of the table.
+    Writes
+    /// The source, a relation, refers to the table from another one.
+    RefersTo
 }
 
 /// One idiomatic way to depend on something, such as `<plugin>.implements`.
@@ -65,6 +78,8 @@ pub struct ElementKind {
 pub struct DependencyKind {
     pub id: str,
     pub category: DependencyCategory,
+    /// For a dependency whose target is a table: what it does to it.
+    pub table_use: Option<TableUse> = .None,
 }
 
 @derive(Eq, Show, Copy)
@@ -248,6 +263,28 @@ pub struct Plugin {
     pub receiver_calls: Vec<str> = [],
 }
 
+/// The ids of the element kinds that are tables, in the order they are declared.
+pub fn table_kinds(plugins: [Plugin]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.table { ids.push(k.id.clone()) }
+        }
+    }
+    ids
+}
+
+/// The ids of the dependency kinds that do `wanted` to a table, in the order they are declared.
+pub fn table_use_kinds(plugins: [Plugin], wanted: TableUse) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in plugins {
+        for k in p.dependency_kinds {
+            if k.table_use == .Some(wanted) { ids.push(k.id.clone()) }
+        }
+    }
+    ids
+}
+
 /// An annotation type, by its full name, and the names of the values of it that are followed.
 @derive(Eq, Show)
 pub struct FollowedAnnotation {
@@ -266,6 +303,7 @@ pub fn validate(plugins: [Plugin]) -> Vec<str> {
     check_readers(plugins, mut problems)
     check_words(plugins, mut problems)
     check_asks(plugins, mut problems)
+    check_tables(plugins, mut problems)
     for p in plugins {
         let bases = bases_of(plugins, p.id)
         check_role(plugins, p, bases, mut problems)
@@ -274,6 +312,32 @@ pub fn validate(plugins: [Plugin]) -> Vec<str> {
     }
     check_reach(plugins, mut problems)
     problems
+}
+
+/// A table is a value of the repository inside what declares it. Rows are read and changed, which is
+/// access, and one table refers to another through wiring. Either needs a table to lead to.
+fn check_tables(plugins: [Plugin], mut problems: Vec<str>) {
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.table && (!(k.category is .Value) || k.external || k.at_top) {
+                problems.push("kind ${k.id} is a table, which is a value of the repository and not at the top")
+            }
+        }
+        for k in p.dependency_kinds {
+            let .Some(wanted) = k.table_use else { continue }
+            let (fits, does, category) = match wanted {
+                .Reads => (k.category is .Access, "reads", "Access"),
+                .Writes => (k.category is .Access, "writes", "Access"),
+                .RefersTo => (k.category is .Wiring, "refers to", "Wiring"),
+            }
+            if !fits { problems.push("kind ${k.id} ${does} a table, which only a dependency of ${category} does") }
+        }
+    }
+    if table_kinds(plugins).len() > 0 { return }
+    let uses: [TableUse; 3] = [.Reads, .Writes, .RefersTo]
+    for wanted in uses {
+        for kind in table_use_kinds(plugins, wanted) { problems.push("kind $kind is a use of a table, and no plugin declares one") }
+    }
 }
 
 /// A member whose type is asked for is named with its type, a dot between them, and a function with its

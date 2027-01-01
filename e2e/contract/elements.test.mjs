@@ -13,6 +13,8 @@ test("the kinds of every plugin are listed, to everybody", async () => {
   const { token } = await newSession();
   const { body } = await call("listKinds", { token, expect: 200 });
   assert.ok(body.elementKinds.length > 0 && body.dependencyKinds.length > 0);
+  const tables = body.elementKinds.filter((/** @type {{ table: boolean }} */ one) => one.table);
+  assert.deepEqual(tables.map((/** @type {{ kind: string }} */ one) => one.kind).sort(), ["exposed.table", "jakarta.table"]);
   await call("listKinds", { expect: 401 });
 });
 

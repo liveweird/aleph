@@ -57,6 +57,17 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     }
   });
 
+  // A table's own cell has a grey of its own (components/Tables.module.css).
+  it("the marks of the tables stand out against a cell, the table's own one included", () => {
+    const own = scheme === "light" ? "var(--mantine-color-gray-1)" : "var(--mantine-color-dark-5)";
+    for (const ink of ["var(--aleph-chart-bar)", "var(--aleph-table-write)"]) {
+      for (const surface of ["var(--mantine-color-body)", own]) {
+        const pair = [resolved(ink), resolved(surface)] as const;
+        expect(contrast(...pair), `${ink} ${pair[0]} on ${surface} ${pair[1]}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
   it("what is written on every shade of the code map is readable", () => {
     for (const shade of [0, 1, 2, 3, 4, 5]) {
       expectReadable(scheme, `var(--aleph-map-ink-${shade})`, `var(--aleph-map-${shade})`);

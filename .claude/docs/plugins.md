@@ -43,8 +43,8 @@ vocabulary is not fitted to the languages shipped.
 | `file_extensions` | The files it reads |
 | `file_names` | Where it claims files by name: the names, without the extension, that it takes among those with its extensions. A name ending in `*` stands for every longer one that starts so. Empty, it takes all |
 | `data_only` | Its files are data and no code: they name nothing, and nothing yet follows who uses what they declare (below) |
-| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in` and `sets_up` |
-| `dependency_kinds` | `id` and `category`. A language that declares none says that the names of its files are not read (below) |
+| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in`, `sets_up` and `table`, which marks a kind whose elements are tables of a database |
+| `dependency_kinds` | `id`, `category` and `table_use` ([Tables](#what-a-dependency-does-to-a-table)). A language that declares none says that the names of its files are not read (below) |
 | `syntax` | The parser tool, the stream format and its version |
 | `syntax.dialects` | For a language that needs more than one grammar: for each its name, parser tool, file extensions and change words |
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
@@ -133,6 +133,21 @@ labels it by the whole definition, not as "calls" only.
 
 Membership from outside is an `Extension` dependency, never a second parent.
 
+## What a dependency does to a table
+
+An element kind with `table` is a table of a database: `exposed.table` and `jakarta.table`. A dependency kind whose
+target is such a table says in `table_use` what it does to it. A category cannot say it: a read of a setting is `Access`
+to a value too, and injection is `Wiring`.
+
+| `table_use` | The source | Category | Shipped kinds |
+|---|---|---|---|
+| `Reads` | reads rows of the table | `Access` | `reads_table` of `exposed`, `jakarta`, `spring`, `jdbc` and `quarkus` |
+| `Writes` | changes rows of the table | `Access` | `writes_table` of the same five |
+| `RefersTo` | a relation: refers to the table from another one | `Wiring` | `exposed.joins`, `jakarta.joins` |
+
+The API reads both marks when it is asked (`getTables`, `getTableUses`), so nothing of them is stored: a revision that
+is already indexed answers by them, and no plugin version changes.
+
 ## Naming kinds
 
 - An id is the plugin's id, a dot and a word in lower case with underscores.
@@ -167,6 +182,9 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - `builds_on` names known plugins and has no cycle. A language or a platform ends in one root.
 - A language finds a `File` kind and a `Module` kind in itself or in what it builds on.
 - `contained_in` names only kinds of the plugin or of plugins it builds on, directly or through others.
+- A kind of tables is a `Value`, is not external and does not sit at the top. `Reads` and `Writes` are only on a
+  dependency of `Access`, `RefersTo` only on one of `Wiring`, and a dependency with a use of a table needs a kind of
+  tables among the plugins.
 - The categories fit the table above. Only a module kind sits at the top or is part of a module, and an external kind
   sits in nothing but external kinds. An external module may hold external declarations directly.
 - Following containers from any kind reaches one that can sit at the top.
@@ -1546,6 +1564,9 @@ stop working and a comparison across the upgrade shows it gone and new, while it
 |---|---|---|
 | `jakarta.table` | Value | the class that maps it: `java.class`, `kotlin.class`; a join or collection table the field or getter that names it: `java.field`, `java.method`, `kotlin.property` |
 
+It is a table (`table`). `jakarta.joins` refers to one (`RefersTo`), `jakarta.reads_table` reads one and
+`jakarta.writes_table` changes one ([What a dependency does to a table](#what-a-dependency-does-to-a-table)).
+
 A table that a class is mapped to, named as the code writes it. It has a page, a key (`<class key>|@jakarta.table:<name>`)
 and the history of what holds it, and no code: no size, complexity, fan or place among the hotspots. At the level of
 declarations and above it counts for what holds it. The mapped class is no element of its own: it is counted already.
@@ -1611,6 +1632,9 @@ are joined, and the table as what is reached.
 | Element kind | Category | Sits in |
 |---|---|---|
 | `exposed.table` | Value | the object that declares it: `kotlin.object` |
+
+It is a table (`table`). `exposed.joins` refers to one (`RefersTo`), `exposed.reads_table` reads one and
+`exposed.writes_table` changes one ([What a dependency does to a table](#what-a-dependency-does-to-a-table)).
 
 A table that an object of Exposed declares, named as the code writes it, or as Exposed names one that is handed no name.
 It has a page, a key (`<object key>|@exposed.table:<name>`) and the history of its object, and no code, as a table of
@@ -1758,6 +1782,8 @@ function that returns it, the constant, or the function that runs it.
 |---|---|---|---|
 | `jakarta.reads_table`, `spring.reads_table`, `jdbc.reads_table` | Access | the function, or other declaration, that writes the call; for `@Query` the method it stands on | a table that the query reads |
 | `jakarta.writes_table`, `spring.writes_table`, `jdbc.writes_table` | Access | the same | a table that the query changes |
+
+The first row's kinds read a table (`Reads`), the second's change one (`Writes`).
 
 The table is named in a text and nowhere in the code. `jdbc` is a plugin of its own, so that SQL over plain `java.sql`
 is not told as of a framework that the code does not use. It declares no element.
@@ -1986,6 +2012,8 @@ Which code reads and writes a table through Panache. The rules of "Repositories:
 |---|---|---|---|
 | `quarkus.reads_table` | Access | the declaration that writes the call | the table that Panache reads |
 | `quarkus.writes_table` | Access | the same | the table that Panache changes |
+
+The first kind reads a table (`Reads`), the second changes one (`Writes`).
 
 - **A repository** is a class, or an object of Kotlin, that takes over `PanacheRepository` or `PanacheRepositoryBase`, written there
   itself, with a class of the program as the first type argument. Its own methods are no queries by their names: the

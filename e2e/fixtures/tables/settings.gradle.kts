@@ -1,0 +1,3 @@
+rootProject.name = "tables"
+
+include(":app")

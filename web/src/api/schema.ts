@@ -779,6 +779,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The tables of a revision, who uses them and how they relate
+         * @description Any signed-in user. The tables of a database that the code declares, with the packages that hold or use them,
+         *     how many declarations of each package read and write each, and the relations that refer from one to another.
+         *     A package is one qualified name in one module, so the code and the tests of a package are one.
+         *
+         *     Only what is written in the code is here: a table that only a migration creates is not, and a use is told only
+         *     where the code was understood (`getElement` gives `referencesRead`). A dependency of certainty `CANDIDATE` is
+         *     a possible use and is counted apart.
+         *
+         *     With `test` the tables, their uses and their relations are only those of test code, or only those of the rest.
+         *     So with `test=true` a test's use of a table that is no test code is not here; `getTableUses` gives it.
+         *
+         *     The answer is bounded and says what it left out: `tables` are the `limit` most connected of `totalTables`, and
+         *     `packages`, `uses` and `relations` are about these. A revision that is not there, or not readable, is `404`.
+         */
+        get: operations["getTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}/table-uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The declarations that read and write a table
+         * @description Any signed-in user. Which functions and other declarations read and write the table, and where. One row is for
+         *     one declaration, one `access` and one `certainty`. The sure rows come first, then the possible ones
+         *     (`CANDIDATE`), each by package, path and line.
+         *
+         *     For an element that is no table the lists are empty. With `test` only the uses of test code are listed, or
+         *     only those of the rest.
+         *
+         *     The answer is bounded and says what it left out: `uses` are the first `limit` of `totalUses`. A revision that
+         *     is not there, or not readable, is `404`. So is an element the revision does not have.
+         */
+        get: operations["getTableUses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}/co-changes": {
         parameters: {
             query?: never;
@@ -1449,6 +1514,8 @@ export interface components {
             category: components["schemas"]["ElementCategory"];
             /** @description Elements of this kind are declared outside the repository. */
             external: boolean;
+            /** @description Elements of this kind are tables of a database. */
+            table: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */
@@ -2090,6 +2157,151 @@ export interface components {
              *     repository. Absent where no module does.
              */
             module?: string;
+        };
+        Tables: {
+            /** @description The most connected tables, by id. */
+            tables: components["schemas"]["TableSummary"][];
+            /** @description The packages that hold `tables` or are named in `uses`, by name. */
+            packages: components["schemas"]["GroupedPackage"][];
+            /**
+             * @description Which packages read or write which of `tables`, the busiest first. At most 50000 are given: with that
+             *     many, others can be missing.
+             */
+            uses: components["schemas"]["TableUseCount"][];
+            /**
+             * @description The relations that refer to one of `tables`, the sure ones first. One whose `fromTableId` would name a
+             *     table that is not among `tables` is left out. At most 20000 are given: with that many, others can be
+             *     missing.
+             */
+            relations: components["schemas"]["TableRelation"][];
+            /**
+             * Format: int64
+             * @description All tables that `test` lets through.
+             */
+            totalTables: number;
+            /** @description `tables` holds fewer than `totalTables`. */
+            truncated: boolean;
+        };
+        TableSummary: {
+            /**
+             * Format: int32
+             * @description The id of the element that is the table.
+             */
+            id: number;
+            /** @description Text from the repository. Two tables may have one name. */
+            name: string;
+            /**
+             * Format: int32
+             * @description The id of one of `packages`.
+             */
+            packageId: number;
+            /**
+             * Format: int32
+             * @description The declaration that the table is written in, such as its class or object.
+             */
+            holderId: number;
+            /** @description Text from the repository. */
+            holderName: string;
+            /** Format: int32 */
+            fileId: number;
+            /** @description Text from the repository. */
+            path: string;
+            /** Format: int32 */
+            line: number;
+            test: boolean;
+        };
+        /**
+         * @description The declarations of one package that use one table, each counted once for reads and once for writes. One that
+         *     surely reads it counts in `reading`, one that only possibly does in `possiblyReading`; so with writing.
+         */
+        TableUseCount: {
+            /** Format: int32 */
+            tableId: number;
+            /** Format: int32 */
+            packageId: number;
+            /** Format: int64 */
+            reading: number;
+            /** Format: int64 */
+            writing: number;
+            /** Format: int64 */
+            possiblyReading: number;
+            /** Format: int64 */
+            possiblyWriting: number;
+        };
+        TableRelation: {
+            /**
+             * Format: int32
+             * @description The table that is referred to.
+             */
+            toTableId: number;
+            /**
+             * Format: int32
+             * @description The first table of what holds the source: of an entity its own table, or a secondary one where the code
+             *     does not tell its own. Absent where that has none, as a class that is mapped to no table of its own.
+             */
+            fromTableId?: number;
+            /**
+             * Format: int32
+             * @description A table that the source names itself, as a join table. Absent where it names none among `tables`.
+             */
+            throughTableId?: number;
+            /**
+             * Format: int32
+             * @description The declaration with the relation, such as a field or a column.
+             */
+            sourceId: number;
+            /** @description Text from the repository. */
+            sourceName: string;
+            certainty: components["schemas"]["Certainty"];
+        };
+        TableUses: {
+            uses: components["schemas"]["TableUse"][];
+            /** @description The packages that hold the declarations of `uses`, by name. */
+            packages: components["schemas"]["GroupedPackage"][];
+            /**
+             * Format: int64
+             * @description All rows that `test` lets through.
+             */
+            totalUses: number;
+            /** @description `uses` holds fewer than `totalUses`. */
+            truncated: boolean;
+        };
+        /**
+         * @description `READS` reads rows of the table, `WRITES` changes them.
+         * @enum {string}
+         */
+        TableAccess: "READS" | "WRITES";
+        TableUse: {
+            /**
+             * Format: int32
+             * @description The declaration that uses the table.
+             */
+            sourceId: number;
+            /** @description Text from the repository. */
+            sourceName: string;
+            /** @description The exact kind of the declaration, see `listKinds`. */
+            sourceKind: string;
+            /**
+             * Format: int32
+             * @description The id of one of `packages`.
+             */
+            packageId: number;
+            /** Format: int32 */
+            fileId: number;
+            /** @description Text from the repository. */
+            path: string;
+            access: components["schemas"]["TableAccess"];
+            certainty: components["schemas"]["Certainty"];
+            /**
+             * Format: int64
+             * @description How many places in the code use it so.
+             */
+            places: number;
+            /** @description The first of those places, by line. */
+            lines: number[];
+            /** @description What the use rests on, as names of calls or annotations, such as `save()`. */
+            note?: string;
+            test: boolean;
         };
         GroupedFile: {
             /** Format: int32 */
@@ -3976,6 +4188,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileGroups"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getTables: {
+        parameters: {
+            query?: {
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `tables` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tables"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getTableUses: {
+        parameters: {
+            query?: {
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `uses` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TableUses"];
                 };
             };
             400: components["responses"]["BadRequest"];

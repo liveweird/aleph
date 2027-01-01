@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
-import { Alert, Badge, Breadcrumbs, Code, Group, SimpleGrid, Stack, Tabs, Text, Title } from "@mantine/core";
+import type { MouseEvent, ReactNode } from "react";
+import { Alert, Anchor, Badge, Breadcrumbs, Code, Group, SimpleGrid, Stack, Tabs, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
 import type { ElementDetail } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
+import { usePeriod } from "../hooks/usePeriod";
 import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import {
@@ -15,6 +17,7 @@ import {
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
 import { isDerived, referencesKnown, usedByFollowed } from "../utils/measures";
+import { tablePath } from "../utils/tables";
 import CertainCount from "./CertainCount";
 import CodeText, { CodeLines } from "./CodeText";
 import ElementMeasuresTab from "./ElementMeasuresTab";
@@ -34,6 +37,32 @@ interface ViewProps {
    * where a name is followed like any link and the layout is a page's.
    */
   onOpenElement?: (elementId: number) => void;
+  /** In the panel: closes it, where a link in it leads to another view. */
+  onLeave?: () => void;
+}
+
+/** The way to the page of the tables with this one chosen; nothing for what is no table. */
+function TableUsesLink({ element, revision, onLeave }: ViewProps) {
+  const { t } = useTranslation();
+  const { elementKinds } = useKinds();
+  const { keep } = usePeriod();
+  if (!revision || !elementKinds?.some((one) => one.kind === element.kind && one.table)) return null;
+  const leave = (event: MouseEvent) => {
+    // A new tab leaves this view, and its panel, as they are.
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onLeave?.();
+  };
+  return (
+    <Anchor
+      component={RouterLink}
+      to={keep(tablePath(revision.repositoryId, revision.id, element.id))}
+      size="sm"
+      underline="always"
+      onClick={leave}
+      style={{ alignSelf: "flex-start" }}
+    >
+      {t("tables.link")}
+    </Anchor>
+  );
 }
 
 /** The properties that every language answers in the same words, where it answers them. */
@@ -63,7 +92,8 @@ function Properties({ element }: { element: ElementDetail }) {
 }
 
 /** What the element is: its properties, what is around it, where it is written and what is counted of it. */
-function Summary({ element, revision, onOpenElement }: ViewProps) {
+function Summary(props: ViewProps) {
+  const { element, revision, onOpenElement } = props;
   const page = onOpenElement === undefined;
   const { t, i18n } = useTranslation();
   const { elementKindLabel } = useKinds();
@@ -123,6 +153,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
   return (
     <Stack gap="md">
       <Properties element={element} />
+      <TableUsesLink {...props} />
       {element.ancestors.length > 0 && (
         <nav aria-label={t("elements.drawer.ancestors")}>
           <Breadcrumbs

@@ -89,6 +89,7 @@ export default function ElementDrawer({
                 revision={revision.data}
                 revisionId={revisionId}
                 onOpenElement={onOpenElement}
+                onLeave={onClose}
               />
             )}
           </Stack>

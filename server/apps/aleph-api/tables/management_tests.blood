@@ -1,0 +1,69 @@
+namespace aleph_api
+
+test "the lines of rows that are joined are each given once, in order, and no more than one row keeps" {
+    assert first_lines("6,3,6,8") == [3, 6, 8]
+    let parts: Vec<str> = []
+    for line in 1..31 { parts.push("${31 - line}") }
+    let lines = first_lines(std.text.join(parts, ","))
+    assert lines.len() == 20 && lines[0] == 1 && lines[19] == 20
+}
+
+@tag("db")
+test "the tables of a revision and who uses one are served to whoever is signed in" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_table_operations") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_table_operations")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(person)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_tables(revision)?
+
+        let path = "/api/v1/revisions/${revision}/tables"
+        let whole = send(.Get, path, token, "").body_text()?
+        assert std.text.starts_with(whole, "{\"tables\":[{\"id\":5,\"name\":\"users\",\"packageId\":2,\"holderId\":4,\"holderName\":\"Users\",\"fileId\":3,\"path\":\"src/Tables.kt\",\"line\":105,\"test\":false},")
+        assert whole.contains("],\"packages\":[{\"id\":2,\"name\":\"shop.data\",\"qualifiedName\":\"shop.data\",\"module\":\"app\"},{\"id\":30,\"name\":\"shop.data\",\"qualifiedName\":\"shop.data\",\"module\":\"admin\"},{\"id\":19,\"name\":\"shop.report\",\"qualifiedName\":\"shop.report\",\"module\":\"app\"}],")
+        assert whole.contains("\"uses\":[{\"tableId\":5,\"packageId\":2,\"reading\":1,\"writing\":2,\"possiblyReading\":1,\"possiblyWriting\":1},")
+        assert whole.contains("\"relations\":[{\"toTableId\":5,\"fromTableId\":9,\"throughTableId\":11,\"sourceId\":10,\"sourceName\":\"buyer\",\"certainty\":\"EXACT\"},")
+        // Neither table is named where there is none.
+        assert whole.contains("{\"toTableId\":5,\"sourceId\":13,\"sourceName\":\"owner\",\"certainty\":\"CANDIDATE\"}]")
+        assert std.text.ends_with(whole, "\"totalTables\":7,\"truncated\":false}")
+        let cut = send(.Get, "${path}?limit=1&test=false", token, "").body_text()?
+        assert std.text.ends_with(cut, "\"totalTables\":6,\"truncated\":true}")
+        assert cut.contains("\"relations\":[{\"toTableId\":5,\"sourceId\":13,") && !cut.contains("\"tableId\":9")
+        let none = send(.Get, "${path}?test=true", token, "").body_text()?
+        assert none.contains("\"name\":\"probe\"") && none.contains("\"relations\":[]") && std.text.ends_with(none, "\"totalTables\":1,\"truncated\":false}")
+
+        let uses = "/api/v1/revisions/${revision}/elements/5/table-uses"
+        let listed = send(.Get, uses, token, "").body_text()?
+        assert std.text.starts_with(listed, "{\"uses\":[{\"sourceId\":17,\"sourceName\":\"list\",\"sourceKind\":\"kotlin.function\",\"packageId\":2,\"fileId\":16,\"path\":\"src/Store.kt\",\"access\":\"READS\",\"certainty\":\"EXACT\",\"places\":4,\"lines\":[3,6,8],\"note\":\"@Query, exec()\",\"test\":false},")
+        assert listed.contains("\"access\":\"WRITES\",\"certainty\":\"EXACT\",\"places\":1,\"lines\":[12],\"test\":false}")
+        assert listed.contains("\"access\":\"READS\",\"certainty\":\"CANDIDATE\",\"places\":1,\"lines\":[4],\"note\":\"SQL()\",\"test\":false}")
+        assert listed.contains("\"sourceName\":\"clear\"") && std.text.ends_with(listed, "\"totalUses\":7,\"truncated\":false}")
+        let shortened = send(.Get, "${uses}?limit=1&test=false", token, "").body_text()?
+        assert shortened.contains("\"packages\":[{\"id\":2,\"name\":\"shop.data\",\"qualifiedName\":\"shop.data\",\"module\":\"app\"}],\"totalUses\":6,\"truncated\":true}")
+        // A table nobody uses, and an element that is no table.
+        for element in [15i64, 17] {
+            let empty = send(.Get, "/api/v1/revisions/${revision}/elements/${element}/table-uses", token, "")
+            assert empty.status == 200
+            assert empty.body_text()? == "{\"uses\":[],\"packages\":[],\"totalUses\":0,\"truncated\":false}"
+        }
+
+        for base in [path, uses] {
+            for query in ["limit=0", "limit=2001", "limit=x", "limit=1&limit=2", "test=yes", "test=true&test=false"] {
+                assert send(.Get, "${base}?${query}", token, "").status == 400
+            }
+            assert send(.Get, "${base}?limit=2000", token, "").status == 200
+            assert send(.Get, base, "none", "").status == 401
+        }
+        assert send(.Get, "/api/v1/revisions/x/tables", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/x/elements/5/table-uses", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/${revision}/elements/x/table-uses", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/999/tables", token, "").status == 404
+        assert send(.Get, "/api/v1/revisions/999/elements/5/table-uses", token, "").status == 404
+        assert send(.Get, "/api/v1/revisions/${revision}/elements/999/table-uses", token, "").status == 404
+        sql.exec_script("DROP SCHEMA t_table_operations CASCADE")?
+    }
+}

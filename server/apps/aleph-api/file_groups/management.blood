@@ -15,8 +15,9 @@ priv struct FileGroupResponse {
     settled: bool,
 }
 
+/// A package beside what it holds, here and in the answers about tables.
 @derive(std.Json)
-priv struct GroupedPackageResponse {
+pub struct GroupedPackageResponse {
     id: i64,
     name: str,
     @std.Json(rename: "qualifiedName") qualified_name: str,
@@ -53,6 +54,16 @@ priv struct FileGroupsResponse {
     @std.Json(rename: "totalFiles") total_files: i64,
     truncated: bool,
     @std.Json(rename: "leftOut") left_out: NeverGroupedResponse,
+}
+
+/// The packages `ids` with their modules, by name.
+pub fn package_responses(revision: i64, ids: Vec<i64>) -> Vec<GroupedPackageResponse> needs { sql.Db } fails { sql.Error } {
+    let packages: Vec<GroupedPackageResponse> = []
+    if ids.len() == 0 { return packages }
+    for p in packages_of(revision, ids)? {
+        packages.push(GroupedPackageResponse { id: p.id, name: p.name.clone(), qualified_name: p.qualified_name.clone(), r#module: p.module.clone() })
+    }
+    packages
 }
 
 struct GroupsRequest {
@@ -115,12 +126,7 @@ priv fn read_file_groups(id: i64, asked: GroupsRequest) -> http.Response needs {
         }
         for t in ties_between(id, ids, MAX_TIES)? { ties.push(FileTieResponse { first_id: t.first_id, second_id: t.second_id }) }
     }
-    let packages: Vec<GroupedPackageResponse> = []
-    if package_ids.len() > 0 {
-        for p in packages_of(id, package_ids.to_vec_cloned())? {
-            packages.push(GroupedPackageResponse { id: p.id, name: p.name.clone(), qualified_name: p.qualified_name.clone(), r#module: p.module.clone() })
-        }
-    }
+    let packages = package_responses(id, package_ids.to_vec_cloned())?
     let truncated = in_scope.product > files.len().to_i64()
     http.Response.json(200, FileGroupsResponse {
         scope_id: asked.scope, grain: asked.grain.clone(), groups, packages, files, ties, total_files: in_scope.product, truncated,

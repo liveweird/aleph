@@ -1,0 +1,154 @@
+/// The tables of a revision and what reads, writes and refers to them. The caller reads them in one
+/// snapshot (`one_snapshot`), as the elements.
+///
+/// Which kinds are tables, and what a dependency does to one, the plugins say (`aleph.core`). Rows are
+/// read from `dependencies` alone: in the sums of the levels a table counts for what holds it.
+namespace aleph_api
+
+/// The ids of the stored kinds, each list as PostgreSQL writes an array.
+pub struct TableKinds {
+    /// The element kinds that are tables.
+    pub of_tables: str,
+    /// The dependency kinds that read or write a table.
+    pub using: str,
+    /// Those of `using` that write.
+    pub writing: str,
+    /// The dependency kinds of a relation that refers to a table.
+    pub referring: str,
+}
+
+@derive(sql.Row)
+pub struct TableRecord {
+    pub id: i64,
+    pub name: str,
+    pub holder_id: i64,
+    pub holder_name: str,
+    pub package_id: i64,
+    pub file_id: i64,
+    pub path: str,
+    pub line: i64,
+    pub is_test: bool,
+}
+
+/// How many declarations of a package read and write one table: surely, and possibly only.
+@derive(sql.Row, Copy)
+pub struct TableUseCountRecord {
+    pub table_id: i64,
+    pub package_id: i64,
+    pub reading: i64,
+    pub writing: i64,
+    pub possibly_reading: i64,
+    pub possibly_writing: i64,
+}
+
+@derive(sql.Row)
+pub struct TableRelationRecord {
+    pub to_id: i64,
+    pub from_id: Option<i64>,
+    pub through_id: Option<i64>,
+    pub source_id: i64,
+    pub source_name: str,
+    pub certainty: str,
+}
+
+/// What one declaration does to one table with one certainty. `lines` are those of all its rows, with
+/// commas between, and `total` counts the rows before the limit.
+@derive(sql.Row)
+pub struct TableUseRecord {
+    pub source_id: i64,
+    pub source_name: str,
+    pub source_kind: str,
+    pub package_id: i64,
+    pub file_id: i64,
+    pub path: str,
+    pub writes: bool,
+    pub certainty: str,
+    pub places: i64,
+    pub lines: str,
+    pub note: Option<str>,
+    pub is_test: bool,
+    pub total: i64,
+}
+
+priv fn stored_kinds(target: str, names: Vec<str>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let joined = std.text.join(names, ",")
+    ids_of(sql"SELECT id FROM kinds WHERE target = $target AND name = ANY(string_to_array($joined, ',')) ORDER BY id".query_as<IdRecord>()?)
+}
+
+/// The kinds the plugins declare, as this database numbers them. One that no revision has stored yet
+/// has no number.
+pub fn table_kind_ids() -> TableKinds needs { sql.Db } fails { sql.Error } {
+    let plugins = aleph.plugins.all()
+    let using = aleph.core.table_use_kinds(plugins.view_of(), .Reads)
+    for kind in aleph.core.table_use_kinds(plugins.view_of(), .Writes) { using.push(kind.clone()) }
+    TableKinds {
+        of_tables: id_array(stored_kinds("ELEMENT", aleph.core.table_kinds(plugins.view_of()))?),
+        using: id_array(stored_kinds("DEPENDENCY", using)?),
+        writing: id_array(stored_kinds("DEPENDENCY", aleph.core.table_use_kinds(plugins.view_of(), .Writes))?),
+        referring: id_array(stored_kinds("DEPENDENCY", aleph.core.table_use_kinds(plugins.view_of(), .RefersTo))?),
+    }
+}
+
+/// `column` is whether an element is test code.
+priv fn of_code(column: sql.Query, test_code: Option<bool>) -> sql.Query {
+    match test_code {
+        .Some(wanted) => sql"${column} = ${wanted}",
+        .None => sql.frag("TRUE"),
+    }
+}
+
+/// The package of the element `space`, which holds a table or a declaration: one package is one
+/// qualified name in one module, whatever source sets hold a part of it, and is named by the first of
+/// its elements. What is no package stands for itself.
+priv fn package_of(revision: i64, space: sql.Query) -> sql.Query {
+    let hidden = hidden_revision(revision)
+    sql"SELECT coalesce(m.id, n.id) AS package_id, n.qualified_name FROM (SELECT id, category, module_id, qualified_name FROM elements WHERE revision_id = ${hidden} AND id = ${space} OFFSET 0) AS n LEFT JOIN LATERAL (SELECT y.id FROM (SELECT x.id, x.category, x.module_id, x.is_external FROM elements AS x WHERE x.revision_id = ${hidden} AND x.qualified_name = n.qualified_name OFFSET 0) AS y WHERE n.category = 'NAMESPACE' AND y.category = 'NAMESPACE' AND NOT y.is_external AND y.module_id IS NOT DISTINCT FROM n.module_id ORDER BY y.id LIMIT 1) AS m ON TRUE"
+}
+
+/// The first table directly in `holder`, in the order of the code.
+priv fn first_table_in(revision: i64, holder: sql.Query, kinds: TableKinds) -> sql.Query {
+    sql"SELECT y.id FROM (SELECT x.id, x.kind_id FROM elements AS x WHERE x.revision_id = ${hidden_revision(revision)} AND x.parent_id = ${holder} OFFSET 0) AS y WHERE y.kind_id = ANY(CAST(${kinds.of_tables} AS INTEGER[])) ORDER BY y.id LIMIT 1"
+}
+
+/// The tables of the revision. The subquery stands alone, so that the index by kind finds them.
+priv fn tables_listed(revision: i64, kinds: TableKinds) -> sql.Query {
+    sql"(SELECT id, name, parent_id, namespace_id, module_id, file_id, line_start, is_test, connections FROM elements WHERE revision_id = ${hidden_revision(revision)} AND kind_id = ANY(CAST(${kinds.of_tables} AS INTEGER[])) OFFSET 0) AS e"
+}
+
+pub fn count_tables(revision: i64, kinds: TableKinds, test_code: Option<bool>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM ${tables_listed(revision, kinds)} WHERE ${of_code(sql.frag("e.is_test"), test_code)}".scalar<i64>()?
+}
+
+/// The `limit` most connected tables, by id.
+pub fn most_connected_tables(revision: i64, kinds: TableKinds, test_code: Option<bool>, limit: i64) -> Vec<TableRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, coalesce(e.namespace_id, e.module_id, e.id) AS space, coalesce(e.file_id, e.id) AS file_id, coalesce(e.line_start, 1) AS line, e.is_test FROM ${tables_listed(revision, kinds)} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY e.connections DESC, e.id LIMIT $limit) SELECT c.id, c.name, h.id AS holder_id, h.name AS holder_name, p.package_id, c.file_id, coalesce(f.path, '') AS path, c.line, c.is_test FROM chosen AS c CROSS JOIN LATERAL (SELECT id, name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h CROSS JOIN LATERAL (${package_of(revision, sql.frag("c.space"))}) AS p LEFT JOIN LATERAL (SELECT path FROM elements WHERE revision_id = ${hidden} AND id = c.file_id OFFSET 0) AS f ON TRUE ORDER BY c.id".query_as<TableRecord>()?
+}
+
+/// For each of `tables` and each package that reads or writes it, how many declarations do, the
+/// busiest first. One that surely reads counts as reading, whatever else it may read, and one that only
+/// possibly does counts apart; so with writing.
+pub fn table_use_counts(revision: i64, kinds: TableKinds, tables: [i64], test_code: Option<bool>, limit: i64) -> Vec<TableUseCountRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    let used = sql"used AS MATERIALIZED (SELECT t.id AS table_id, r.source_id, coalesce(bool_or(r.sure) FILTER (WHERE NOT r.writes), FALSE) AS reads_surely, bool_or(NOT r.writes) AS reads, coalesce(bool_or(r.sure) FILTER (WHERE r.writes), FALSE) AS writes_surely, bool_or(r.writes) AS writes FROM (SELECT unnest(CAST(${id_array(tables)} AS INTEGER[])) AS id) AS t CROSS JOIN LATERAL (SELECT d.source_id, d.kind_id = ANY(CAST(${kinds.writing} AS INTEGER[])) AS writes, d.certainty <> 'CANDIDATE' AS sure FROM dependencies AS d WHERE d.revision_id = ${hidden} AND d.target_id = t.id AND d.kind_id = ANY(CAST(${kinds.using} AS INTEGER[])) ORDER BY d.target_id, d.source_id OFFSET 0) AS r GROUP BY t.id, r.source_id)"
+    // By the element that holds each declaration first, whose sums then add up to those of its package.
+    let spaced = sql"spaced AS MATERIALIZED (SELECT u.table_id, s.space, count(*) FILTER (WHERE u.reads_surely) AS reading, count(*) FILTER (WHERE u.writes_surely) AS writing, count(*) FILTER (WHERE u.reads AND NOT u.reads_surely) AS possibly_reading, count(*) FILTER (WHERE u.writes AND NOT u.writes_surely) AS possibly_writing FROM used AS u CROSS JOIN LATERAL (SELECT coalesce(namespace_id, module_id, id) AS space, is_test FROM elements WHERE revision_id = ${hidden} AND id = u.source_id OFFSET 0) AS s WHERE ${of_code(sql.frag("s.is_test"), test_code)} GROUP BY u.table_id, s.space)"
+    sql"WITH ${used}, ${spaced} SELECT x.table_id, p.package_id, CAST(sum(x.reading) AS BIGINT) AS reading, CAST(sum(x.writing) AS BIGINT) AS writing, CAST(sum(x.possibly_reading) AS BIGINT) AS possibly_reading, CAST(sum(x.possibly_writing) AS BIGINT) AS possibly_writing FROM spaced AS x CROSS JOIN LATERAL (${package_of(revision, sql.frag("x.space"))}) AS p GROUP BY x.table_id, p.package_id ORDER BY sum(x.reading + x.writing + x.possibly_reading + x.possibly_writing) DESC, x.table_id, p.package_id LIMIT $limit".query_as<TableUseCountRecord>()?
+}
+
+/// The relations that refer to one of `tables`, the sure ones first. Where what holds a relation has a
+/// table, the relation is from the first of them, and it is left out when that table is not among
+/// `tables`. A table that the relation names itself, as a join table, is given when it is among them.
+pub fn table_relations(revision: i64, kinds: TableKinds, tables: [i64], test_code: Option<bool>, limit: i64) -> Vec<TableRelationRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    let among = id_array(tables)
+    sql"WITH related AS MATERIALIZED (SELECT t.id AS to_id, r.source_id, CASE WHEN bool_or(r.certainty = 'EXACT') THEN 'EXACT' WHEN bool_or(r.certainty = 'CONTAINER') THEN 'CONTAINER' ELSE 'CANDIDATE' END AS certainty FROM (SELECT unnest(CAST($among AS INTEGER[])) AS id) AS t CROSS JOIN LATERAL (SELECT d.source_id, d.certainty FROM dependencies AS d WHERE d.revision_id = ${hidden} AND d.target_id = t.id AND d.kind_id = ANY(CAST(${kinds.referring} AS INTEGER[])) ORDER BY d.target_id, d.source_id OFFSET 0) AS r GROUP BY t.id, r.source_id) SELECT a.to_id, f.id AS from_id, CASE WHEN j.id = ANY(CAST($among AS INTEGER[])) THEN j.id END AS through_id, a.source_id, s.name AS source_name, a.certainty FROM related AS a CROSS JOIN LATERAL (SELECT name, parent_id, is_test FROM elements WHERE revision_id = ${hidden} AND id = a.source_id OFFSET 0) AS s LEFT JOIN LATERAL (${first_table_in(revision, sql.frag("s.parent_id"), kinds)}) AS f ON TRUE LEFT JOIN LATERAL (${first_table_in(revision, sql.frag("a.source_id"), kinds)}) AS j ON TRUE WHERE ${of_code(sql.frag("s.is_test"), test_code)} AND (f.id IS NULL OR f.id = ANY(CAST($among AS INTEGER[]))) ORDER BY a.certainty = 'CANDIDATE', a.to_id, a.source_id LIMIT $limit".query_as<TableRelationRecord>()?
+}
+
+/// Who reads and writes `table`: the sure rows first, then by package, file and line.
+pub fn uses_of_table(revision: i64, kinds: TableKinds, table: i64, test_code: Option<bool>, limit: i64) -> Vec<TableUseRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    // Two frameworks may tell one use each, so the rows of one declaration, use and certainty are one.
+    let found = sql"found AS MATERIALIZED (SELECT d.source_id, d.kind_id = ANY(CAST(${kinds.writing} AS INTEGER[])) AS writes, d.certainty, CAST(sum(d.count) AS BIGINT) AS places, string_agg(array_to_string(d.lines, ','), ',' ORDER BY d.kind_id) AS lines, min(d.lines[1]) AS first_line, string_agg(DISTINCT d.note, ', ' ORDER BY d.note) AS note FROM dependencies AS d WHERE d.revision_id = ${hidden} AND d.target_id = $table AND d.kind_id = ANY(CAST(${kinds.using} AS INTEGER[])) GROUP BY 1, 2, 3)"
+    sql"WITH ${found} SELECT u.source_id, s.name AS source_name, k.name AS source_kind, p.package_id, s.file_id, coalesce(w.path, '') AS path, u.writes, u.certainty, u.places, u.lines, u.note, s.is_test, count(*) OVER () AS total FROM found AS u CROSS JOIN LATERAL (SELECT name, kind_id, coalesce(namespace_id, module_id, id) AS space, coalesce(file_id, id) AS file_id, is_test FROM elements WHERE revision_id = ${hidden} AND id = u.source_id OFFSET 0) AS s JOIN kinds AS k ON k.id = s.kind_id CROSS JOIN LATERAL (${package_of(revision, sql.frag("s.space"))}) AS p LEFT JOIN LATERAL (SELECT path FROM elements WHERE revision_id = ${hidden} AND id = s.file_id OFFSET 0) AS w ON TRUE WHERE ${of_code(sql.frag("s.is_test"), test_code)} ORDER BY u.certainty = 'CANDIDATE', p.qualified_name, p.package_id, path, u.first_line, u.source_id, u.writes, u.certainty LIMIT $limit".query_as<TableUseRecord>()?
+}

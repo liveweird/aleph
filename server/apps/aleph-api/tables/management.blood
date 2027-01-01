@@ -1,0 +1,210 @@
+/// The operations behind the page of the tables. Who may call them is in `routes.blood`.
+namespace aleph_api
+
+priv const DEFAULT_TABLE_ROWS: u64 = 1000
+priv const MAX_TABLE_ROWS: u64 = 2000
+priv const MAX_TABLE_USE_COUNTS: i64 = 50_000
+priv const MAX_TABLE_RELATIONS: i64 = 20_000
+/// As many as one stored row keeps.
+priv const MAX_USE_LINES: u64 = 20
+
+@derive(std.Json)
+priv struct TableSummaryResponse {
+    id: i64,
+    name: str,
+    @std.Json(rename: "packageId") package_id: i64,
+    @std.Json(rename: "holderId") holder_id: i64,
+    @std.Json(rename: "holderName") holder_name: str,
+    @std.Json(rename: "fileId") file_id: i64,
+    path: str,
+    line: i64,
+    @std.Json(rename: "test") is_test: bool,
+}
+
+@derive(std.Json, Copy)
+priv struct TableUseCountResponse {
+    @std.Json(rename: "tableId") table_id: i64,
+    @std.Json(rename: "packageId") package_id: i64,
+    reading: i64,
+    writing: i64,
+    @std.Json(rename: "possiblyReading") possibly_reading: i64,
+    @std.Json(rename: "possiblyWriting") possibly_writing: i64,
+}
+
+@derive(std.Json)
+priv struct TableRelationResponse {
+    @std.Json(rename: "toTableId") to_table_id: i64,
+    @std.Json(rename: "fromTableId", omit_empty) from_table_id: Option<i64>,
+    @std.Json(rename: "throughTableId", omit_empty) through_table_id: Option<i64>,
+    @std.Json(rename: "sourceId") source_id: i64,
+    @std.Json(rename: "sourceName") source_name: str,
+    certainty: str,
+}
+
+@derive(std.Json)
+priv struct TablesResponse {
+    tables: Vec<TableSummaryResponse>,
+    packages: Vec<GroupedPackageResponse>,
+    uses: Vec<TableUseCountResponse>,
+    relations: Vec<TableRelationResponse>,
+    @std.Json(rename: "totalTables") total_tables: i64,
+    truncated: bool,
+}
+
+@derive(std.Json)
+priv struct TableUseResponse {
+    @std.Json(rename: "sourceId") source_id: i64,
+    @std.Json(rename: "sourceName") source_name: str,
+    @std.Json(rename: "sourceKind") source_kind: str,
+    @std.Json(rename: "packageId") package_id: i64,
+    @std.Json(rename: "fileId") file_id: i64,
+    path: str,
+    access: str,
+    certainty: str,
+    places: i64,
+    lines: Vec<i64>,
+    @std.Json(omit_empty) note: Option<str>,
+    @std.Json(rename: "test") is_test: bool,
+}
+
+@derive(std.Json)
+priv struct TableUsesResponse {
+    uses: Vec<TableUseResponse>,
+    packages: Vec<GroupedPackageResponse>,
+    @std.Json(rename: "totalUses") total_uses: i64,
+    truncated: bool,
+}
+
+@derive(Copy)
+struct TablesRequest {
+    test_code: Option<bool>,
+    limit: i64,
+}
+
+priv fn tables_request(query: str) -> Result<TablesRequest, str> {
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let .Some(limit) = number_param(query, "limit", DEFAULT_TABLE_ROWS, MAX_TABLE_ROWS) else { return .Err("limit must be one number from 1 to ${MAX_TABLE_ROWS}") }
+    .Ok(TablesRequest { test_code, limit: limit.to_i64() })
+}
+
+pub fn get_tables(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: TablesRequest = match tables_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            read_tables(id, asked)?
+        }
+    })?
+}
+
+priv fn read_tables(id: i64, asked: TablesRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let kinds = table_kind_ids()?
+    let total = count_tables(id, kinds, asked.test_code)?
+    let tables: Vec<TableSummaryResponse> = []
+    let ids: Vec<i64> = []
+    let package_ids: std.BTreeSet<i64> = std.BTreeSet.new()
+    for t in most_connected_tables(id, kinds, asked.test_code, asked.limit)? {
+        ids.push(t.id)
+        let _ = package_ids.insert(t.package_id)
+        tables.push(TableSummaryResponse {
+            id: t.id, name: t.name.clone(), package_id: t.package_id, holder_id: t.holder_id, holder_name: t.holder_name.clone(),
+            file_id: t.file_id, path: t.path.clone(), line: t.line, is_test: t.is_test,
+        })
+    }
+    let uses: Vec<TableUseCountResponse> = []
+    let relations: Vec<TableRelationResponse> = []
+    if ids.len() > 0 {
+        for u in table_use_counts(id, kinds, ids, asked.test_code, MAX_TABLE_USE_COUNTS)? {
+            let _ = package_ids.insert(u.package_id)
+            uses.push(TableUseCountResponse {
+                table_id: u.table_id, package_id: u.package_id, reading: u.reading, writing: u.writing,
+                possibly_reading: u.possibly_reading, possibly_writing: u.possibly_writing,
+            })
+        }
+        for r in table_relations(id, kinds, ids, asked.test_code, MAX_TABLE_RELATIONS)? {
+            relations.push(TableRelationResponse {
+                to_table_id: r.to_id, from_table_id: r.from_id, through_table_id: r.through_id, source_id: r.source_id,
+                source_name: r.source_name.clone(), certainty: r.certainty.clone(),
+            })
+        }
+    }
+    let packages = package_responses(id, package_ids.to_vec_cloned())?
+    let truncated = total > tables.len().to_i64()
+    http.Response.json(200, TablesResponse { tables, packages, uses, relations, total_tables: total, truncated })
+}
+
+pub fn get_table_uses(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: TablesRequest = match tables_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(element) = find_element(id, element_id)? else { return no_such_element() }
+            read_table_uses(id, element, asked)?
+        }
+    })?
+}
+
+/// The lines of the rows that `text` joins, each once and in order, the first of them.
+priv fn first_lines(text: str) -> Vec<i64> {
+    let found: std.BTreeSet<i64> = std.BTreeSet.new()
+    for part in std.text.split_views(text, ",") {
+        if resource_id(std.text.trim(part)) is .Some(line) { let _ = found.insert(line) }
+    }
+    let lines: Vec<i64> = []
+    for line in found.to_vec_cloned() {
+        if lines.len() >= MAX_USE_LINES { break }
+        lines.push(line)
+    }
+    lines
+}
+
+/// Nothing is read for an element that is no table: its lists are empty.
+priv fn read_table_uses(id: i64, element: ElementRecord, asked: TablesRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let plugins = aleph.plugins.all()
+    let uses: Vec<TableUseResponse> = []
+    let package_ids: std.BTreeSet<i64> = std.BTreeSet.new()
+    let total: i64 = 0
+    if aleph.core.table_kinds(plugins.view_of()).contains(element.kind) {
+        for u in uses_of_table(id, table_kind_ids()?, element.id, asked.test_code, asked.limit)? {
+            total = u.total
+            let _ = package_ids.insert(u.package_id)
+            let access: str = if u.writes { "WRITES" } else { "READS" }
+            uses.push(TableUseResponse {
+                source_id: u.source_id, source_name: u.source_name.clone(), source_kind: u.source_kind.clone(), package_id: u.package_id,
+                file_id: u.file_id, path: u.path.clone(), access, certainty: u.certainty.clone(), places: u.places,
+                lines: first_lines(u.lines), note: u.note.clone(), is_test: u.is_test,
+            })
+        }
+    }
+    let packages = package_responses(id, package_ids.to_vec_cloned())?
+    let truncated = total > uses.len().to_i64()
+    http.Response.json(200, TableUsesResponse { uses, packages, total_uses: total, truncated })
+}

@@ -17,7 +17,7 @@ function wordsOf(id: string): (typeof WORDS)[keyof typeof WORDS] | undefined {
 /** The kinds the plugins declare, and their words. A kind that is not listed is shown by its id. */
 export function useKinds() {
   const { t } = useTranslation();
-  const { data, isLoading } = useQuery({ queryKey: ["kinds"], queryFn: listKinds, staleTime: Number.POSITIVE_INFINITY });
+  const { data, isLoading, error } = useQuery({ queryKey: ["kinds"], queryFn: listKinds, staleTime: Number.POSITIVE_INFINITY });
   const dependencyKinds = useMemo(
     () =>
       data?.dependencyKinds.map((kind) => {
@@ -30,6 +30,7 @@ export function useKinds() {
     elementKinds: data?.elementKinds,
     dependencyKinds,
     isLoading,
+    error,
     elementKindLabel: (id: string) => data?.elementKinds.find((kind) => kind.kind === id)?.label ?? id,
     dependencyKindLabel: (id: string) => dependencyKinds?.find((kind) => kind.kind === id)?.label ?? id,
   };

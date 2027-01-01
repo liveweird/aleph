@@ -121,6 +121,23 @@ code, and what the script could not tell, were read by eye: none names a table t
 not, or only by another place of their function: parts of triggers and migrations, two statements in one text, and
 sentences. The other seven projects have no table of Exposed, and no row of them changed.
 
+**The tables page, measured** on the same ten projects (2027-01-01), of which seven have tables:
+
+| Project | Tables | Packages that hold or use them | Pairs of a table and a package | Relations |
+|---|---|---|---|---|
+| Flow | 80 | 15 | 208 | 81 |
+| Lettuce | 66 | 24 | 155 | 58 |
+| GeoPulse | 52 | 118 | 360 | 62 |
+| Toadie | 34 | 18 | 81 | 25 |
+| Apollo | 34 | 22 | 82 | 0 |
+| Spring PetClinic | 7 | 3 | 4 | 4 |
+| Quarkus Super Heroes | 3 | 8 | 6 | 0 |
+
+These count tests. The numbers of the API were compared with a count of our own from the stored rows, and none differed;
+the slowest answer took 22 ms. Where entities lie in packages of their own, as in GeoPulse and Apollo, nearly every
+table is used outside the package that declares it, so there "outside" says little. On Flow it says much: of 76 tables 42
+are certainly read outside their package, most by one package that only reads (`reports`), and 2 are written outside it.
+
 **Repositories (built).** Code that reads or writes a table through a repository of Spring Data or through Panache,
 with no query written, gets the same rows as a query: the declaration that calls `save(x)`, and the repository's method
 whose name is the query (`findByAppId`). Who calls that method gets none, so no statement counts twice

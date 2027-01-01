@@ -70,6 +70,8 @@ const LISTS: {
       ["components/ScopeBreadcrumbs.tsx", "text={element.name}", "a crumb, which changes the scope"],
       ["components/SourceControlFact.tsx", "text={url}", "the repository's address in the source control"],
       ["components/SourceControlModal.tsx", "text={detectedUrl}", "the address read from the repository"],
+      ["components/TableName.tsx", "text={holder}", "what tells a table from another of its name, inside its link"],
+      ["components/TableUsePanel.tsx", "text={use.note}", "what a use rests on, which is no element"],
       ["pages/RepositoryElement.tsx", "text={name}", "the heading of a page with no element to show"],
     ],
   },

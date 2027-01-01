@@ -53,7 +53,7 @@ Whether libraries are shown is one choice for every page and every repository, w
 | "Depends on" of an element, in its panel and on its page | A switch over the list, with how many are left out |
 | "Used by", "Unresolved", "Contains" | No switch: nothing there to leave out, or all of it is what was asked for |
 | Page or panel of a library element | No switch: the page is about it |
-| Line panel, package chooser, groups, code map, reach, change together, overview | No switch: only own code or files are there, or both are said apart |
+| Line panel, package chooser, groups, code map, reach, change together, overview, tables | No switch: only own code or files are there, or both are said apart |
 
 ## What an element depends on
 

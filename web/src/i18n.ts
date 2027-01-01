@@ -23,6 +23,7 @@ import enPeriod from "./locales/en/period.json";
 import enQuery from "./locales/en/query.json";
 import enReach from "./locales/en/reach.json";
 import enRepositories from "./locales/en/repositories.json";
+import enTables from "./locales/en/tables.json";
 import enUsers from "./locales/en/users.json";
 
 /**
@@ -76,6 +77,7 @@ export const en = {
   query: enQuery,
   reach: enReach,
   repositories: enRepositories,
+  tables: enTables,
   users: enUsers,
 };
 
