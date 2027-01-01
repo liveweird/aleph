@@ -10,6 +10,32 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.21.0",
+    date: "2027-01-01",
+    en: `**A page for the tables of a repository**
+
+- **Who uses them.** The new "Tables" tab shows which package reads and which writes each table. Marks off the grey cells are
+  uses from outside the package that declares the table. Choose a table to see the files and declarations behind them.
+- **How they relate.** The second picture shows which table refers to which.
+- **Certain or possible.** A filled mark has at least one certain use. A hollow one has only candidates, and so has a dashed line.
+- **SQL in Kotlin code with Exposed.** SQL kept in constants and functions now leads to the tables it names. It is certain where
+  Exposed is seen to run it, and a candidate elsewhere. No SQL is stored, only the names of tables.
+
+Projects need to be indexed again to get the links from SQL. Without that the page shows what the last index found.`,
+    pl: `**Strona z tabelami repozytorium**
+
+- **Kto ich używa.** Nowa zakładka „Tabele” pokazuje, który pakiet czyta, a który zapisuje każdą tabelę. Znaki poza szarymi
+  polami to użycia spoza pakietu, który deklaruje tabelę. Wybierz tabelę, aby zobaczyć pliki i deklaracje, które za nimi stoją.
+- **Jak się łączą.** Drugi obraz pokazuje, która tabela odwołuje się do której.
+- **Pewne albo możliwe.** Pełny znak ma co najmniej jedno pewne użycie. Pusty w środku ma tylko kandydatów, tak samo jak linia
+  przerywana.
+- **SQL w kodzie Kotlina z Exposed.** SQL trzymany w stałych i funkcjach prowadzi teraz do tabel, które wymienia. Link jest
+  pewny tam, gdzie widać, że Exposed go wykonuje, a w innych miejscach jest kandydatem. SQL nie jest zapisywany, tylko nazwy
+  tabel.
+
+Aby dostać linki z SQL, projekty trzeba zindeksować ponownie. Bez tego strona pokazuje to, co znalazł ostatni indeks.`,
+  },
+  {
     version: "0.20.0",
     date: "2027-01-01",
     en: `**Whole paths of endpoints, and more of Panache**
