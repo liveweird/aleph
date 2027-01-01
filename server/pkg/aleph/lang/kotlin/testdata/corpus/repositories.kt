@@ -35,7 +35,7 @@ class TicketService(private val tickets: TicketRepository) {
         apps.findAllById(listOf(1L))
     }
 
-    // Another interface declares `save`, which may be the one meant after a check of the type.
+    // Another interface declares `save`; nothing here is both that and this repository.
     fun shadowed(ticket: Ticket) {
         tickets.save(ticket)
     }

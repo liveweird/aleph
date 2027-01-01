@@ -8,6 +8,8 @@ const MAX_CHAIN: u64 = 64
 const MAX_SUPERTYPES: u64 = 64
 /// Declarations of one name that are looked through for one below a type; more are taken to have one.
 const MAX_DECLARERS: u64 = 64
+/// Declarations below a type that are followed; of more, not all are known.
+const MAX_BELOW: u64 = 256
 
 /// What a name was found to mean.
 struct Hit {
@@ -2093,7 +2095,7 @@ priv fn not_held(
     t: Table, mut w: Work, name: str, is_call: bool, owner: u64, sort: Sort, sure: bool, file: u64,
 ) -> Hit {
     if import_gone(t, mut w, name, file) { return unbound(.NotFound) }
-    if sure && (lands_inside(t, mut w, owner, sort, name) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
+    if sure && (lands_inside(t, mut w, owner, sort, name, file) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
     if is_call {
         let names: Vec<str> = []
         for full in outside_wildcards(t, mut w, file, name) {
@@ -2128,7 +2130,7 @@ priv fn holds_no_function(t: Table, file: u64, full: str) -> bool {
     false
 }
 
-priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -> bool {
+priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str, file: u64) -> bool {
     if generates(t, owner, name) { return true }
     // A name of a type reaches what is taken over only where the type is its own value.
     if sort == .Static && !t.symbols[owner].is_singleton { return false }
@@ -2136,28 +2138,33 @@ priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -
     if !above.outside || above.unclear { return false }
     // Only a value of a type that can be taken over can be shown to be more than it is written as.
     if sort != .Instance || !t.symbols[owner].is_open { return true }
-    !declared_below(t, mut w, owner, name) && !read_below(t, mut w, owner, name)
+    !declared_below(t, mut w, owner, name, file) && !read_below(t, mut w, owner, name, file)
 }
 
 /// The same for a callable of another language that is read as a value of the name.
-priv fn read_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+priv fn read_below(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> bool {
     if !t.mixed { return false }
     for library in t.libraries {
         for getter in read_through(library.inward_accessors, name) {
-            if declared_below(t, mut w, owner, getter) { return true }
+            if declared_below(t, mut w, owner, getter, file) { return true }
         }
     }
     false
 }
 
 /// Whether the repository declares the name where a value of the type could turn out to have it
-/// after a check: in a type below it or in a contract, or for one of those.
-priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+/// after a check, as far as the file sees the declaration: in a type below it or in a contract that
+/// has a type below it too, or for one of those.
+priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> bool {
     if !w.has_declarers {
         w.has_declarers = true
         for s in 0..t.symbols.len() {
             let is_member = if t.symbols[s].owner is .Some(o) { is_type(t, o) } else { false }
             if (!is_member && !has_receiver(t, s)) || t.symbols[s].view is .Some(_) { continue }
+            // A member of a class that takes nothing over is neither below a type nor in a contract.
+            if !has_receiver(t, s) && t.symbols[s].owner is .Some(o) {
+                if !t.symbols[o].is_contract && t.symbols[o].supertypes.len() == 0 { continue }
+            }
             let named = t.symbols[s].name.clone()
             if named == "" { continue }
             let held = w.declarers.remove(named) ?? []
@@ -2175,9 +2182,93 @@ priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
             t.symbols[s].owner
         }
         let .Some(h) = holder else { continue }
-        if h != owner && (t.symbols[h].is_contract || supertypes_of(t, mut w, h).contains(owner)) { return true }
+        if h == owner || seen_by_file(t, s, file) == .Some(.Hidden) { continue }
+        if supertypes_of(t, mut w, h).contains(owner) { return true }
+        if t.symbols[h].is_contract && shares_a_type_below(t, mut w, owner, h) { return true }
     }
     false
+}
+
+/// Whether some declaration of the program may be below both, so that a value of one could be
+/// checked to be the other.
+priv fn shares_a_type_below(t: Table, mut w: Work, owner: u64, h: u64) -> bool {
+    let one = below_by_name(t, mut w, owner)
+    let other = below_by_name(t, mut w, h)
+    if one.len() > MAX_BELOW || other.len() > MAX_BELOW { return true }
+    let at: u64 = 0
+    let beside: u64 = 0
+    while at < one.len() && beside < other.len() {
+        if one[at] == other[beside] { return true }
+        if one[at] < other[beside] { at += 1 } else { beside += 1 }
+    }
+    false
+}
+
+/// What is below a declaration as the names of the written supertypes tell it, sorted; more than
+/// `MAX_BELOW` of them are not all. Two types of one name are taken to be one, and nothing is
+/// resolved, so that what it says depends on neither the asker nor the order of the files.
+priv fn below_by_name(t: Table, mut w: Work, s: u64) -> Vec<u64> {
+    if !w.has_by_supertype {
+        w.has_by_supertype = true
+        for one in 0..t.symbols.len() { enter_supertypes(t, mut w, one) }
+    }
+    if w.below.get_cloned(s) is .Some(known) { return known }
+    let found: Vec<u64> = []
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let asked: std.BTreeSet<str> = std.BTreeSet.new()
+    let names: Vec<str> = [t.symbols[s].name.clone()]
+    let _ = asked.insert(t.symbols[s].name.clone())
+    let at: u64 = 0
+    while at < names.len() && found.len() <= MAX_BELOW {
+        if w.by_supertype.get_view(names[at]) is .Some(group) {
+            for i in 0..group.len() {
+                if found.len() > MAX_BELOW { break }
+                let id = group[i]
+                if !seen.insert(id) { continue }
+                found.push(id)
+                let name = t.symbols[id].name.clone()
+                if name != "" && asked.insert(name.clone()) { names.push(name) }
+            }
+        }
+        at += 1
+    }
+    found.sort()
+    w.below.insert(s, found.clone())
+    found
+}
+
+/// What a declaration writes as its supertypes, or an alias as what it stands for.
+priv fn enter_supertypes(t: Table, mut w: Work, s: u64) {
+    if t.symbols[s].is_alias {
+        if t.symbols[s].result is .Some(written) { enter_below(t, mut w, s, written) }
+        return
+    }
+    for written in t.symbols[s].supertypes { enter_below(t, mut w, s, written) }
+}
+
+priv fn enter_below(t: Table, mut w: Work, s: u64, written: u64) {
+    if t.types[written].sort != .Named { return }
+    let parts = t.types[written].name.len()
+    if parts == 0 { return }
+    let name = t.types[written].name[parts - 1].clone()
+    keep_below(mut w, name, s)
+    if parts > 1 { return }
+    // Under a name the file imports, also what the import names: it may be another one.
+    if t.files[t.symbols[s].file].imports.get_view(name) is .Some(named) {
+        for i in 0..named.len() { keep_below(mut w, last_of(named[i].full), s) }
+    }
+}
+
+priv fn keep_below(mut w: Work, name: str, s: u64) {
+    let held = w.by_supertype.remove(name) ?? []
+    held.push(s)
+    w.by_supertype.insert(name.clone(), held)
+}
+
+priv fn last_of(full: str) -> str {
+    let last = ""
+    for part in full.split(".") { last = part.clone() }
+    last
 }
 
 /// The type of the repository a written type is a value of.

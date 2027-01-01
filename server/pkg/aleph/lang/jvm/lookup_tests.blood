@@ -132,6 +132,57 @@ test "what a static import names that the type can only have from outside is ins
     ]
 }
 
+/// `p.Owner`, which takes something over from outside, the contract `p.Port` that declares `save`, and
+/// as many types below the contract, and a call of `save` on a value of the owner.
+priv fn ports_below(count: u64) -> aleph.core.FileFacts {
+    let declared: Vec<(str, Option<u64>, str)> = [
+        ("toy.type", .None, "Owner"), ("toy.type", .None, "Port"), ("toy.callable", .Some(1), "save"),
+    ]
+    for i in 0..count { declared.push(("toy.type", .None, "Below$i")) }
+    let a = toy_file("a.toy", "p", declared)
+    a.shapes[0].supertypes = [toy_type(mut a, "Gone", 0)]
+    a.shapes[1].is_contract = true
+    for i in 0..count { a.shapes[i + 3].supertypes = [toy_type(mut a, "Port", 0)] }
+    toy_save_on_owner(mut a)
+    a
+}
+
+priv fn toy_save_on_owner(mut facts: aleph.core.FileFacts) {
+    let written = toy_type(mut facts, "Owner", 0)
+    let value = toy_term(mut facts, .Typed, "", .None, 0)
+    facts.terms[value].type_ref = .Some(written)
+    toy_call(mut facts, "save", .Some(value), 0)
+}
+
+test "more types below a contract than are followed refuse as any contract did" {
+    assert toy_resolve([ports_below(256)])[0] == ["Container toy.calls p.Owner Container"]
+    assert toy_resolve([ports_below(257)])[0] == ["Unresolved NotFound"]
+}
+
+test "a type alias and a renamed import pass a type below on" {
+    // Nothing below the owner, then one that takes the contract by an alias, then one by a renamed import.
+    for way in ["", "alias", "import"] {
+        let a = toy_file("a.toy", "p", [
+            ("toy.type", .None, "Owner"), ("toy.type", .None, "Port"), ("toy.callable", .Some(1), "save"),
+            ("toy.type", .None, "Other"),
+        ])
+        a.shapes[0].supertypes = [toy_type(mut a, "Gone", 0)]
+        a.shapes[1].is_contract = true
+        a.shapes[3].is_alias = true
+        a.shapes[3].result = .Some(toy_type(mut a, "Port", 0))
+        toy_save_on_owner(mut a)
+        let below = toy_file("b.toy", "p", [("toy.type", .None, "Both")])
+        toy_import(mut below, ["p", "Port"], false)
+        below.imports[0].alias = "Renamed"
+        if way != "" {
+            let second = if way == "alias" { "Other" } else { "Renamed" }
+            below.shapes[0].supertypes = [toy_type(mut below, "Owner", 0), toy_type(mut below, second, 0)]
+        }
+        let expected = if way == "" { "Container toy.calls p.Owner Container" } else { "Unresolved NotFound" }
+        assert "$way: ${toy_resolve([a, below])[0][0]}" == "$way: $expected"
+    }
+}
+
 test "a name that needs no import stays certain beside a wildcard import where both would not compile" {
     for strict in [true, false] {
         let user = strict_file("User.x", "q", [])

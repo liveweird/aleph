@@ -580,6 +580,39 @@ test "where a smart cast is not followed, the member of the written type is not 
     }
 }
 
+test "a name a type takes over from outside is claimed unless a type below it, or one below it and a contract, has the name" {
+    provide { std.sys.SystemFs } {
+        let main = "app/src/main/kotlin/shop/taken/taken_over.kt"
+        let fakes = "app/src/test/kotlin/shop/taken/taken_over_fakes.kt"
+        for backwards in [false, true] {
+            let files: Vec<aleph.core.FileFacts> = [
+                facts_at("taken_over", main)?,
+                facts_at("taken_over_other", "app/src/main/kotlin/shop/taken/taken_over_other.kt")?,
+                facts_at("taken_over_fakes", fakes)?,
+            ]
+            if backwards { files.reverse() }
+            let rows = sorted_rows(files)
+            expect_rows(
+                rows, main,
+                [
+                    // Another interface declares it, and nothing is below both: the one that implements
+                    // that interface is not below the repository.
+                    "14 save Container calls shop.taken.Orders Container",
+                    // A type below both has it, then a type below the repository, then one below both by
+                    // the name that a file imports the contract as.
+                    "32 stamp Unresolved NotFound", "33 archive Unresolved NotFound", "34 sign Unresolved NotFound",
+                    // Private in a type below, declared by test code, declared nowhere.
+                    "35 purge Container calls shop.taken.Orders Container",
+                    "36 reset Container calls shop.taken.Orders Container",
+                    "37 flush Container calls shop.taken.Orders Container",
+                ],
+            )
+            // Test code sees the type below that has the name.
+            expect_rows(rows, fakes, ["8 reset Unresolved NotFound"])
+        }
+    }
+}
+
 test "a guessed receiver, operand, supertype or literal gives no certain link" {
     provide { std.sys.SystemFs } {
         let files: Vec<aleph.core.FileFacts> = [facts_at("guesses", "app/src/main/kotlin/shop/guesses.kt")?]
