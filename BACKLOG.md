@@ -54,8 +54,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow more method references of Kotlin to a repository:** with nothing before it (`forEach(::delete)`), and on the
   name of an entity (`Hero::persist`).
 - [new] **Read a query that is a constant of another file** (`@Query(Queries.FIND)`). Constants of the same file are read.
-  Their texts would have to be held in memory between the files, which the owner decides; nothing more would be stored.
-  None of the ten test projects needs it for its queries but in tests (`"EXPLAIN " + CoverageRepository.CELLS_SQL`).
+  Paths of endpoints follow constants to other files, with texts held in memory only, so a way exists. The owner left this
+  for later on 2027-01-01. None of the ten test projects needs it for its queries but in tests (`"EXPLAIN " + CoverageRepository.CELLS_SQL`).
 - [new] **Read a Kotlin template in a query** (`"select $COLUMNS from t"`), where it names constants only.
 - [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate, the `exec` of Exposed,
   `@NamedQuery` with `createNamedQuery`, Hibernate's `Session`, `countQuery`, `@NativeQuery` and the `@Query` of the
@@ -87,17 +87,15 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Compare the type arguments of what is provided** (`Handler<Order>`), so that one of several can be told.
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
-- [todo] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 204 of 1,072
-  endpoints have a part that is not read, 111 of Conductor's 198, most of them for this. 29 of the 42
-  annotations name a constant of another file, whose texts would have to be held between files, which the owner decides.
-  An endpoint is an element, made before the platform links the names of values.
+- [new] **Follow more ways to write an endpoint's path with a constant:** a Kotlin template (`"$BASE/x"`), a constant imported
+  under another name, and one of the companion, named alone on the class itself. None of the ten test projects needs it.
 - [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`. The first is a setting's value, which is never stored, so it needs the owner's word.
-- [new] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,
+- [todo] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,
   Spring's `RouterFunction` and Quarkus' `@Route`. Also `@MessageMapping` and GraphQL.
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
   them to the endpoints of another module that serve them.
-- [new] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
+- [todo] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
 - [new] **Say whose table a class below a mapped one has.** By reading `@Inheritance`: with one table for all
   it is that of the class at the top, and with the other two strategies each class has its own, named or not.
 - [new] **Leave a class below one of two classes of one name without a table of its own.** The platform does not list a
@@ -332,14 +330,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Knowledge maps
 
-- [new] **Show who knows which part of the code.** Estimate knowledge per person for each function from the changes they
+- [todo] **Show who knows which part of the code.** Estimate knowledge per person for each function from the changes they
   made, with recent work counting more, then roll it up through files and packages. Every estimate links to the commits
   behind it.
-- [new] **Show knowledge risk.** For each area: how many people know it well, areas only one person knows, areas whose
+- [todo] **Show knowledge risk.** For each area: how many people know it well, areas only one person knows, areas whose
   experts are no longer active, and what would be left uncovered if a chosen person were away.
 - [new] **Show gaps for a person or team.** List the areas they depend on or work next to but have not changed, and who
   could teach them.
-- [new] **Merge identities and classify contributors.** One person often has several names and emails. Support
+- [todo] **Merge identities and classify contributors.** One person often has several names and emails. Support
   `.mailmap` and manual merges, and treat bots separately.
 - [new] **Treat AI co-authored commits as weaker evidence of human knowledge.** Read `Co-Authored-By` trailers, make the
   weight configurable, and show areas written mostly with AI as their own risk.
@@ -349,7 +347,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   GitHub source.
 - [new] **Keep knowledge maps about coverage, not performance.** No leaderboards, commit counts per person or
   productivity scores. Every signed-in user sees names; only an admin may ask what is uncovered without a person.
-- [new] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
+- [todo] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
   exercise these features.
 
 ## Deeper analysis
@@ -442,7 +440,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
   them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
   Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
-- [new] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
+- [todo] **Show the tables of a repository on a page of their own:** which code reads and which writes each table, by package
+  and file, and how the tables relate. Try it first as a throwaway page with the data of Toadie and Flow.
+- [todo] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
 - [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and
   packages lie under a module's source sets, so the graph's package choice offers the whole repository's packages inside

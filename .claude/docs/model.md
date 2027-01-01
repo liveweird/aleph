@@ -51,9 +51,16 @@ ten projects have no case of them. What they guard against is in the tests.
 **Endpoints, measured** on the same ten projects (2026-12-30): 1,072, on 1,039 handlers: Conductor 198, GeoPulse 366,
 Komga 252, Apollo 236, Spring PetClinic 17, Quarkus Super Heroes 3, and none in the other four, whose routes are Ktor's
 or GraphQL. PetClinic was built and started, and its `/actuator/mappings` lists the same 17 methods, paths and handlers,
-and four more that Spring Boot brings itself. 204 of the 1,072 have a part that is not read (`…`): 111 of Conductor and
-60 of GeoPulse, nearly all because the class's path is a constant, and 14 because a type above the class may bring one. No dependency, unresolved name or other element of the
+and four more that Spring Boot brings itself. 204 of the 1,072 had a part that is not read (`…`) before constants were
+followed (below). No dependency, unresolved name or other element of the
 ten changed.
+
+**Constants in the paths of endpoints, measured** on the same ten projects (2027-01-01): 190 of the 204 endpoints with a part
+that was not read now have their whole path, 111 in Conductor, 60 in GeoPulse and 19 in Komga. The other 14 (13 in Apollo,
+1 in Komga) stand in a class that may take a path over from a type outside. `javac` was asked for the value of each
+mapping: all 165 Java handlers whose path names a constant have the path that it gives, and no handler has another one.
+Komga's, in Kotlin, were put together by hand. In five made programs every one of 280 endpoints was as it should be: read,
+or `…` where the name may mean something else or the text is no path. Nothing else of the ten projects changed.
 
 **Injections, measured** on the same ten projects (2026-12-31): 5,868 links from what is given an object to what provides
 it, 3,916 exact and 1,952 candidate, in the seven projects that use Spring or Jakarta: GeoPulse 2,175, Conductor 1,747,
