@@ -14,11 +14,17 @@ pub struct Resolver {
     /// The full names of the members from outside whose first argument a framework asked the type of
     /// (`Plugin.typed_calls`).
     typed: std.BTreeSet<str>,
+    /// The full names of the functions from outside of whose calls a framework asked the type of what
+    /// receives them (`Plugin.receiver_calls`).
+    received: std.BTreeSet<str>,
 }
 
 /// `repository` is how many elements the revision has before those from outside are added.
 pub fn Resolver.new(move table: Table, repository: u64) -> Resolver {
-    Resolver { table, numbers: [], work: new_work(), outside: new_externals(repository), typed: std.BTreeSet.new() }
+    Resolver {
+        table, numbers: [], work: new_work(), outside: new_externals(repository), typed: std.BTreeSet.new(),
+        received: std.BTreeSet.new(),
+    }
 }
 
 /// Builds the symbol table of a revision and the resolver over it, letting go of each file's
@@ -43,6 +49,7 @@ pub fn Resolver.build(
     out.numbers = numbers
     for plugin in plugins {
         for name in plugin.typed_calls { let _ = out.typed.insert(name.clone()) }
+        for name in plugin.receiver_calls { let _ = out.received.insert(name.clone()) }
     }
     out
 }
@@ -151,6 +158,8 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
         }
     }
     let led: Vec<u64> = []
+    // The calls that lead to an asked function, by their references.
+    let calls_on: Vec<u64> = []
     // Where the links of each reference start and end, as they are not found in their order.
     let found: Vec<aleph.core.Link> = []
     let spans: Vec<(u64, u64)> = []
@@ -168,6 +177,7 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
             let from = found.len()
             let place: Option<u64> = if asked.len() > 0 && use_as == .Call { asked.get_cloned(i) } else { .None }
             let leads = place is .Some(_) && leads_to_asked(r.typed, hit)
+            let on_receiver = r.received.len() > 0 && use_as == .Call && leads_to_asked(r.received, hit)
             // What was found before the steps ran out may be only a part of what fits.
             let outcome = if r.work.exhausted() {
                 missed(.TooMany)
@@ -185,6 +195,7 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
             if leads && outcome.bucket == .External {
                 if place is .Some(told) { led.push(told) }
             }
+            if on_receiver && outcome.bucket == .External { calls_on.push(i) }
         }
     }
     for span in spans {
@@ -208,6 +219,14 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
         r.work.end_reference()
         if !spent && told is .Some(one) { out.passed_types.push(one) }
     }
+    calls_on.sort()
+    for i in calls_on {
+        r.work.start_reference()
+        let told = receiver_type(r.table, mut r.work, facts.references[i], i, loaded.terms)
+        let spent = r.work.exhausted()
+        r.work.end_reference()
+        if !spent && told is .Some(one) { out.receiver_types.push(one) }
+    }
     r.table.unload(loaded)
     if imported.len() > 0 { out.links = in_order(out.links.view_of(), imported.view_of()) }
     out
@@ -220,6 +239,19 @@ priv fn leads_to_asked(typed: std.BTreeSet<str>, hit: Hit) -> bool {
         if !typed.contains(hit.outside[i]) { return false }
     }
     true
+}
+
+/// The type of the value that the call is written on; none where nothing is written before it, or where
+/// that is no one type of the repository. `terms` is where those of the file were loaded.
+priv fn receiver_type(
+    t: Table, mut w: Work, written: aleph.core.Reference, reference: u64, terms: u64,
+) -> Option<aleph.core.ReceiverType> {
+    let .Some(term) = written.term else { return .None }
+    if terms + term >= t.terms.len() { return .None }
+    let .Some(at) = of_type(t, mut w, t.terms[terms + term].of) else { return .None }
+    if at >= w.tys.len() || w.tys[at].sort != .Instance { return .None }
+    let sure = w.tys[at].sure && !w.cut
+    .Some(aleph.core.ReceiverType { reference, target: t.symbols[w.tys[at].symbol].element, sure })
 }
 
 /// The class that the argument names, or the type of its value; none where that is no one type of the

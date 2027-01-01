@@ -53,6 +53,7 @@ vocabulary is not fitted to the languages shipped.
 | `asked_calls` | For a framework: names of calls, as written, whose first argument it needs ("What is asked for") |
 | `asked_annotations` | For a framework: full names of annotation types whose long texts it needs |
 | `typed_calls` | For a framework: full names of members from outside, of which it needs the type of the first argument |
+| `receiver_calls` | For a framework: full names of functions from outside that are added to a type, of which it needs the type of what receives the call |
 
 **Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
 `syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
@@ -492,6 +493,11 @@ file, or a pair that both the code and the framework join is counted twice.
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
     Where every name that the call may mean is such a member, the platform types the argument as it types a receiver,
     after all references of the file are settled, so that no link depends on it (`FileResolution.passed_types`).
+  - **The type of what receives a call** is asked for by the full name of a function that stands in a package and is
+    added to a type (`receiver_calls`: `org.springframework.data.repository.findByIdOrNull`). Where every name that a
+    call may mean is such a function, the platform types what is written before the call, also after all links are
+    settled (`FileResolution.receiver_types`), with whether that is sure. A call with nothing before it, and a method
+    reference, are not typed.
   - Not read: a text with a `$` template; a call or a number among the parts, or a name of anything but such a
     constant; a field that is none, a parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
     text over 8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
@@ -546,7 +552,7 @@ with no functions (`without_functions`) are fields of that data.
 | `restated` | The methods every value has, by name and number of parameters. A contract that writes one again still asks for one function | It asks for two, and no function stands for it |
 | `map_entry` | The full name of the type of one entry of a map | The name of the map with `.Entry` |
 | `rules` on `Descendant`, with `extended` | The same for a type that takes over one from outside, as a table does. `body` names the parameter the receiver belongs to, `beside` what the other functions of the call receive | As above |
-| `answers` | Every name a type from outside answers to: its members, those it takes over, and the extensions for it. As an implicit receiver, it then hides no other name | It may have any name, so names further out are candidates |
+| `answers` | Every name a type from outside answers to: its members, those it takes over, and the extensions for it. As an implicit receiver, it then hides no other name. With `members`, the names are members and member types only, and no companion above has more; `values` names those that are no method, and `without_arguments` the methods that a call given nothing can mean | It may have any name, so names further out are candidates |
 | `keyed` | A key whose type says what is kept under it, as Ktor's `AttributeKey<T>` | What an index gives is unknown |
 | `quiet` | Packages whose wildcard import replaces no default name, but those listed | A default name is a candidate under such an import |
 | `declares` | The types a package, or a type, declares, so that a wildcard import of it is certain (below) | The type is a candidate |
@@ -569,6 +575,27 @@ from several versions, and a name is sure only where every one read that has the
 extends a type of a framework, a name of an import stays a candidate unless that type, or one above it, is listed to
 declare it as a member type. A type is listed under its package where it is public, and under its outer type where it
 is a public static member of one.
+
+**The types of Panache** that code takes over (`PanacheEntity`, `PanacheEntityBase`, `PanacheRepository`,
+`PanacheRepositoryBase`, `PanacheCompanion`, `PanacheCompanionBase`, of Hibernate ORM and Reactive, Java's and Kotlin's)
+are listed with all their names in `answers`, marked `members`: what the type and every type above it declare in any
+version read, public or protected, static ones and member types included, and without the methods a compiler writes.
+Which names are no method is told apart (`values`), and which methods take nothing or a vararg alone
+(`without_arguments`). Kotlin is also told the names it reads for getters, and Java is not. A type gets a row only where
+every type above it is read; all of them do. So:
+
+- in Java, a name that no listed method has is not one of the type's methods: a method of an outer class is certain
+  inside an entity, and a static import is what is meant, also where a field has the name. A static import of the name of
+  a listed method is not, since Java takes the member;
+- in Kotlin, a call with nothing before it that one value around answers to is that one's, where all that the other
+  values around take over from outside is listed and lacks the name: `find` in the companion of a `PanacheEntity`, and in
+  a method of the entity itself. A name that no value around has is not found. The member comes before an import on demand
+  and a default name where it is a method and the call is given something or the method takes nothing: `list()`, which no
+  member of Panache takes, goes to the import;
+- in Kotlin an extension of the program of a listed name is only likely, as the member comes first;
+- where something taken over is not listed, as `Comparable` on an entity, all stays as without the list.
+
+An extension on a value of any type is in none of these rows.
 
 `make library-data` reads it from the published jars pinned in `tools/library-data/pins.txt`; the rules are written by
 hand. A rule only applies where the repository declares nothing that may be called instead, and only to the function that
@@ -595,6 +622,13 @@ Known gaps, where a name that means something else is certain:
 - A static import on demand of a class from outside may bring a field with the name of a listed type, and where a value
   is written Java takes the field.
 - In Kotlin, another library imported whole may have a property with the name of a listed type.
+- The names of a type of Panache are those of every version read, and a listed method comes before an import on demand,
+  a static import of Java and an extension of the program. A project on a version that lacks the name, where an import
+  gives it too, is told of a link into the type.
+- Of the arguments of a call of such a method only whether there are any is compared: `deleteAll(x)`, which no member
+  takes, is still the member's where an import offers one that does.
+- An extension of the program with the name of a member of Panache, called on a value that is typed as Panache's own
+  type (`fun PanacheEntityBase.persist()`): Kotlin takes the member.
 
 ### Two passes
 
@@ -733,7 +767,9 @@ exactly one of them may answer and every other is known not to. It is left unres
 
 - in a function passed where nothing shows its receiver (`transaction { find(..) }`), and in one that no call is given;
 - where two values around take something over, as an entity and its companion do, and in what stands inside such a class
-  and is not `inner`;
+  and is not `inner`, unless all that the other value takes over is listed with its members and lacks the name (Panache's:
+  `find` in the companion of an entity is the companion's, and `persist`, which both have, is not told). A value that is
+  listed without the name does not have it: `helper()` in such a companion, which nothing declares, is not found;
 - where a declaration around has context receivers, or a type around declares an extension of the name;
 - where the file's package has code that is not read, as a generator's: the file writes a type by a single name that
   nothing explains, which also holds for a type of Java or Kotlin that the platform does not list (`StringBuffer`). So is
@@ -829,7 +865,8 @@ outer type, the package or a wildcard import, is then a candidate, unless `answe
 the type from outside lacks the name. Two things stay certain: what an import by name brings, a static one too, because
 the file imports it to use it; and a type in `java.lang` and the class's own name. Java's library has `answers` and
 `declares` for the JDK types that are commonly extended. Of a framework's types only member types are listed, and their
-lists are open, so none of them lacks a name.
+lists are open, so none of them lacks a name; those of Panache alone are also listed in `answers` ("The types of
+Panache").
 
 **Choosing among overloads.** Each argument is strict (the same type, a subtype, a wider plain type), loose (boxed or
 unboxed), unknown or impossible for its parameter. Callables that fit strictly come first, then those that fit loosely, then
@@ -1831,7 +1868,12 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 | a call of an inherited member, `repo.save(x)` | the declaration that writes the call | `count`, `exists`, `existsById`, `findAll`, `findAllById`, `findBy`, `findById`, `findOne`, `getById`, `getOne`, `getReferenceById` | `save…`, `delete…`, `update` |
 | a declared method without a body, whose name is a query | the method | `find`, `read`, `get`, `query`, `search`, `stream`, `count`, `exists`, then `…By…` | `delete`, `remove`, then `…By…` |
 | a declared method with the name of an inherited member | the method | as that member | as that member |
+| Kotlin's `repo.findByIdOrNull(id)`, an extension of Spring Data | the declaration that writes the call | reads | |
 
+- **`findByIdOrNull`** is `org.springframework.data.repository.findByIdOrNull`, imported by its name, under another name
+  too. What receives the call is typed for it ("What is asked for"), and the row is there where that is a repository:
+  exact where the link, the type and the repository are sure. No row where the repository, or a type of the program above
+  it, declares the name, since a member comes before an extension, nor where an extension of the program may be meant.
 - **No statement counts twice:** a caller of a method that the repository declares gets no row, since its call leads to
   that method. A method with `@Query` gets the row of its query and none by its name.
 - **Certainty:** exact, where the lead is certain, the entity is one class with one table, and everything above the
@@ -1849,7 +1891,11 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 - a call of `findAll()` where the repository declares only `findAll(Pageable)`: the name decides, not the parameters;
 - a table that is reached by a property (`findByOwner_Name`), the tables of subclasses, and a named query that has the
   name of the method;
-- Kotlin's `findByIdOrNull`, and in Kotlin a method reference with nothing before it (`forEach(::delete)`);
+- Kotlin's `findByIdOrNull` with nothing written before it (`findByIdOrNull(1)` in the repository or in
+  `with(repo) { .. }`), as a method reference (`repo::findByIdOrNull`), under an import of the whole package (the call is
+  then left to the repository's members, which are not all known), or called from Java
+  (`CrudRepositoryExtensionsKt.findByIdOrNull(repo, id)`);
+- in Kotlin a method reference with nothing before it (`forEach(::delete)`);
 - **in Kotlin** what the platform does not link ("What a type takes over from outside"): a name that an interface declares
   which shares a type below with the repository, and a call with no receiver where another may answer;
 - the repositories of other modules of Spring Data, whose entities have no table.
@@ -1901,10 +1947,9 @@ fragment names is not told.
 
 **What is not told**, each without a word:
 
-- **in Kotlin** a call with no receiver inside a companion of an entity that takes over `PanacheEntity`, and inside such
-  an entity (`companion object : PanacheCompanion<Hero> { fun byName(n: String) = find("name", n) }`): both may answer,
-  and nothing tells the platform which members each has. With `this.` before it the row is there;
-- types that are imported with their whole package (`import io.quarkus.hibernate.orm.panache.*`);
+- **in Kotlin** a call with no receiver of `persist` or `delete`, which the entity and its companion both have, inside
+  either. With `this.` before it the row is there. Nor a call in the companion of a class that takes over Java's
+  `PanacheEntity`, which has `find` and the others as statics;
 - a class of the program between the repository and Panache, a type below a repository or an entity, an entity that is
   mapped to no table, also where the text is a whole statement on another;
 - a name that the repository or the entity declares itself, `super.persist(x)` in it included, so a member that is

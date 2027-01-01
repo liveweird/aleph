@@ -61,3 +61,65 @@ test "no list of a framework says that nothing else is declared" {
         for name in row.perhaps { assert !row.types.contains(name) }
     }
 }
+
+/// The row of a type of Panache, as the language is told it; an empty one where it has none.
+priv fn row_of_type(name: str, kotlin: bool) -> aleph.core.Answers {
+    for row in framework_answers(kotlin) {
+        if row.name == "io.quarkus.hibernate.$name" { return row.clone() }
+    }
+    aleph.core.Answers { name: "", to: [] }
+}
+
+test "a type of Panache is told by all its names, the static ones too" {
+    let entity = row_of_type("orm.panache.PanacheEntity", true).to
+    // Declared by the type, above it, a field, and what Kotlin reads for a getter.
+    for name in ["find", "persist", "id", "toString", "getEntityManager", "entityManager", "isPersistent"] {
+        assert "$name: ${entity.contains(name)}" == "$name: true"
+    }
+    // The type of Kotlin has no statics, and its companion does.
+    let kotlin = row_of_type("orm.panache.kotlin.PanacheEntity", true).to
+    assert kotlin.contains("persist") && kotlin.contains("id") && !kotlin.contains("find")
+    let companion = row_of_type("orm.panache.kotlin.PanacheCompanion", true).to
+    assert companion.contains("find") && !companion.contains("persistAndFlush")
+    // Only the reactive one has it on an entity of Kotlin.
+    assert row_of_type("reactive.panache.kotlin.PanacheEntity", true).to.contains("flush") && !kotlin.contains("flush")
+}
+
+test "Java is told no property that Kotlin reads for a getter, and which names are no method" {
+    let java = row_of_type("orm.panache.PanacheEntity", false)
+    assert !java.to.contains("entityManager") && !java.to.contains("session") && java.to.contains("getSession")
+    // The field of the entity, which no parentheses call.
+    assert java.to.contains("id") && java.values == ["id"]
+    let kotlin = row_of_type("orm.panache.PanacheEntity", true)
+    assert kotlin.values == ["id", "entityManager", "session"]
+    // Taken over by the repository, which has no field.
+    assert row_of_type("orm.panache.PanacheRepository", false).values == []
+}
+
+test "the methods that a call which is given nothing can mean are told apart" {
+    let companion = row_of_type("orm.panache.kotlin.PanacheCompanion", true)
+    for name in ["count", "findAll", "listAll", "streamAll", "deleteAll"] {
+        assert "$name: ${companion.without_arguments.contains(name)}" == "$name: true"
+    }
+    for name in ["find", "list", "update", "delete", "findById"] {
+        assert "$name: ${companion.without_arguments.contains(name)}" == "$name: false"
+    }
+    // A vararg alone may be given nothing.
+    assert row_of_type("orm.panache.kotlin.PanacheEntity", true).without_arguments.contains("persist")
+}
+
+test "every row is of members, without the methods a compiler writes, and a type that no jar has gets none" {
+    for kotlin in [false, true] {
+        let rows = framework_answers(kotlin)
+        assert rows.len() > 0
+        for row in rows {
+            assert "${row.name}: ${row.members}" == "${row.name}: true"
+            // As `access$find$jd`.
+            for name in row.to { assert !name.contains("$") }
+            for name in row.values { assert row.to.contains(name) }
+            for name in row.without_arguments { assert row.to.contains(name) }
+        }
+    }
+    // Java has no companion.
+    assert row_of_type("orm.panache.PanacheCompanion", false).name == ""
+}

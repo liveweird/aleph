@@ -30,6 +30,9 @@ pub struct Rules {
     /// What a class that implements a repository by hand is called: the repository's name and this. Empty
     /// where no class does.
     pub implemented_by: str,
+    /// The full names of the functions from outside that are added to a repository and read the rows of its
+    /// entity. The platform tells what receives a call of one (`aleph.core.ReceiverType`).
+    pub added_reads: Vec<str>,
 }
 
 struct Held {
@@ -52,9 +55,13 @@ pub struct Repositories {
     rules: Rules,
     /// By the element of the repository.
     at: std.BTreeMap<u64, Held>,
+    /// The elements from outside that are one of the added functions, each with its name.
+    added: std.BTreeMap<u64, str>,
 }
 
-pub fn Repositories.new(move rules: Rules) -> Repositories { Repositories { rules, at: std.BTreeMap.new() } }
+pub fn Repositories.new(move rules: Rules) -> Repositories {
+    Repositories { rules, at: std.BTreeMap.new(), added: std.BTreeMap.new() }
+}
 
 /// Takes the repositories of a revision: what the leads of this framework called, each about an entity
 /// that the catalog knows. `elements` are in the order of their numbers.
@@ -63,6 +70,7 @@ pub fn Repositories.prepare(
     called: [aleph.core.Called],
 ) {
     r.at = std.BTreeMap.new()
+    r.added = std.BTreeMap.new()
     // By a type of the program, the repositories below it.
     let below: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
     for one in called {
@@ -188,20 +196,79 @@ pub fn Repositories.calls(
     out
 }
 
-/// Adds the rows of one file, to the tables of the entities: one from each declaration that calls, or makes
-/// a method reference to, a member which a repository takes over, and one from each method of a repository
-/// whose name says what it does.
-/// `file` and `declarations` are the elements that the file and its declarations became.
-pub fn Repositories.derive(
+/// Takes the elements from outside that a file was the first to name, numbered from `first`.
+priv fn Repositories.notice(mut r: Repositories, added: [aleph.core.Element], first: u64) {
+    for i in 0..added.len() {
+        if added[i].kind != "jvm.external_callable" { continue }
+        if r.rules.added_reads.contains(added[i].qualified_name) { r.added.insert(first + i, added[i].name.clone()) }
+    }
+}
+
+/// The calls of one file of the functions that are added to a repository, on a value of one whose type the
+/// platform tells. A call that may mean something else, and one whose repository, or a type of the program
+/// above it, declares the name, are left out: a member comes before what is added.
+priv fn Repositories.added_calls(
     r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
-    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+    resolved: aleph.core.FileResolution,
+) -> Vec<Call> {
+    let out: Vec<Call> = []
+    if r.added.len() == 0 || resolved.receiver_types.len() == 0 { return out }
+    let typed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in resolved.receiver_types { let _ = typed.insert(one.reference) }
+    // By reference, the function and how sure it is that it is meant.
+    let meant: std.BTreeMap<u64, (u64, aleph.core.Certainty)> = std.BTreeMap.new()
+    let elsewhere: std.BTreeSet<u64> = std.BTreeSet.new()
+    for link in resolved.links {
+        if !typed.contains(link.reference) { continue }
+        if !r.added.contains(link.target) {
+            let _ = elsewhere.insert(link.reference)
+            continue
+        }
+        let certainty: aleph.core.Certainty = if link.certainty == .Exact { .Exact } else { .Candidate }
+        if meant.get_cloned(link.reference) is .Some(held) { certainty = aleph.framework.facts.weakest(held.1, certainty) }
+        meant.insert(link.reference, (link.target, certainty))
+    }
+    for one in resolved.receiver_types {
+        if elsewhere.contains(one.reference) || one.reference >= facts.references.len() { continue }
+        let .Some((function, linked)) = meant.get_cloned(one.reference) else { continue }
+        let .Some(name) = r.added.get_cloned(function) else { continue }
+        let .Some(held) = r.at.get_view(one.target) else { continue }
+        if held.declared.contains(name) || held.inherited.contains(name) { continue }
+        let certainty = aleph.framework.facts.weakest(linked, held.certainty)
+        if !one.sure { certainty = .Candidate }
+        let at = facts.references[one.reference].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        let line = facts.references[one.reference].line
+        out.push(Call { reference: one.reference, source, line, name, changes: false, table: held.table, certainty })
+    }
+    out
+}
+
+/// Adds the rows of one file, to the tables of the entities: one from each declaration that calls, or makes
+/// a method reference to, a member which a repository takes over, or calls a function that is added to one,
+/// and one from each method of a repository whose name says what it does.
+/// `file` and `declarations` are the elements that the file and its declarations became, `added` the elements
+/// from outside that it was the first to name, numbered from `first`. It is given every file that is
+/// resolved, so that no element from outside is missed.
+pub fn Repositories.derive(
+    mut r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
 ) {
+    r.notice(added, first)
     if r.at.len() == 0 { return }
     let reads = aleph.framework.facts.Rows.new(r.rules.reads_kind)
     let writes = aleph.framework.facts.Rows.new(r.rules.writes_kind)
     let untold: u64 = 0
-    for call in r.calls(facts, file, declarations, resolved) {
+    let calls = r.calls(facts, file, declarations, resolved)
+    let extended = r.added_calls(facts, file, declarations, resolved)
+    // Both in the order of their references, so that a row holds its lines in order.
+    let order: Vec<(u64, u64)> = []
+    for i in 0..calls.len() { order.push((calls[i].reference, i)) }
+    for i in 0..extended.len() { order.push((extended[i].reference, calls.len() + i)) }
+    order.sort()
+    for next in order {
         if !reads.step(1) { break }
+        let call = if next.1 < calls.len() { calls[next.1] } else { extended[next.1 - calls.len()] }
         call.add(call.certainty, mut reads, mut writes, mut untold)
     }
     r.declared_methods(facts, declarations, resolved, mut reads, mut writes, mut untold)

@@ -48,6 +48,15 @@ can be named from outside: public ones, and public static member types of those,
 files are read by the generator itself, so no library that a jar builds on is needed. A member type that is of a value
 of its type, not static, is left out, as a static import does not bring it.
 
+Of the types of the Panache packages that code takes over (`ANSWERING_PACKAGES` and `ANSWERING_TYPES`) it also writes
+every name they answer to (`framework_answers`): the methods, fields and member types of the type and of every type above
+it, public or protected, the static ones included, without the methods a compiler writes, and for Kotlin alone the
+property names of getters (setters give none). Which names are no method, and which methods take nothing or a vararg
+alone, are written apart. The names are the union over the versions read. A name too few would tell a wrong link, and so
+can a name too many: a listed method comes before a wildcard import, a static import and an extension of the program, so a
+project on a version that lacks it may be told of a link into the type. A type whose supertypes are not all in the jars,
+or that has a companion above it, gets no row, and the generator says so (`no answers for ..`).
+
 The jars of one version are one version of their packages. A name that every version with the package (or the type) has
 is told as `types`; one that only some have, as `perhaps`. So a new version is added as further lines, never by changing
 an older one:
