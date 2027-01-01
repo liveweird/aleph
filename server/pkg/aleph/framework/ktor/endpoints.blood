@@ -142,11 +142,16 @@ priv fn renames_route(facts: aleph.core.FileFacts, name: str) -> bool {
 }
 
 /// Whether the file imports the function of that name of the routing of Ktor, by its name or by all.
-priv fn imports_plain(facts: aleph.core.FileFacts, name: str) -> bool {
+priv fn imports_plain(facts: aleph.core.FileFacts, name: str) -> bool { imports_verb(facts, ROUTING, name) }
+
+/// The same of typed routes.
+fn imports_resources(facts: aleph.core.FileFacts, name: str) -> bool { imports_verb(facts, RESOURCES, name) }
+
+priv fn imports_verb(facts: aleph.core.FileFacts, package: str, name: str) -> bool {
     for import in facts.imports {
         let path = std.text.join(import.path, ".")
-        if import.is_wildcard && path == ROUTING { return true }
-        if !import.is_wildcard && path == "$ROUTING.$name" { return true }
+        if import.is_wildcard && path == package { return true }
+        if !import.is_wildcard && path == "$package.$name" { return true }
     }
     false
 }
@@ -181,17 +186,84 @@ priv fn doubted_lead(holder: u64, name: str, line: u64) -> aleph.core.Lead {
     out
 }
 
-/// A path that needs nothing of another file; none where it does.
-priv fn written_out(pieces: [aleph.core.PathPiece]) -> Option<str> {
+/// A path that needs nothing of another file, and what it says of the method, which is empty where nothing;
+/// none where it does need something.
+priv fn written_out(pieces: [aleph.core.PathPiece]) -> Option<(str, str)> {
     let out = ""
+    let method = ""
     for i in 0..pieces.len() {
         match pieces[i] {
             .Part(part) => { out = aleph.core.under_path(out, part) },
             .Root => { out = "" },
-            .Handed(_) | .Of(_) => return .None,
+            .Method(said) => { method = said.clone() },
+            .Handed(_) | .Of(_) | .Argument(_, _) => return .None,
         }
     }
-    .Some(if out.starts_with("/") { out } else { "/$out" })
+    .Some((if out.starts_with("/") { out } else { "/$out" }, method))
+}
+
+/// Whether an argument of a call may be the function that serves a route.
+@derive(Eq, Copy)
+priv enum Handler {
+    Can
+    Cannot
+    /// A name or a call whose type is not written.
+    Unsure
+}
+
+/// The names of types that the libraries give a function that serves a request.
+const HANDLERS: [str; 2] = ["io.ktor.server.routing.RoutingHandler", "io.ktor.util.pipeline.PipelineInterceptor"]
+
+priv fn handler_of(facts: aleph.core.FileFacts, calls: Calls, value: Option<u64>) -> Handler {
+    let .Some(term) = value else { return .Unsure }
+    if term >= facts.terms.len() { return .Unsure }
+    if calls.referred.contains(term) { return .Can }
+    match facts.terms[term].sort {
+        .Literal | .This => .Cannot,
+        .Typed => {
+            let .Some(type_ref) = facts.terms[term].type_ref else { return .Unsure }
+            if type_ref >= facts.types.len() { return .Unsure }
+            if facts.types[type_ref].sort == .Function { return .Can }
+            // A type parameter names nothing, and is no function by how it is written.
+            if facts.types[type_ref].sort == .Parameter { return .Cannot }
+            match written(calls, type_ref) {
+                .Library => if calls.typed.get_cloned(type_ref) is .Some(reference)
+                    && calls.meaning(reference) is .Outside(full)
+                    && (for one in HANDLERS { if full == one { break true } } else { false }) {
+                    .Can
+                } else {
+                    .Cannot
+                },
+                .Here(declaration) => if declaration < facts.shapes.len() && facts.shapes[declaration].is_alias {
+                    .Unsure
+                } else {
+                    .Cannot
+                },
+                .Elsewhere(_) | .Open => .Unsure,
+            }
+        },
+        _ => .Unsure,
+    }
+}
+
+/// Whether what follows the path of a call with no function after its parentheses may serve the route.
+priv fn given_handler(
+    facts: aleph.core.FileFacts, calls: Calls, call: u64, shape: aleph.core.CallShape,
+) -> Handler {
+    let values: Vec<Option<u64>> = [shape.first]
+    for one in shape.rest { values.push(one) }
+    let out: Handler = .Cannot
+    for at in 0..values.len() {
+        // By name the function may be any of them, and else it follows the path.
+        if at != 1 && shape.named.len() == 0 { continue }
+        if calls.lambdas.contains((call, at)) { return .Can }
+        match handler_of(facts, calls, values[at]) {
+            .Can => return .Can,
+            .Unsure => { out = .Unsure },
+            .Cannot => {},
+        }
+    }
+    out
 }
 
 /// The endpoint of the call at the reference `i`, which certainly means the function `full` of Ktor; none
@@ -235,6 +307,15 @@ priv fn endpoint_of(
             .Other => return .None,
             .Open => return if shape.has_lambda { .Some(doubted_lead(holder, name, line)) } else { .None },
         }
+        // Without a function after the parentheses what follows the path is to serve it, and a text, a number or
+        // `this` does not: what has the name of a verb there is a function of something else, as `put` of a map.
+        if !shape.has_lambda && !typed && shape.count == 2 {
+            let handler = given_handler(facts, calls, term, shape)
+            if handler == .Cannot { return .None }
+            if handler == .Unsure && odd_receiver(facts, marks, calls, constants, term) {
+                return .Some(doubted_lead(holder, name, line))
+            }
+        }
         // A function of the program that has the name of a verb may take more than a path, and put the route
         // somewhere else.
         if (shape.has_lambda && in_parentheses(shape) > 1) || shape.count > 2 {
@@ -253,11 +334,14 @@ priv fn endpoint_of(
         }
         own = typed_path(facts, marks, calls, constants, shape)
         typed = true
+    } else if !handles && !resources && shape.type_arguments.len() > 0 && !takes_body(name) {
+        // The routing has no such function: it is one of typed routes that the file does not import.
+        own.push(.Part(aleph.core.UNREAD_PART.clone()))
     } else if !handles && in_parentheses(shape) > 0 {
         // The language picks the function by what fits: one with a path is that of the routing.
         if !imports_plain(facts, name) { return .None }
         own.push(.Part(path_given(facts, calls, constants, i, shape)))
-    } else if !handles && resources && (declares_parameter(facts, term) || !imports_plain(facts, name)) {
+    } else if !handles && resources && (calls.parameterized.contains(term) || !imports_plain(facts, name)) {
         // A typed route whose class is not written here. A function that declares nothing says no class, so
         // that what compiles with one of the routing in sight is that one.
         own.push(.Part(aleph.core.UNREAD_PART.clone()))
@@ -266,16 +350,16 @@ priv fn endpoint_of(
     let before = if on_route {
         around(facts, marks, calls, constants, term)
     } else {
-        Around { path: [], method: "", top: .Unknown, routed: false }
+        Around { path: [], top: .Unknown, routed: false }
     }
-    if handles { method = before.method.clone() }
     let taken_by: Option<u64> = .None
     if on_route && here is .Given(element) { taken_by = .Some(element) }
     let pieces = placed(before, calls, own.view_of())
     let lead = endpoint_lead(holder, "", name, line)
     let path = written_out(pieces.view_of())
-    if path is .Some(written) && taken_by is .None {
-        lead.name = "${if method == "" { "ANY" } else { method.clone() }} $written"
+    if path is .Some((written, said)) && taken_by is .None {
+        let named = if method != "" { method.clone() } else if said != "" { said.clone() } else { "ANY" }
+        lead.name = "$named $written"
     } else {
         lead.pending = .Some(aleph.core.Pending { word: method.clone(), path: move pieces, taken_by })
     }
@@ -288,6 +372,31 @@ priv fn endpoint_of(
 priv fn gives_text(facts: aleph.core.FileFacts, calls: Calls, reference: u64) -> bool {
     let .Some(at) = calls.passed.get_cloned(reference) else { return false }
     at < facts.passed.len() && facts.passed[at].text is .Text(_) | .Joined(_)
+}
+
+/// What is counted of a call that stands in no function, in the declaration `declared`: a route that is
+/// written there is not made, and what a function of the repository may make there is not either.
+priv fn outside_functions(
+    facts: aleph.core.FileFacts, calls: Calls, i: u64, declared: u64, term: u64, shape: aleph.core.CallShape,
+) -> Option<aleph.core.Lead> {
+    match calls.meaning(i) {
+        .Outside(full) => {
+            let name = last_part(full)
+            let route = is_route_name(name) && (is_of(full, ROUTING, name) || is_of(full, RESOURCES, name))
+            let served = shape.has_lambda || (shape.count >= 2 && given_handler(facts, calls, term, shape) != .Cannot)
+            if route && served {
+                .Some(doubted_lead(declared, facts.references[i].name, facts.references[i].line))
+            } else {
+                .None
+            }
+        },
+        .Own(element) => if on_self(facts, facts.terms[term].of) {
+            maybe_made(facts, calls, i, declared, shape, element)
+        } else {
+            .None
+        },
+        .OneOf(_) | .Open => maybe_named(facts, calls, i, declared, term, shape),
+    }
 }
 
 /// The endpoints of a file that was read again, in the order of their lines, and what it hands on to the
@@ -312,12 +421,10 @@ pub fn endpoint_leads(
         if term >= facts.terms.len() { continue }
         let .Some(shape) = facts.terms[term].call else { continue }
         let .Some(holder) = function_around(facts, facts.references[i].source) else {
-            // A route that stands in no function is not made, and is counted.
-            if facts.references[i].source is .Some(declared) && shape.has_lambda
-                && calls.meaning(i) is .Outside(full) && is_route_name(last_part(full))
-                && (is_of(full, ROUTING, last_part(full)) || is_of(full, RESOURCES, last_part(full))) {
-                order.push((facts.references[i].line, found.len()))
-                found.push(doubted_lead(declared, facts.references[i].name, facts.references[i].line))
+            if facts.references[i].source is .Some(declared)
+                && outside_functions(facts, calls, i, declared, term, shape) is .Some(one) {
+                order.push((one.line, found.len()))
+                found.push(one)
             }
             continue
         }
@@ -336,6 +443,8 @@ pub fn endpoint_leads(
             // Only what is written as a route is: on the receiver of the function, and given a function.
             .OneOf(_) | .Open => if is_route_name(facts.references[i].name) && shape.has_lambda && on_self(facts, facts.terms[term].of) {
                 .Some(doubted_lead(holder, facts.references[i].name, facts.references[i].line))
+            } else if facts.terms[term].in_loose_function {
+                maybe_named(facts, calls, i, holder, term, shape)
             } else {
                 .None
             },

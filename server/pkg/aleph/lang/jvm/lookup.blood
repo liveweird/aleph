@@ -1276,7 +1276,6 @@ priv fn known_declared(t: Table, mut w: Work, file: u64, name: str) -> Option<st
 priv fn known_function(t: Table, mut w: Work, file: u64, name: str) -> Option<str> {
     let library = t.files[file].library
     if !t.asked_functions.contains("$library $name") { return .None }
-    let own = t.libraries[library].own.clone()
     let outward = outward_wildcards(t, mut w, file)
     let found: Option<str> = .None
     for i in 0..t.files[file].wildcards.len() {
@@ -1293,13 +1292,48 @@ priv fn known_function(t: Table, mut w: Work, file: u64, name: str) -> Option<st
             found = .Some(full)
             continue
         }
-        if t.read_functions.contains("$library $package") || holds_no_function(t, file, full) { continue }
-        if own != "" && full.starts_with("$own.") { continue }
+        if declares_none(t, file, package, name) { continue }
         for one in outward {
             if one.full == package { return .None }
         }
     }
     found
+}
+
+/// Whether a package is known to declare no function of the name: it was read and does not, or it is one of
+/// the language's own library or of the repository. Only of a name that is asked.
+priv fn declares_none(t: Table, file: u64, package: str, name: str) -> bool {
+    let library = t.files[file].library
+    let full = "$package.$name"
+    let key = "$library $full"
+    if t.functions.contains(key) || t.perhaps_functions.contains(key) { return false }
+    if t.read_functions.contains("$library $package") || holds_no_function(t, file, full) { return true }
+    let own = t.libraries[library].own.clone()
+    own != "" && full.starts_with("$own.")
+}
+
+/// What a call may mean where the imports of all may bring it from several packages: `listed`, which is what
+/// is linked, without each package that is known to declare no function of the name. That list holds
+/// [[aleph.core.MAX_CANDIDATES]] at most; where it is full of what the imports of all bring, they are gone
+/// through once more, all of them.
+priv fn ways_left(t: Table, mut w: Work, file: u64, name: str, listed: [str]) -> Vec<str> {
+    let ways: Vec<str> = []
+    for i in 0..listed.len() { ways.push(listed[i].clone()) }
+    let library = t.files[file].library
+    if !t.asked_functions.contains("$library $name") { return ways }
+    if ways.len() >= aleph.core.MAX_CANDIDATES {
+        let all = outward_wildcards(t, mut w, file)
+        if all.len() > ways.len() && "${all[0].full}.$name" == ways[0] {
+            ways = []
+            for one in all { ways.push("${one.full}.$name") }
+        }
+    }
+    let out: Vec<str> = []
+    for full in ways {
+        let package = full[0..full.len() - name.len() - 1].clone()
+        if !declares_none(t, file, package, name) { out.push(full.clone()) }
+    }
+    out
 }
 
 /// Whether no receiver around may have a member of the name, which the language takes before what an

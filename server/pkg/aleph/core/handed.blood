@@ -43,6 +43,12 @@ pub enum PathPiece {
     Handed(Bearer)
     /// What the element's own file says of it: what a function puts around, or the text of a class.
     Of(u64)
+    /// What the file of the function at this element says it puts around the function that it is passed as the
+    /// argument at this place, from 1: as [[Of]] where that is the argument it passes on, and else not known.
+    Argument(u64, u64)
+    /// The method of what stands from here on, until one nearer the end says another; [[UNREAD_PART]] for a
+    /// method that is not known.
+    Method(str)
 }
 
 /// What a function or a class of a file is to the paths of others, as its own file shows it.
@@ -50,8 +56,9 @@ pub enum PathPiece {
 pub enum Share {
     /// A class with a text of its own, which stands under that of the one of `above` that has one too.
     Under { part: str, above: Vec<u64>, unsure: bool }
-    /// A function that passes on the function it is handed: what it puts around it.
-    Passes(Vec<PathPiece>)
+    /// A function that passes on the function it is handed as its last parameter: what it puts around it, and
+    /// how many parameters it has.
+    Passes { around: Vec<PathPiece>, parameters: u64 }
     /// A function that is handed a function on what stands around it, and what it puts around that is not
     /// proven.
     Takes
@@ -69,15 +76,13 @@ pub struct Site {
     pub declaration: u64,
     pub bearer: Bearer,
     pub path: Vec<PathPiece>,
-    /// What the place says of the method beside the path; empty where it says nothing.
-    pub method: str = "",
 }
 
 /// On a lead whose name is not there yet: what it is put together from once every file is read.
 @derive(Eq, Show)
 pub struct Pending {
-    /// What the name starts with, before the path; empty where `made_by` says it, and else where the places
-    /// that hand the path on do, with `ANY` where they say nothing.
+    /// What the name starts with, before the path; empty where `made_by` says it, and else where the path
+    /// does, with `ANY` where nothing says a method.
     pub word: str,
     pub path: Vec<PathPiece>,
     /// The lead is of a call of this function, and is one only where the function makes something of a type
@@ -85,6 +90,9 @@ pub struct Pending {
     pub made_by: Option<u64> = .None,
     /// On such a lead: the text of each type argument of the call.
     pub types: Vec<Vec<PathPiece>> = [],
+    /// The lead is of a call of this name whose meaning is not told. It is counted, and never made, where a
+    /// function of the repository of the name makes something of a type that it is handed.
+    pub made_as: str = "",
     /// The lead is written in the function that a call of this one is given, and is one only where that is
     /// a function that takes such a one ([[Share.Takes]], [[Share.Passes]]); else it is counted.
     pub taken_by: Option<u64> = .None,
@@ -104,7 +112,6 @@ pub fn Followed.none() -> Followed { Followed { leads: [], sites: [], shares: []
 /// A place as it is held.
 priv struct HandingPlace {
     path: Vec<PathPiece>,
-    method: str,
     in_test: bool,
 }
 
@@ -115,10 +122,14 @@ pub struct Handing {
     priv shares: std.BTreeMap<u64, Share>,
     /// The bearers of which places were not held.
     priv more: std.BTreeSet<u64>,
+    /// The names of the functions that make something of a type that they are handed.
+    priv makers: std.BTreeSet<str>,
 }
 
 pub fn Handing.new() -> Handing {
-    Handing { places: std.BTreeMap.new(), shares: std.BTreeMap.new(), more: std.BTreeSet.new() }
+    Handing {
+        places: std.BTreeMap.new(), shares: std.BTreeMap.new(), more: std.BTreeSet.new(), makers: std.BTreeSet.new(),
+    }
 }
 
 /// Of the keys of one element the one past those of the positions stands for what the element's file says.
@@ -130,7 +141,7 @@ priv fn key_of(bearer: Bearer) -> u64 {
 
 /// Keeps a place of a function, once however often it is said. Code of a test is said to be so, and hands
 /// nothing to code that is none.
-pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, method: str, in_test: bool) {
+pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, in_test: bool) {
     let key = key_of(bearer)
     if !h.places.contains(key) && h.places.len() >= MOST_BEARERS {
         let _ = h.more.insert(key)
@@ -138,7 +149,7 @@ pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, m
     }
     let held = h.places.remove(key) ?? []
     let there = for one in held {
-        if one.in_test == in_test && one.method == method && one.path == path { break true }
+        if one.in_test == in_test && one.path == path { break true }
     } else {
         false
     }
@@ -146,11 +157,14 @@ pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, m
         if held.len() >= MOST_SITES {
             let _ = h.more.insert(key)
         } else {
-            held.push(HandingPlace { path: move path, method: method.clone(), in_test })
+            held.push(HandingPlace { path: move path, in_test })
         }
     }
     h.places.insert(key, move held)
 }
+
+/// Keeps the name of a function that makes something of a type that it is handed.
+pub fn Handing.maker(mut h: Handing, name: str) { let _ = h.makers.insert(name.clone()) }
 
 /// Keeps what the element's file says of it. One that two declarations say different things of is not proven.
 pub fn Handing.share(mut h: Handing, element: u64, move share: Share) {
@@ -181,7 +195,7 @@ pub fn Handing.lacking(h: Handing, files: [Vec<Lead>]) -> Vec<u64> {
     for element in h.shares.keys_cloned() {
         match h.shares.get_cloned(element) {
             .Some(.Under { part: _, above, unsure: _ }) => for one in above { let _ = named.insert(one) },
-            .Some(.Passes(around)) => note_named(around.view_of(), mut named),
+            .Some(.Passes { around, parameters: _ }) => note_named(around.view_of(), mut named),
             .Some(.Makes { type_argument: _, word: _, around }) => note_named(around.view_of(), mut named),
             _ => {},
         }
@@ -193,7 +207,10 @@ pub fn Handing.lacking(h: Handing, files: [Vec<Lead>]) -> Vec<u64> {
 
 priv fn note_named(pieces: [PathPiece], mut named: std.BTreeSet<u64>) {
     for i in 0..pieces.len() {
-        if pieces[i] is .Of(element) { let _ = named.insert(element) }
+        match pieces[i] {
+            .Of(element) | .Argument(element, _) => { let _ = named.insert(element) },
+            _ => {},
+        }
     }
 }
 
@@ -216,7 +233,8 @@ priv struct Walked {
     over: bool,
 }
 
-/// A path, and what was said of the method beside it; empty where nothing was.
+/// A path, and what was said of the method beside it: empty where nothing was, and [[UNREAD_PART]] where
+/// it is not known.
 priv struct Way {
     path: str,
     method: str,
@@ -235,7 +253,8 @@ priv fn first_of(ways: std.BTreeSet<(str, str)>, mut walked: Walked) -> Vec<Way>
     out
 }
 
-priv fn unread_way() -> Vec<Way> { [Way { path: UNREAD_PART.clone(), method: "" }] }
+/// Where nothing is known of what stands around: neither the path nor the method.
+priv fn unknown_way() -> Vec<Way> { [Way { path: UNREAD_PART.clone(), method: UNREAD_PART.clone() }] }
 
 /// Where every walk starts: nothing, of no method.
 priv fn nowhere() -> Vec<Way> { [Way { path: "", method: "" }] }
@@ -255,7 +274,7 @@ priv fn joined_to(starts: [Way], ends: [Way], mut walked: Walked) -> Vec<Way> {
         }
     }
     // Nothing fitted the bound: the path is there and is not read.
-    if out.len() == 0 && starts.len() > 0 && ends.len() > 0 { return unread_way() }
+    if out.len() == 0 && starts.len() > 0 && ends.len() > 0 { return unknown_way() }
     first_of(out, mut walked)
 }
 
@@ -269,7 +288,7 @@ priv fn Handing.paths(
         walked.steps += 1
         if walked.steps > MOST_STEPS {
             walked.stopped = true
-            return unread_way()
+            return unknown_way()
         }
         match pieces[i] {
             .Part(part) => {
@@ -278,28 +297,38 @@ priv fn Handing.paths(
             },
             // What was said of the method further out holds all the same.
             .Root => { for at in 0..out.len() { out[at].path = "" } },
+            .Method(method) => { for at in 0..out.len() { out[at].method = method.clone() } },
             .Handed(bearer) => {
                 let ends = h.handed(bearer, in_test, mut above, mut walked)
                 out = joined_to(out.view_of(), ends.view_of(), mut walked)
             },
-            .Of(element) => {
+            .Of(element) | .Argument(element, _) => {
+                let passed_at: Option<u64> = match pieces[i] {
+                    .Argument(_, position) => .Some(position),
+                    _ => .None,
+                }
                 let key = element * KEYS + KEYS - 1
                 if above.contains(key) || above.len() >= MOST_HANDED_DEPTH {
                     walked.stopped = true
-                    out = unread_way()
+                    out = unknown_way()
                     continue
                 }
                 above.push(key)
                 match h.shares.get_cloned(element) {
-                    .Some(.Passes(around)) => {
-                        out = h.paths(around.view_of(), in_test, move out, mut above, mut walked)
+                    .Some(.Passes { around, parameters }) => {
+                        // It puts this around what it is passed last, and around nothing else that is known.
+                        if passed_at is .Some(position) && position != parameters {
+                            out = unknown_way()
+                        } else {
+                            out = h.paths(around.view_of(), in_test, move out, mut above, mut walked)
+                        }
                     },
                     .Some(.Under { part, above: parents, unsure }) => {
                         let ends = h.class_text(part, parents.view_of(), unsure, in_test, mut above, mut walked)
                         out = joined_to(out.view_of(), ends.view_of(), mut walked)
                     },
                     // Nothing is known of it: what stands before it is not known either.
-                    _ => { out = unread_way() },
+                    _ => { out = unknown_way() },
                 }
                 above.truncate(above.len() - 1)
             },
@@ -316,25 +345,24 @@ priv fn Handing.handed(
     let key = key_of(bearer)
     if above.contains(key) || above.len() >= MOST_HANDED_DEPTH {
         walked.stopped = true
-        return unread_way()
+        return unknown_way()
     }
     if h.more.contains(key) { walked.over = true }
     let out: std.BTreeSet<(str, str)> = std.BTreeSet.new()
     if bearer.position > 0 && h.places.contains(bearer.element * KEYS + UNPLACED) {
-        let _ = out.insert((UNREAD_PART.clone(), ""))
+        let _ = out.insert((UNREAD_PART.clone(), UNREAD_PART.clone()))
     }
     if h.places.get_view(key) is .Some(places) {
         above.push(key)
         for one in places {
             if one.in_test && !in_test { continue }
             for way in h.paths(one.path.view_of(), in_test, nowhere(), mut above, mut walked) {
-                let method = if one.method != "" { one.method.clone() } else { way.method.clone() }
-                let _ = out.insert((way.path.clone(), method))
+                let _ = out.insert((way.path.clone(), way.method.clone()))
             }
         }
         above.truncate(above.len() - 1)
     }
-    if out.len() == 0 { return unread_way() }
+    if out.len() == 0 { return unknown_way() }
     first_of(out, mut walked)
 }
 
@@ -355,7 +383,8 @@ priv fn Handing.class_text(
     let start = nowhere()
     // Two parents are an error of the framework, and what cannot be told may be a second one.
     if lost || found.len() > 1 {
-        start = unread_way()
+        // The text of a class says nothing of the method.
+        start = [Way { path: UNREAD_PART.clone(), method: "" }]
     } else if found.len() == 1 {
         let parent: Vec<PathPiece> = [.Of(found[0])]
         start = h.paths(parent.view_of(), in_test, nowhere(), mut above, mut walked)
@@ -382,8 +411,13 @@ pub fn Handing.expand(h: Handing, lead: Lead, in_test: bool) -> Expanded {
     let unnamed = lead.clone()
     unnamed.pending = .None
     unnamed.name = ""
+    if pending.made_as != "" {
+        if !h.makers.contains(pending.made_as) { return Expanded { leads: [], stopped: false, over: false } }
+        unnamed.doubted = true
+        return Expanded { leads: [unnamed], stopped: false, over: false }
+    }
     if pending.taken_by is .Some(element) {
-        if !(h.shares.get_cloned(element) is .Some(.Passes(_) | .Takes)) {
+        if !(h.shares.get_cloned(element) is .Some(.Passes { .. } | .Takes)) {
             unnamed.doubted = true
             return Expanded { leads: [unnamed], stopped: false, over: false }
         }

@@ -63,12 +63,15 @@ makes is on the lines of the call of the helper, not of the handler inside it. B
 address, more than what is written once: the number of endpoints can be larger than the number of routes in the code.
 A route that is written where nothing says that a route receives it, as in a wrapper of a library, is counted and not
 made, so the number can be smaller too. About 21 endpoints of the owner's projects write their path with a template of
-constants, which is read; none of this is measured yet.
+constants, which is read; none of this is measured yet. A method is `…` where it is not known, and `ANY` only where
+nothing around a `handle` says one.
 
 **Certainty under imports of all (2027-01-01).** Some `kotlin.calls` that were candidates are exact now, chiefly in
 routing code: a function of Ktor's routing that only one of the packages imported whole declares
 ([plugins.md](plugins.md#what-a-language-tells-of-common-libraries)). Numbers of fan-in, fan-out and groups that count
-certain uses change with it in code that was already indexed, once it is indexed again.
+certain uses change with it in code that was already indexed, once it is indexed again. The same holds of
+`embeddedServer` and the tests of an application under imports of all, and of what is called on the `Application` in
+what `embeddedServer` is given.
 
 **Constants in the paths of endpoints, measured** on the same ten projects (2027-01-01): 190 of the 204 endpoints with a part
 that was not read now have their whole path, 111 in Conductor, 60 in GeoPulse and 19 in Komga. The other 14 (13 in Apollo,

@@ -29,18 +29,23 @@ fn handing_call(
         let position = if shape.named.len() == 0 { k + 1 } else { aleph.core.UNPLACED }
         given.push((position, is_self(facts, value)))
     }
-    if given.len() == 0 || facts.terms[term].in_loose_function { return .None }
+    if given.len() == 0 { return .None }
+    // Of a function that no call is given nothing says what it is handed.
+    if facts.terms[term].in_loose_function {
+        return maybe_made(facts, calls, reference, holder, shape, element)
+    }
     let before = around(facts, marks, calls, constants, term)
     if before.top == .Serving { return .None }
     // Only where a route may stand: a call that no route is around hands none.
     if !before.routed && !(before.top is .Rooted | .Handed(_, _)) { return .None }
     let none: Vec<aleph.core.PathPiece> = []
     let path = placed(before, calls, none.view_of())
-    let unread: Vec<aleph.core.PathPiece> = [.Part(aleph.core.UNREAD_PART.clone())]
+    let unread: Vec<aleph.core.PathPiece> = []
+    not_known(mut unread)
     for (position, here) in given {
         sites.push(aleph.core.Site {
             declaration: holder, bearer: aleph.core.Bearer { element, position },
-            path: if here { path.clone() } else { unread.clone() }, method: before.method.clone(),
+            path: if here { path.clone() } else { unread.clone() },
         })
     }
     // Without a type argument the function written for the call may say the type.
@@ -54,10 +59,35 @@ fn handing_call(
     .Some(lead)
 }
 
+/// What is counted of a call of a function of the repository where what it is handed is not followed: an
+/// endpoint that it may make of a type, which the join drops where it makes none.
+priv fn maybe_made(
+    facts: aleph.core.FileFacts, calls: Calls, reference: u64, holder: u64, shape: aleph.core.CallShape,
+    element: u64,
+) -> Option<aleph.core.Lead> {
+    if shape.type_arguments.len() == 0 && !shape.has_lambda { return .None }
+    let lead = endpoint_lead(holder, "", facts.references[reference].name, facts.references[reference].line)
+    lead.doubted = true
+    lead.pending = .Some(aleph.core.Pending { word: "", path: [], made_by: .Some(element) })
+    .Some(lead)
+}
+
+/// The same of a call whose meaning is not told, as one in a function that no call is given: a call that is
+/// written with a type, or with a function that declares what it takes, may be of such a function.
+priv fn maybe_named(
+    facts: aleph.core.FileFacts, calls: Calls, reference: u64, holder: u64, term: u64, shape: aleph.core.CallShape,
+) -> Option<aleph.core.Lead> {
+    let typed = shape.type_arguments.len() > 0 || calls.parameterized.contains(term)
+    if !typed || !on_self(facts, facts.terms[term].of) { return .None }
+    let name = facts.references[reference].name.clone()
+    let lead = endpoint_lead(holder, "", name, facts.references[reference].line)
+    lead.pending = .Some(aleph.core.Pending { word: "", path: [], made_as: name.clone() })
+    .Some(lead)
+}
+
 /// What stands around a place in the body of the function at `declared`, from what that function is handed;
 /// none where it is not certain.
 priv fn within(around: Around, declared: u64) -> Option<Vec<aleph.core.PathPiece>> {
-    if around.method != "" { return .None }
     let out: Vec<aleph.core.PathPiece> = []
     match around.top {
         .Rooted => out.push(.Root),
@@ -118,14 +148,14 @@ priv fn passed_on(
     match step(facts, marks, calls, constants, call) {
         .Root => inner.push(.Root),
         .Adds(pieces, method) => {
-            if method != "" { return .None }
+            if method != "" { inner.push(.Method(method.clone())) }
             for piece in pieces { inner.push(piece.clone()) }
         },
         .Passes => {},
         .Wraps(element) => {
             // By name it may be any of its parameters.
             if shape.named.len() > 0 { return .None }
-            inner.push(.Of(element))
+            inner.push(.Argument(element, shape.count))
         },
         .Brings(_, _) | .Mounted | .Serves | .Unknown => return .None,
     }
@@ -202,7 +232,9 @@ fn function_shares(
             out.push((element, move share))
         } else if value is .Some(taken) {
             let share: aleph.core.Share = .Takes
-            if passed_on(facts, marks, calls, constants, d, taken) is .Some(before) { share = .Passes(before.clone()) }
+            if passed_on(facts, marks, calls, constants, d, taken) is .Some(before) {
+                share = .Passes { around: before.clone(), parameters: facts.shapes[d].parameters.len() }
+            }
             out.push((element, move share))
         }
     }

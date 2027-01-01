@@ -79,12 +79,18 @@ priv fn resource_of(
     let part = own_path(facts, marks, calls, constants, declaration)?
     let members = held.get_cloned(declaration) ?? []
     // The properties of a class that is taken over are read with it, and may name a parent.
-    let out = Resource { part, here: [], elsewhere: [], unsure: takes_over_class(facts, members.view_of(), declaration) }
+    let out = Resource { part, here: [], elsewhere: [], unsure: takes_over_class(facts, calls, members.view_of(), declaration) }
     for member in members {
         if facts.declarations[member].kind != "kotlin.property" { continue }
         if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
         // What is not written for a class that is serialized names no parent.
-        if facts.shapes[member].is_computed || is_transient(marks, calls, facts, member) { continue }
+        if facts.shapes[member].is_computed { continue }
+        let left = left_out(marks, calls, facts, member)
+        if left == .Yes { continue }
+        if left == .Open && may_name_parent(facts, marks, calls, member) {
+            out.unsure = true
+            continue
+        }
         let .Some(type_ref) = facts.shapes[member].result else {
             out.unsure = true
             continue
@@ -106,10 +112,10 @@ priv fn resource_of(
 
 /// Whether the class takes over a class, and not only contracts: one is written with what its constructor is
 /// handed, or else the class has constructors of its own that hand it over.
-priv fn takes_over_class(facts: aleph.core.FileFacts, members: [u64], declaration: u64) -> bool {
-    for reference in facts.references {
-        if reference.source == .Some(declaration) && reference.kind == "kotlin.extends" { return true }
-    }
+priv fn takes_over_class(
+    facts: aleph.core.FileFacts, calls: Calls, members: [u64], declaration: u64,
+) -> bool {
+    if calls.extending.contains(declaration) { return true }
     if declaration >= facts.shapes.len() || facts.shapes[declaration].supertypes.len() == 0 { return false }
     for i in 0..members.len() {
         let member = members[i]
@@ -119,13 +125,38 @@ priv fn takes_over_class(facts: aleph.core.FileFacts, members: [u64], declaratio
     false
 }
 
-/// Whether the property is left out of what is serialized.
-priv fn is_transient(
+/// Whether a property is left out of what is serialized.
+@derive(Eq, Copy)
+priv enum LeftOut {
+    Yes
+    No
+    /// It is marked as left out by a name whose meaning is not told.
+    Open
+}
+
+/// The mark of the serialization leaves a property out; that of the same name of the JVM does not.
+priv fn left_out(
     marks: aleph.framework.facts.Marks, calls: Calls, facts: aleph.core.FileFacts, member: u64,
+) -> LeftOut {
+    let .Some(mark) = marks.first(member, ["Transient"]) else { return .No }
+    if mark.annotation >= facts.annotations.len() { return .No }
+    let meaning = calls.meaning(facts.annotations[mark.annotation].reference)
+    if meaning == .Outside("kotlinx.serialization.Transient") { return .Yes }
+    if meaning == .Outside("kotlin.jvm.Transient") { .No } else { .Open }
+}
+
+/// Whether the type of a property may be that of a resource: it is not told, or it is one of another file, or
+/// of this one with the annotation, or another name of a type.
+priv fn may_name_parent(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls, member: u64,
 ) -> bool {
-    let .Some(mark) = marks.first(member, ["Transient"]) else { return false }
-    if mark.annotation >= facts.annotations.len() { return false }
-    calls.meaning(facts.annotations[mark.annotation].reference) == .Outside("kotlinx.serialization.Transient")
+    let .Some(type_ref) = facts.shapes[member].result else { return true }
+    match written(calls, type_ref) {
+        .Here(other) => (other < facts.shapes.len() && facts.shapes[other].is_alias)
+            || resource_mark(marks, other) is .Some(_),
+        .Elsewhere(_) | .Open => true,
+        .Library => false,
+    }
 }
 
 /// The path of the class at `declaration`, through its parents in the file. Where one of them may have a

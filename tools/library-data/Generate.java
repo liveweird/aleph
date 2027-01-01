@@ -88,9 +88,10 @@ public class Generate {
      * be certain of one.
      */
     static final List<String> ASKED = List.of(
-            "accept", "authenticate", "contentType", "delete", "get", "handle", "head", "header", "host",
-            "localPort", "method", "optionalParam", "options", "param", "patch", "port", "post", "put",
-            "rateLimit", "resource", "route", "routing");
+            "accept", "application", "authenticate", "contentType", "delete", "embeddedServer", "get",
+            "handle", "head", "header", "host", "localPort", "method", "optionalParam", "options", "param",
+            "patch", "port", "post", "put", "rateLimit", "resource", "route", "routing", "testApplication",
+            "withTestApplication");
 
     /** The packages that a file commonly imports whole, whose types are listed. */
     static final List<String> DECLARING = List.of(

@@ -100,6 +100,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Say what protects an endpoint of Ktor:** the names that `authenticate` and `rateLimit` around it are given.
 - [new] **Do not take an imported extension for a member of an outside type.** `(row as? JsonObject)?.get("x")` in a file that
   imports Ktor's `get` is stored as a certain call of Ktor's, but a `JsonObject` is a map and has a `get` of its own.
+- [new] **Tell `get` of Ktor's client from `get` of its server by the receiver.** A file that imports both by name, as tests and
+  proxies do, has its routes counted and not made, though inside `routing { }` only the server's can be meant.
 - [new] **Read a call `get() { }` that stands alone in Kotlin.** The parser takes it for the getter of a property, so the call
   is missing. `get { }` and `get("/x") { }` are read.
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join

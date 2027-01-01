@@ -625,9 +625,11 @@ package of the repository (what it declares is looked up before), or the languag
 package or a receiver around gives comes first. No receiver around may have a member of the name, which the language
 takes before an import, so each receiver from outside must be one whose members were read: inside a `route` of Ktor,
 `handle` is not taken from `resources.*`, and inside a function whose receiver no list knows nothing is certain. Only
-the names that a framework reads code by are asked (`ASKED` in `Generate.java`: Ktor's routing). It is read from the
-`kotlin.Metadata` of the jars, which has the names that Kotlin code writes and says which functions are public. So
-`routing.*` beside `resources.*` leaves `get` open, since both declare it, and `routing.*` alone makes it exact.
+the names that a framework reads code by are asked (`ASKED` in `Generate.java`: Ktor's routing, and what starts a
+server or a test of one). It is read from the `kotlin.Metadata` of the jars, which has the names that Kotlin code
+writes and says which functions are public. So `routing.*` beside `resources.*` leaves `get` open, since both declare
+it, and `routing.*` alone makes it exact. What a framework is told of a call that stays open (`Meaning.OneOf`) leaves
+out each package that is known to declare no function of the name, also past the eight candidates that are linked.
 
 **The frameworks.** The JVM platform holds what the common packages of Jakarta, Spring, MicroProfile, Quarkus, Lombok,
 JUnit, Mockito and AssertJ declare (`lang/jvm/frameworks.blood`), and gives it to Java and Kotlin alike
@@ -1596,12 +1598,17 @@ text of a class under that of another. One mechanism of the core holds all of th
 framework. A file that is read again answers `Toolbox.follow` with its leads, its **sites** (a place that hands a
 function what stands around it, `Site`) and its **shares** (what a function or class of it is to the paths of others,
 `Share`). A lead whose path needs another file keeps its parts (`Lead.pending`). When every file has been read,
-`Joining.finish` puts the paths together. A site may also say a method: a lead with no word of its own takes that of
-the site nearest to it, one lead for each that differs, and `ANY` where none says one. A function is handed by
-position, as what it is called on or as one of its parameters; an argument passed by name may be any parameter's, so
-that each then also has a path that is not read. A lead may depend on its function being given to one that takes
-such a function (`Share.Takes` or `Share.Passes`, `Pending.taken_by`); else it is counted. So one lead becomes one for each path, or none where it is a call of a function
-that turns out to make nothing. No file is read a further time for it, and nothing depends on which file was read first.
+`Joining.finish` puts the paths together. A method is a part of a path (`PathPiece.Method`), so that a site and a
+share say it at their place: a lead with no word of its own takes the one said nearest to it, one lead for each that
+differs, `ANY` where nothing says one, and `…` where what stands around is not known, as then one may be said there. A
+function is handed by position, as what it is called on or as one of its parameters; an argument passed by name may be
+any parameter's, so that each then also has a path that is not read. `Share.Passes` says what a function puts around
+the function it is passed last, and how many parameters it has: where that function is passed as another argument
+nothing is known. A lead may depend on its function being given to one that takes such a function (`Share.Takes` or
+`Share.Passes`, `Pending.taken_by`); else it is counted. A call whose meaning is not told may be counted by its name
+(`Pending.made_as`): only where a function of the repository of that name makes something of a type that it is handed.
+So one lead becomes one for each path, or none where it is a call of a function that turns out to make nothing. No file
+is read a further time for it, and nothing depends on which file was read first.
 
 - **Bounds:** 32 paths handed to one function and 32 paths of one lead, the first in their order; 8 functions and
   classes one inside another; 256 sites held of one function and 4,096 functions that sites are held of. Functions that
@@ -1624,8 +1631,9 @@ that may serve a route, and the join reads the file again and asks the platform 
   it; and a `handle`. Its path is in the call or in the `@Resource` class of its type argument.
   - **A written receiver** is `this` or a value whose written type is certainly Ktor's `Route`, `Routing`,
     `RoutingRoot` or `RoutingNode`. The platform links a member of a type from outside to a verb that the file
-    imports, so the call alone does not show it: `row.get("id")` on a `JsonObject` is nothing. Where the type of what
-    is written before is not known and the call is given a function, it is counted.
+    imports, so the call alone does not show it: `row.get("id")` on a `JsonObject` is nothing. It names such a call by
+    the type (`Route.get`), which is read as the verb. Where the type of what is written before is not known and the
+    call is given a function, it is counted. A route on a value that is a route (`route.get("/y")`) has `/…/y`.
   - **With nothing or `this` before it** the call is made on what the nearest function around it receives, and an
     import of a verb also covers `put("key", value)` on a map. So it is a route only where that function is certainly
     one of a route: it is given to `routing`, `route`, `method`, `resource`, `authenticate`, `rateLimit` or what only
@@ -1634,23 +1642,33 @@ that may serve a route, and the join reads the file again and asks the platform 
     local functions without one change nothing). In what serves a request nothing is made. Anywhere else, as in
     `buildMap`, `buildJsonObject`, `apply` on a map, a function that is given to no call, or a function of the program
     that takes a plain block, the call is counted and nothing is made, so that no key of a map becomes a path.
-  - **`this` with a label** is what is here only where the label names the nearest function that may receive
-    something; else it is counted, and what is handed `this@outer` gets a path that is not read.
-  - **Served:** a function is written after it, or it is given a second argument (`get("/x", handler)`); a typed route
-    may be given its one handler. A call on a route with one argument that is no text is counted, as it may be the
-    handler. More than one argument before the function, or more than two in all, is counted: a function of the
-    program with the name of a verb may put the route elsewhere.
+  - **`this` with a label** that is handed to a function (`register(this@api)`) is what is here only where the label
+    names the nearest function that may receive something; else what is handed it gets a path that is not read. A verb
+    written on `this` with a label (`this@route.get("/x")`) makes no endpoint: the platform does not tell what it
+    means, and it is counted where the label names what is nearest.
+  - **Served:** a function is written after it, or it is given two things in the parentheses and the second may be
+    what serves: a function reference, a function written there, or a value whose written type is a function (also
+    `RoutingHandler` and `PipelineInterceptor`). A text, a number, a template, `this` and a value of another written
+    type are not, so `put("key", 1)` on a map is nothing. A name or a call whose type is not written makes an endpoint
+    only where no receiver further out may have a function of the name: that of a function written for a call that
+    is not known or of a collection's block, a function on another type, or a class that takes over another; else it
+    is counted. A typed route may be given its one handler. A call on a route with one argument that is no text is
+    counted, as it may be the handler. More than one argument before the function, or more than two in all, is
+    counted: a function of the program with the name of a verb may put the route elsewhere.
 - **`handle`** is a member of a route, so it is Ktor's where the function right around it is given to a call that is
   certainly `route`, `method`, `resource` or `routing`, or brings a certain route: the member comes before every
   other function. Not where another function stands between (`forEach`), where one of the name is declared inside,
-  or with a type argument. Its method is the one said around it, also at the places that hand the path on, else
-  `ANY`.
+  or with a type argument. Its method is the one said nearest around it, also at the places that hand the path on and
+  by a wrapper; `ANY` where nothing says one, and `…` where what stands around is not known (`… /hook`).
 - **Name.** `METHOD /path`, from what stands around the call: `routing` is the root, `route` adds a path and may say
   the method, `method` says it, `resource<T>` adds the path of the class; `authenticate`, `rateLimit`, the calls that
   only choose requests and the blocks of Kotlin that bring no receiver add nothing. At the top of the function stands
   what the function is handed. Where the route is certain and its mounting is not known, the path starts with `/…`.
 - **Typed or plain.** A function of resources with one type argument and empty parentheses, or with its one handler in
-  them, takes the path of the class. One without a type argument whose function declares what it takes
+  them, takes the path of the class. Of the routing only `post`, `put` and `patch` take a type argument, that of the
+  body (in 2.3.13 and 3.6.3, the versions read). So `get<Users>`, `delete`, `head` and `options` with one are typed
+  routes where the file imports `resources`, also where it names the routing's verb; where it does not, the path is
+  `…`. One without a type argument whose function declares what it takes
   (`get { users: Users -> }`) has `…`. Where a file imports both `routing.get` and `resources.get` by name, and so
   for each verb, the shape decides which is meant: a path in the parentheses, or nothing to say a class, is the
   routing's. A verb, `route` or `routing` imported under another name is read as what it is.
@@ -1663,7 +1681,9 @@ that may serve a route, and the join reads the file again and asks the platform 
   (`fun Route.heavyReads(build: Route.() -> Unit)`), given after the parentheses. It adds what its body puts around
   that parameter, where the body uses it once: by calling it with nothing or `this`, or by passing it last and not by
   name to `rateLimit`, `route` or another wrapper, inside the function's own route or `routing`. The name never says
-  anything. One that is not proven so gives `/…`.
+  anything. One that is not proven so gives `/…`. What it puts around may also be a method alone
+  (`method(HttpMethod.Post) { build() }`). Passed to a wrapper as an argument that is not its last, by position or by
+  name, the function gets `/…`: what that one puts around is proven of its last only.
 - **A helper that passes its type on** (`inline fun <reified R : Any> Route.reportGet(..) { get<R> { .. } }`) makes an
   endpoint at each place that calls it, with the method of its verb and the path of the class that the call gives, on
   the lines of the call and under the function that it is written in. Where the call gives the type only by the
@@ -1673,14 +1693,20 @@ that may serve a route, and the join reads the file again and asks the platform 
 - **Resource classes** are read across files: the parent is the property whose written type is a resource, wherever it
   is declared. A property with a getter and no value, a delegated one and one with `@Transient` of
   `kotlinx.serialization` is none. A class with two, with a property whose type is not told or is another name of a
-  type (`typealias`), with a parent in a file that was not read, or that takes over a class, starts with `/…`. A path
+  type (`typealias`), with a parent in a file that was not read, or that takes over a class, starts with `/…`. So does
+  one with a property that may name a parent and is marked `@Transient` where it is not told which one is meant, as
+  under an import of all of the serialization. A path
   of `@Resource` or of a call may be a constant of another file.
 - **Where it is.** Under the function that the route is written in, over the lines of the call with what it is given.
   The evidence is `get()` or `@Resource, get()`, and at a call of a helper `@Resource, reportGet()`. Equal names in one
   function are one.
 - **Not made.** A call that is not certain to be Ktor's is counted, and so is a route that stands in no function
   (`val routes: Route.() -> Unit = { .. }`, an `init` block, `embeddedServer(..) { routing { .. } }` at the top of a
-  file). One that means the program's own makes nothing of itself. Static serving makes no endpoint.
+  file). So is there, and in a function that no call is given, a call of a function of the repository that may make
+  an endpoint of a type. One that means the program's own makes nothing of itself. Static serving makes no endpoint.
+- **The application.** What is written after `embeddedServer(..)` receives the `Application`, also under imports of
+  all, and `module = Application::module` is a function like any other. In what `testApplication` is given, `routing`
+  and `application` are its own members, and are read as such where the platform names neither.
 - **Paths** are kept as `framework/routes` keeps one, and its rule for a router that marks a name that may be left out
   (`path_of_marked`) also keeps the `?` of `{id?}`; `{path...}`, `{...}` and `*` are kept as written.
 - **What gives `/…` or nothing, without a count of its own.**
@@ -1690,8 +1716,10 @@ that may serve a route, and the join reads the file again and asks the platform 
     found, their paths are the only ones shown.
   - A helper that nothing calls, or that is called with something before it, makes no endpoint.
   - A verb on a value of another type, on a route without a handler, or inside what serves a request, is no endpoint.
-- **Not followed yet:** a route on a parameter of type `Route` (`route.get("/x")`) has `/…`; a `handle<T>` of
-  resources, and a `handle` that stands in the body of a function on `Route` with no function around it (counted).
+- **Not followed yet:** a route on a parameter of type `Route` (`route.get("/x")`) has `/…`; under
+  `io.ktor.resources.*` the path of a class is `…`, unless `Resource` is also imported by name, as the types of that
+  package are not listed; a `handle<T>` of resources, and a `handle` that stands in the body of a function on `Route`
+  with no function around it (counted).
 
 ### `jakarta`: tables, shipped, on `java` and `kotlin`
 

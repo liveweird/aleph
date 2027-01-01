@@ -337,12 +337,13 @@ priv fn comes_out(names: [str], rows: [str], counted: u64) needs { std.sys.Fs, s
 
 test "a function of a verb's name on a map, a builder of JSON or a client makes no endpoint, and its key is nowhere" {
     provide { std.sys.SystemFs } {
-        // Those that are given two things or a function are counted, each: a text alone serves nothing.
+        // Those that are given a function are counted, each: a text alone serves nothing, and one with a number
+        // after it none either.
         comes_out(["ktor_review_receivers"], [
             "receivers: PUT /x put() 18-18", "receivers: GET /y get() 19-22",
             // On a route that a block is given, and in a block that brings nothing.
             "held: GET /…/applied get() 60-60", "held: GET /…/brought get() 61-61", "held: GET /…/run get() 62-62",
-        ], 8)?
+        ], 3)?
     }
 }
 
@@ -438,5 +439,106 @@ test "a route that stands in no function is counted" {
     provide { std.sys.SystemFs } {
         let none: Vec<str> = []
         comes_out(["ktor_review_outside"], none.view_of(), 3)?
+    }
+}
+
+test "a verb of the routing with a type that it cannot be given is one of typed routes, or its path is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_generic"], [
+            "generic: GET /users @Resource, get() 23-23", "generic: DELETE /users @Resource, delete() 24-24",
+            "generic: HEAD /users @Resource, head() 25-25", "generic: OPTIONS /users @Resource, options() 26-26",
+            "generic: GET /v2/users @Resource, get() 28-28", "generic: POST / post() 30-30",
+        ], 0)?
+        comes_out(
+            ["ktor_review2_unimported"], ["unimported: GET /… get() 9-9", "unimported: DELETE /v3/… delete() 11-11"], 0,
+        )?
+    }
+}
+
+test "what follows a path with no function after it makes an endpoint only where it may serve the request" {
+    provide { std.sys.SystemFs } {
+        // No text, number or `this` gives one. Where a receiver further out may have a function of the name, a
+        // name whose type is not written is counted, and a function reference or a function written there is not.
+        comes_out(["ktor_review2_handlers"], [
+            "handlers: GET /reference get() 21-21", "handlers: GET /typed get() 22-22",
+            "handlers: GET /lambda get() 23-23", "handlers: GET /call get() 24-24",
+            "handlers: GET /name get() 25-25", "handlers: GET /alias get() 26-26",
+            "handlers: GET /v1/mapref get() 43-43", "handlers: GET /v1/maplambda get() 44-44",
+        ], 4)?
+    }
+}
+
+test "what a function puts around the last function that it is handed says nothing of one that it is handed else" {
+    provide { std.sys.SystemFs } {
+        // By name it may be either.
+        comes_out(["ktor_review2_defaults"], [
+            "defaults: GET /…/x get() 29-29", "defaults: GET /2/y get() 30-30", "defaults: GET /…/z get() 31-31",
+        ], 0)?
+    }
+}
+
+test "a property that is marked by a name of which it is not told whether it leaves it out may name a parent" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_left"], [
+            "left: GET /…/left @Resource, get() 28-28", "left: GET /noted @Resource, get() 29-29",
+        ], 0)?
+        // The mark of the JVM alone leaves nothing out.
+        comes_out(["ktor_review2_jvm"], ["jvm: GET /users/right @Resource, get() 19-19"], 0)?
+    }
+}
+
+test "a `handle` serves the method that is said around it, and what is not known is said to be not" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_methods"], [
+            "methods: POST /hook handle() 29-29", "methods: PUT /put handle() 30-30", "methods: GET /verb get() 31-31",
+            "methods: … /…/o handle() 34-34", "methods: … /…/b handle() 38-38",
+            "methods: DELETE /…/c handle() 39-39", "methods: ANY /plain handle() 42-42",
+            // The method may be all that a function puts around what it passes on.
+            "methods: PATCH /passed handle() 44-44",
+        ], 0)?
+    }
+}
+
+test "under imports of all, a verb is looked for only in the packages that may declare it" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_stars"], [
+            "stars: GET /users @Resource, get() 19-19", "stars: DELETE /users @Resource, delete() 20-20",
+            "stars: GET /plain get() 21-21", "written: GET /users @Resource, get() 28-28",
+            "written: GET /dotted get() 29-29",
+        ], 0)?
+    }
+}
+
+test "a verb that is written on a value of a route is read, and where that route is mounted is not" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_receiver"], ["own: GET /x get() 7-7", "other: GET /…/y get() 11-11"], 1)?
+    }
+}
+
+test "what may serve a route or make an endpoint where nothing says what it is handed is counted" {
+    provide { std.sys.SystemFs } {
+        let none: Vec<str> = []
+        // Also a call with a type, whose meaning is not told, where a function of its name makes endpoints.
+        comes_out(["ktor_review2_loose", "ktor_review2_reports"], none.view_of(), 7)?
+        // No function of the name makes any: nothing is said of the call.
+        comes_out(["ktor_review2_loose"], none.view_of(), 2)?
+    }
+}
+
+test "the function that a server is started with is given the application, and the routes in it are read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_server"], [
+            "main: GET /x get() 12-12", "main: GET /later get() 13-13", "module: GET /module get() 21-21",
+        ], 0)?
+        comes_out(["ktor_review2_named"], [
+            "start: GET /named get() 12-12", "triedByName: GET /by-name get() 17-17",
+            "triedByName: GET /inside get() 19-19",
+        ], 0)?
+    }
+}
+
+test "`routing` and `application` in the test of an application are its own, also under imports of all" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_tested"], ["tried: GET /tried get() 8-8", "tried: GET /given get() 12-12"], 0)?
     }
 }

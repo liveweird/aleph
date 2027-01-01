@@ -35,24 +35,51 @@ struct Calls {
     /// By the written type of a parameter: the function that declares it, and which of its parameters it is,
     /// from 1.
     parameters: std.BTreeMap<u64, (u64, u64)>,
+    /// The terms that name a function without calling it.
+    referred: std.BTreeSet<u64>,
+    /// The terms of the calls whose function declares what it takes.
+    parameterized: std.BTreeSet<u64>,
+    /// The declarations that are written to take over a class, with what its constructor is handed.
+    extending: std.BTreeSet<u64>,
+    /// By the term of a call and the place of an argument: that a function is written there in the parentheses.
+    lambdas: std.BTreeSet<(u64, u64)>,
 }
 
 fn Calls.of(facts: aleph.core.FileFacts, declarations: [u64], senses: [aleph.core.Sense]) -> Calls {
     let out = Calls {
         named: std.BTreeMap.new(), typed: typed_references(facts), senses: std.BTreeMap.new(),
         spans: std.BTreeMap.new(), passed: std.BTreeMap.new(), here: std.BTreeMap.new(), elements: [],
-        parameters: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), referred: std.BTreeSet.new(), parameterized: std.BTreeSet.new(),
+        extending: std.BTreeSet.new(), lambdas: std.BTreeSet.new(),
     }
     for i in 0..facts.references.len() {
-        if facts.references[i].use_as != .Call { continue }
-        if facts.references[i].term is .Some(term) { out.named.insert(term, i) }
+        if facts.references[i].kind == "kotlin.extends" && facts.references[i].source is .Some(source) {
+            let _ = out.extending.insert(source)
+        }
+        let .Some(term) = facts.references[i].term else { continue }
+        match facts.references[i].use_as {
+            .Call => out.named.insert(term, i),
+            .CallableRef => { let _ = out.referred.insert(term) },
+            _ => {},
+        }
+    }
+    for term in facts.terms {
+        if term.sort == .Parameter && term.arity > 0 && term.of is .Some(call) { let _ = out.parameterized.insert(call) }
+        if term.sort == .Receiver && term.argument is .Some(place) && term.of is .Some(call) {
+            let _ = out.lambdas.insert((call, place))
+        }
     }
     for i in 0..senses.len() {
         let reference = senses[i].reference
         let meaning = senses[i].meaning.clone()
         // A verb that the file imports from both packages is the one that the call is written for.
-        if meaning is .OneOf(ways) && reference < facts.references.len() {
-            if either_verb(facts, reference, ways.view_of()) is .Some(full) { meaning = .Outside(full) }
+        if reference < facts.references.len() {
+            if meaning is .OneOf(ways) {
+                if either_verb(facts, out, reference, ways.view_of()) is .Some(full) { meaning = .Outside(full) }
+            }
+            if meaning is .Outside(full) {
+                if meant_verb(facts, out, reference, full) is .Some(other) { meaning = .Outside(other) }
+            }
         }
         out.senses.insert(reference, meaning)
     }
@@ -75,7 +102,7 @@ fn Calls.of(facts: aleph.core.FileFacts, declarations: [u64], senses: [aleph.cor
 /// fits. Something in the parentheses is a path, unless it is the one handler of a typed route; a type argument
 /// with none is the class of a typed route; and with neither, a function that declares a parameter takes the
 /// class that way. None where the ways are any others.
-priv fn either_verb(facts: aleph.core.FileFacts, reference: u64, ways: [str]) -> Option<str> {
+priv fn either_verb(facts: aleph.core.FileFacts, calls: Calls, reference: u64, ways: [str]) -> Option<str> {
     let parts = ways[0].split(".")
     let name = parts[parts.len() - 1].clone()
     let verb = for one in VERBS { if name == one { break true } } else { false }
@@ -87,22 +114,38 @@ priv fn either_verb(facts: aleph.core.FileFacts, reference: u64, ways: [str]) ->
     if term >= facts.terms.len() { return .None }
     let shape = facts.terms[term].call?
     if fits_typed(shape) { return .Some(typed) }
-    if in_parentheses(shape) > 0 || !declares_parameter(facts, term) { return .Some(plain) }
+    if in_parentheses(shape) > 0 || !calls.parameterized.contains(term) { return .Some(plain) }
     .Some(typed)
 }
+
+/// The verb of a route that a call means where the platform's name for it is not the one of that function. A
+/// call on a written value is named by the type of the value, which says no package. And where the file imports
+/// that verb of the routing by its name, the platform names it also for a call with a type argument, which only
+/// `post`, `put` and `patch` of the routing can be given, for the type of the body; for `get`, `delete`, `head`
+/// and `options` it is that of typed routes, which the file then imports too. This holds for the versions of
+/// Ktor that are read, 2.3.13 and 3.6.3.
+priv fn meant_verb(facts: aleph.core.FileFacts, calls: Calls, reference: u64, full: str) -> Option<str> {
+    let name = last_part(full)
+    if !(for verb in VERBS { if name == verb { break true } } else { false }) { return .None }
+    let plain = "$ROUTING.$name"
+    let typed = "$RESOURCES.$name"
+    let member = for one in ROUTES { if full == "$ROUTING.$one.$name" { break true } } else { false }
+    if !member && full != plain { return .None }
+    if !imports_resources(facts, name) { return if member { .Some(plain) } else { .None } }
+    if member { return .Some(either_verb(facts, calls, reference, [plain.clone(), typed]) ?? plain.clone()) }
+    let term = facts.references[reference].term?
+    if term >= facts.terms.len() || takes_body(name) { return .None }
+    let shape = facts.terms[term].call?
+    if fits_typed(shape) { .Some(typed) } else { .None }
+}
+
+/// Whether the verb of the routing has a form with a type argument, which is the type of the body of the request.
+priv fn takes_body(name: str) -> bool { name == "post" || name == "put" || name == "patch" }
 
 /// Whether the call has the shape of one of a typed route that names its class.
 fn fits_typed(shape: aleph.core.CallShape) -> bool {
     shape.type_arguments.len() == 1
         && (in_parentheses(shape) == 0 || (!shape.has_lambda && shape.count == 1))
-}
-
-/// Whether the function that is written for the call declares what it takes.
-priv fn declares_parameter(facts: aleph.core.FileFacts, call: u64) -> bool {
-    for one in facts.terms {
-        if one.sort == .Parameter && one.of == .Some(call) && one.arity > 0 { return true }
-    }
-    false
 }
 
 /// By a written type: the reference that names it.
@@ -232,10 +275,8 @@ enum Top {
 
 /// What the calls around a call add to it.
 struct Around {
-    /// What they put in front of its path, from the start.
+    /// What they put in front of its path, from the start, with the methods that they say.
     path: Vec<aleph.core.PathPiece>,
-    /// The method that the nearest of them that says one says; empty where none does.
-    method: str,
     top: Top,
     /// Whether one of them makes or enters a route.
     routed: bool,
@@ -274,7 +315,7 @@ fn around(
     facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
     constants: aleph.framework.facts.Constants, call: u64,
 ) -> Around {
-    let out = Around { path: [], method: "", top: .Unknown, routed: false }
+    let out = Around { path: [], top: .Unknown, routed: false }
     // A function that no call is given has no place among the others.
     if call >= facts.terms.len() || facts.terms[call].in_loose_function { return out }
     // From the innermost, and turned round at the end.
@@ -301,7 +342,7 @@ fn around(
                     out.routed = true
                     if !broken {
                         for i in 0..pieces.len() { found.push(pieces[pieces.len() - 1 - i].clone()) }
-                        if out.method == "" { out.method = method.clone() }
+                        if method != "" { found.push(.Method(method.clone())) }
                         // What is written on something else than `this` has nothing further that is known.
                         if !on_self(facts, facts.terms[outer].of) { broken = true }
                     }
@@ -339,6 +380,12 @@ fn around(
     out
 }
 
+/// Puts in front of a path what stands where nothing is known of what is around: a method too may be said there.
+priv fn not_known(mut path: Vec<aleph.core.PathPiece>) {
+    path.push(.Method(aleph.core.UNREAD_PART.clone()))
+    path.push(.Part(aleph.core.UNREAD_PART.clone()))
+}
+
 /// The whole path of something written at `around`, with `own` after it.
 fn placed(around: Around, calls: Calls, own: [aleph.core.PathPiece]) -> Vec<aleph.core.PathPiece> {
     let out: Vec<aleph.core.PathPiece> = []
@@ -347,9 +394,9 @@ fn placed(around: Around, calls: Calls, own: [aleph.core.PathPiece]) -> Vec<alep
         .Handed(declared, position) => if declared < calls.elements.len() {
             out.push(.Handed(aleph.core.Bearer { element: calls.elements[declared], position }))
         } else {
-            out.push(.Part(aleph.core.UNREAD_PART.clone()))
+            not_known(mut out)
         },
-        .Unknown | .Serving => out.push(.Part(aleph.core.UNREAD_PART.clone())),
+        .Unknown | .Serving => not_known(mut out),
     }
     for piece in around.path { out.push(piece.clone()) }
     for i in 0..own.len() { out.push(own[i].clone()) }
@@ -439,6 +486,49 @@ fn reaches(
     found ?? .Unknown
 }
 
+/// Whether some receiver around the call at the term `call` may have a function of any name: that of a
+/// function written for a call that is not known, or that of a collection; that of a function on a type that is
+/// neither a route nor the application; or a class that takes over another.
+fn odd_receiver(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, call: u64,
+) -> bool {
+    if call >= facts.terms.len() { return true }
+    let at = facts.terms[call].scope
+    for _ in 0..MOST_AROUND {
+        if at >= facts.scopes.len() { break }
+        if facts.scopes[at].declaration is .Some(declared) && odd_declaration(facts, calls, declared) { return true }
+        if facts.scopes[at].receiver is .Some(receiver) {
+            if receiver >= facts.terms.len() || facts.terms[receiver].sort != .Receiver { return true }
+            let .Some(outer) = facts.terms[receiver].of else { return true }
+            if own_element(calls, outer) is .Some(_) { return true }
+            if !brings_application(calls, outer)
+                && step(facts, marks, calls, constants, outer) is .Unknown | .Wraps(_) {
+                return true
+            }
+        }
+        at = facts.scopes[at].parent ?? break
+    }
+    false
+}
+
+priv fn odd_declaration(facts: aleph.core.FileFacts, calls: Calls, declared: u64) -> bool {
+    if declared >= facts.shapes.len() { return false }
+    if facts.shapes[declared].supertypes.len() > 0 { return true }
+    let .Some(receiver) = facts.shapes[declared].receiver else { return false }
+    if is_route_type(calls, receiver) { return false }
+    let .Some(reference) = calls.typed.get_cloned(receiver) else { return true }
+    calls.meaning(reference) != .Outside("io.ktor.server.application.Application")
+}
+
+/// Whether the function that is written for this call is given the application, or that of a test.
+priv fn brings_application(calls: Calls, call: u64) -> bool {
+    let .Some(reference) = calls.named.get_cloned(call) else { return false }
+    let .Outside(full) = calls.meaning(reference) else { return false }
+    let name = last_part(full)
+    full.starts_with("io.ktor.server.") && (name == "embeddedServer" || name == "testApplication" || name == "application")
+}
+
 /// The element of the function of the repository that the call at the term `call` certainly means.
 priv fn own_element(calls: Calls, call: u64) -> Option<u64> {
     let reference = calls.named.get_cloned(call)?
@@ -477,8 +567,17 @@ fn step(
             full.clone()
         },
         .Own(element) => return if on_self(facts, facts.terms[call].of) { .Wraps(element) } else { .Unknown },
-        // What the platform does not know of Kotlin's own, and the `handle` that is a member of a route.
-        .OneOf(_) | .Open => return if name == "handle" { .Serves } else { kotlin_block(facts, calls, call, shape) },
+        // What the platform does not know of Kotlin's own, the `handle` that is a member of a route, and the
+        // `routing` and `application` that are members of the test of an application.
+        .OneOf(_) | .Open => return if name == "handle" {
+            .Serves
+        } else if name == "routing" && in_test_application(facts, calls, call) {
+            .Root
+        } else if name == "application" && in_test_application(facts, calls, call) {
+            .Passes
+        } else {
+            kotlin_block(facts, calls, call, shape)
+        },
     }
     // The application of a test has a routing of its own.
     if name == "routing" && (full == "$ROUTING.routing" || is_of(full, "io.ktor.server.testing", "routing")) {
@@ -514,6 +613,30 @@ fn step(
         return kotlin_block(facts, calls, call, shape)
     }
     .Unknown
+}
+
+/// Whether the call is written right in the function that a test of an application is given, or in that of
+/// its `application`: a member of what that one receives comes before every function of its name, and the
+/// platform names none.
+fn in_test_application(facts: aleph.core.FileFacts, calls: Calls, call: u64) -> bool {
+    // A local function of the name is nearer.
+    if facts.terms[call].declaration is .Some(_) || !on_self(facts, facts.terms[call].of) { return false }
+    let at = facts.terms[call].scope
+    for _ in 0..MOST_AROUND {
+        if at >= facts.scopes.len() || facts.scopes[at].declaration is .Some(_) { break }
+        if facts.scopes[at].receiver is .Some(receiver) {
+            if receiver >= facts.terms.len() || facts.terms[receiver].sort != .Receiver { break }
+            let .Some(outer) = facts.terms[receiver].of else { break }
+            if calls.named.get_cloned(outer) is .Some(reference)
+                && calls.meaning(reference) == .Outside("io.ktor.server.testing.testApplication") {
+                return true
+            }
+            return outer < facts.terms.len() && facts.terms[outer].name == "application"
+                && in_test_application(facts, calls, outer)
+        }
+        at = facts.scopes[at].parent ?? break
+    }
+    false
 }
 
 /// Whether the term is a value that is a function by its written type.
