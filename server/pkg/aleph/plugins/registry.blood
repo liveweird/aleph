@@ -88,6 +88,7 @@ pub struct Shipped {
     priv jakarta_tables: aleph.framework.jakarta.Tables,
     priv exposed: aleph.framework.exposed.Exposed,
     priv exposed_statements: aleph.framework.exposed.Statements,
+    priv exposed_texts: aleph.framework.exposed.Texts,
     priv spring_queries: aleph.framework.spring.Queries,
     priv spring_repositories: aleph.framework.repositories.Repositories,
     priv panache: aleph.framework.quarkus.Panache,
@@ -119,6 +120,7 @@ pub fn Shipped.new() -> Shipped {
         exposed_statements: aleph.framework.exposed.Statements.new(
             aleph.framework.exposed.READS, aleph.framework.exposed.WRITES,
         ),
+        exposed_texts: aleph.framework.exposed.Texts.new(aleph.framework.exposed.READS, aleph.framework.exposed.WRITES),
         spring_queries: aleph.framework.spring.Queries.new(aleph.framework.spring.READS, aleph.framework.spring.WRITES),
         spring_repositories: aleph.framework.spring.repositories(
             aleph.framework.spring.READS, aleph.framework.spring.WRITES,
@@ -476,6 +478,13 @@ impl Toolbox for Shipped {
         mut t: Self, elements: [aleph.core.Element], offered: [aleph.core.Offered], called: [aleph.core.Called],
     ) {
         t.catalog = aleph.framework.queries.Catalog.new(elements, aleph.framework.jakarta.entities(elements, called))
+        // Who has no table of Exposed is not asked for the texts that may name one.
+        t.exposed_texts.prepare(elements)
+        let asking: Vec<aleph.core.Plugin> = []
+        for p in all() {
+            if p.id != "exposed" || t.exposed_texts.has_tables() { asking.push(p.clone()) }
+        }
+        t.asks = aleph.core.TextAsks.of(asking.view_of())
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
@@ -539,6 +548,8 @@ impl Toolbox for Shipped {
                 .Quarkus => t.panache.derive(t.catalog, facts, file, declarations, resolved, constants, mut out),
             }
         }
+        // Last, since a text that another framework told is not told again.
+        t.exposed_texts.derive(t.catalog, facts, file, declarations, resolved, added, first, constants, mut out)
         out
     }
 }

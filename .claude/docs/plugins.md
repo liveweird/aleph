@@ -442,7 +442,8 @@ file, or a pair that both the code and the framework join is counted twice.
 - **What is asked for.** A framework names in its manifest the calls (`asked_calls`) and annotation types
   (`asked_annotations`) whose texts it needs. The registry hands all of them to the readers of Java and Kotlin at
   `open` (`aleph.core.TextAsks`); the core and the languages name no framework. `jakarta`, `spring` and `jdbc` ask, for
-  the calls and the annotation of "Queries written as text", and `quarkus` for what Panache is given.
+  the calls and the annotation of "Queries written as text", and `quarkus` for what Panache is given. `exposed` asks
+  for `exec` and for texts by the words in them (`asked_words`), and only in a repository that has a table of Exposed.
   - `FileFacts.passed` has, for each call of an asked name, the reference that names it and its first argument, in the
     order of the references. It is told by the name alone, so whoever reads it asks what the call was linked to. A call
     with nothing between its parentheses is not told of; in Kotlin, a first argument that is passed by name or spread is
@@ -493,6 +494,13 @@ file, or a pair that both the code and the framework join is counted twice.
     - In Kotlin a name inside a class that takes over a type from outside, or under a receiver that nothing shows, is
       linked to the file's own declaration, as every name is. Where that type has a member of the name, the text read is
       the wrong one.
+  - **Texts by their words.** A framework can ask for every text that holds one of some words (`asked_words`: `from`,
+    `into`, `join`, `update`, in any case). Only Kotlin's reader tells them (`FileFacts.written`), from anywhere in the
+    code but annotations: a literal, or literals and values joined by `+`, with the declaration around it, its line and
+    the asked call that it is given to first, there or through a `val` that nothing assigns. What the program puts in
+    (`$x`, `${..}`, what is no literal between two `+`) is one sign, U+0001 (`PUT_IN`), and a text inside it is a text
+    of its own; a literal that is put in (`${'$'}`) is its text. A text with a part that is not read, as an escape that
+    is not followed, is not told, since that part could open a comment or a quoted text. They count into the 512 texts and 8,192 bytes of their own, and what is over into `QUERY_TEXTS_CUT`.
   - **The values that are followed.** A framework also names in its manifest the annotations, and of each the values,
     whose names it follows to constants of any file (`followed`): `spring` the `value` and `path` of its six mappings,
     `jakarta` the `value` of `@Path`. The readers tell them only in the files that are read again at the join
@@ -1685,7 +1693,7 @@ name in the code reads the object already: new is the kind, and the table as wha
 | `exposed.reads_table` | Access | the function, or other declaration, that writes the call | the table that a statement or a join reads |
 | `exposed.writes_table` | Access | the same | the table that a statement changes |
 
-The name in the code reads the object already. These rows say whether its rows are read or changed, so a place that
+They come from the statements on table objects and from plain SQL, both below. The name in the code reads the object already. These rows say whether its rows are read or changed, so a place that
 runs a statement counts twice in the weight of a link between groups: once for the object and once for the table.
 
 | Call | Reads | Writes |
@@ -1717,6 +1725,32 @@ runs a statement counts twice in the weight of a link between groups: once for t
 - **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
   the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
   called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
+
+**Plain SQL** (`exposed/texts.blood`). Code on Exposed puts long SQL together from functions and constants and runs it
+somewhere else, so a text is read wherever it is written, and its rows start at the declaration that holds it: the
+function that returns it, the constant, or the function that runs it.
+
+| The text | Row | Evidence |
+|---|---|---|
+| one whole statement, given to Exposed's `exec` where it is written, or as a `val` or constant of the file | exact | `exec()` |
+| any other that reads as SQL | possible: nothing shows that it is run | `SQL()` |
+
+- **Whose `exec`:** the one that the platform links to Exposed for certain. Or, where it leads to nothing else, one on
+  `TransactionManager.current()`, or with nothing before it in a transaction: what is around it first and has a
+  receiver is a block of `transaction`, `suspendTransaction` or another such function that the file imports from Exposed,
+  or a function that adds to one of Exposed's transactions (`fun R2dbcTransaction.x()`). Blocks of some functions of
+  Kotlin that bring no receiver are passed over (`forEach`, `let`, `use` and so on, a list). In any other block, as in
+  `client.apply { exec("…") }` or a wrapper of the program (`dbQuery { exec("…") }`), the row is possible only.
+- **Which table:** only one that an object of Exposed declares, found as for every query ("From a name to a table").
+  Main code means no table of a test where another has the name. A name that no table has is listed with the
+  unresolved names only for a text that is run for certain and that nothing is put into: any other may be no SQL at all,
+  or hide in a value where a comment starts.
+- **Once:** where the declaration reads or writes the table for certain, or another framework told it, no possible row
+  is added. SQL for JDBC with a value in it, which `jdbc` refuses, is told here as possible.
+- **Fan numbers:** as for the queries written as text, the declarations around the text and around the table are
+  counterparts.
+- **Not read:** SQL of Java code, of annotations and of files that the parser did not take whole; a table whose name
+  the program puts in; a second statement after `;`; functions of the program that build SQL from a table object.
 
 ### Queries written as text: `jakarta`, `spring` and `jdbc`, shipped, on `java` and `kotlin`
 
@@ -1765,10 +1799,10 @@ is not told as of a framework that the code does not use. It declares no element
 - a call through a type of the repository that takes one of the types over (`interface Em extends EntityManager`, `class
   Dao extends JdbcTemplate`, also a bare `query(..)` inside it): the platform links it to that type and no further;
 - `countQuery`, the `@NativeQuery` and the `@Query` of other modules of Spring Data, `@NamedQuery` and `createNamedQuery`;
-- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi and MyBatis;
+- Hibernate's `Session` and `@SQLDelete`, jOOQ, Jdbi and MyBatis (Exposed's `exec` is told by `exposed`);
 - a helper of the program that is handed a text and passes it on.
 
-#### `framework/queries`: what the three share
+#### `framework/queries`: what they share
 
 No plugin and no kind. It takes a text and which language it is, SQL or JPQL with HQL, and gives the names that the query
 reads and those that it writes, each once, or refuses the text whole. **A text may hold a password:** of it only names
@@ -1828,6 +1862,18 @@ is left out.
 into t`; a table behind `apply`, before a parenthesis (`from t (nolock)`) or listed by a comma behind a join whose
 condition holds `case`; `table u`; an entity in lower case after `join`. It takes too much where a view, a table of the
 system or a word that it does not know stands where a table does, which gives a name that no code maps.
+
+**A piece of SQL** (`names_in_piece`, for the plain SQL of Kotlin code). Beside one statement it may be the queries of a
+`with` (`a as (select …), b as (…)`), start with a join or `from`, or be a condition whose subqueries are read, and it may
+close more or less than it opens. To be no sentence, a text that is not seen to be run needs `select`, `from`, `join`,
+`into`, `update` or `with` in capitals, or a sign of SQL: `=`, `*`, `<`, `>`, a `?` that stands alone, a subquery,
+`into t (`, `values (`, or a call before `from`; `update t` without `set` names
+nothing. What the program puts in hides the letters beside it: `text_$x` is no name, `from $x join t` names `t`. Behind a
+table it may be an `order by`, so what follows a comma then is no table (`from t $order, status`).
+
+Nothing is certain of a piece, nor of a statement where what is put in may be a query of a `with`, which hides a table of
+its name: in front of a statement, also in parentheses, in the list of a `with`, and between the table of an `insert` and
+its `select` or `values`.
 
 **From a name to a table** (`catalog.blood`). The catalog holds the elements of every kind that ends in `.table`,
 whichever plugin made them, and for JPQL the mapped classes, each with its entity name, its own name and its primary
