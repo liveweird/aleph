@@ -68,6 +68,13 @@ priv fn marked_texts(facts: aleph.core.FileFacts) -> (u64, u64) {
     (passed, annotated)
 }
 
+/// The names of the constants that are told, in their order.
+priv fn constant_names(facts: aleph.core.FileFacts) -> str {
+    let out: Vec<str> = []
+    for c in facts.constants { out.push(facts.declarations[c.declaration].name.clone()) }
+    std.text.join(out, " ")
+}
+
 test "what a framework asks for reaches the readers, and nothing of it goes further than the facts of a file" {
     provide { std.sys.SystemFs } {
         let tools = Shipped.new()
@@ -83,7 +90,7 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         // Of the calls of Java, a text put together with a name and one over the bound are not read. The last
         // query of each file passes a local, whose text is read where it is passed; the `remove` after it is
         // asked only for its type.
-        assert java.facts.passed.len() == 21 && kotlin.facts.passed.len() == 11
+        assert java.facts.passed.len() == 28 && kotlin.facts.passed.len() == 17
         for one in [java.facts.clone(), kotlin.facts.clone()] {
             let removed: u64 = 0
             for p in one.passed {
@@ -97,12 +104,16 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         assert marked_texts(kotlin.facts) == (8, 1)
         assert marked_texts(panache.facts) == (22, 0)
         assert marked_texts(marked_kotlin.facts) == (12, 0)
+        // The constants that are read: none that nothing names, and none that is not fixed.
+        assert constant_names(java.facts) == "BY_TOKEN PART WHOLE KEY FIND"
+        assert constant_names(kotlin.facts) == "BY_TOKEN PART WHOLE KEY FIND"
+        assert constant_names(panache.facts) == "KEPT" && constant_names(marked_kotlin.facts) == "KEPT"
         let files: Vec<aleph.core.FileFacts> = []
         for one in [java.facts.clone(), kotlin.facts.clone(), panache.facts.clone(), marked_kotlin.facts.clone()] {
             assert !marked("$one")
             assert !marked("${tools.leads(one)}${tools.offers(one)}")
             let kept = aleph.core.outline(one.clone())
-            assert kept.passed.len() == 0 && kept.annotations.len() == 0
+            assert kept.passed.len() == 0 && kept.annotations.len() == 0 && kept.constants.len() == 0
             files.push(one.clone())
         }
         let (rows, unfound) = reads_of(files.clone())
@@ -132,6 +143,13 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         let found = queries_of([java.clone(), kotlin.clone(), panache.clone(), marked_kotlin.clone()])
         assert found.rows == sorted([
             "commented -> users spring.reads_table Exact @Query",
+            // Of constants.
+            "constant -> users jakarta.reads_table Exact createNativeQuery()",
+            "constantQuery -> users spring.reads_table Exact @Query",
+            "kotlinConstant -> users jakarta.reads_table Exact createNativeQuery()",
+            "kotlinConstantQuery -> users spring.reads_table Exact @Query",
+            "kept -> panache_users quarkus.reads_table Exact find()",
+            "kept -> panache_keys quarkus.reads_table Exact find()",
             "first -> users jakarta.reads_table Exact createNativeQuery()",
             "first -> users jakarta.reads_table Exact createNativeQuery()",
             // Panache's. There is no row for the calls of the same names on what is no Panache.
@@ -146,7 +164,7 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
             "statement -> panache_users quarkus.writes_table Exact delete(), update()",
             "typed -> panache_keys quarkus.reads_table Exact count()",
             "typed -> panache_keys quarkus.writes_table Exact update()",
-            "unread -> panache_users quarkus.reads_table Candidate count(), find()",
+            "unread -> panache_users quarkus.reads_table Candidate count()",
             "unread -> panache_users quarkus.reads_table Exact list()",
             "unread -> panache_users quarkus.writes_table Candidate delete()",
             "joined -> users spring.reads_table Exact @Query",

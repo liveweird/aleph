@@ -30,11 +30,15 @@ class PanacheUsers implements PanacheRepository<PanacheUser> {
 
     void unread(String table) {
         count("name = '" + table + "' and token = 'CANARY-in-built'");
-        find(KEPT);
         String text = "from PanacheUser where token = 'CANARY-in-local'";
         list(text);
         delete("from " + table + " where token = 'CANARY-in-built-delete'");
         update("from PanacheUser u set u.token = 'CANARY-in-update-from'");
+    }
+
+    // A constant of the file is read as its text.
+    void kept() {
+        find(KEPT);
     }
 
     void unfound() {

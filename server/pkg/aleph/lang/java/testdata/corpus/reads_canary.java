@@ -109,3 +109,34 @@ class Templated {
         em.createQuery("select u from User u where 1 = 5--1 and u.a = 'a\nfrom canary_jpql' -- '\n");
     }
 }
+
+// A constant may hold a secret too. One that an asked call or annotation of the file names is read, and what
+// that names in turn; of no other is a text copied.
+class ConstantsMarked {
+    static final String BY_TOKEN = "select * from users where token = 'CANARY-in-constant'";
+    static final String PART = " or pass = 'CANARY-in-part' /* CANARY-part-comment */";
+    static final String WHOLE = "select * from users where a = 1" + PART;
+    // No query, and named by a call that is none.
+    static final String KEY = "CANARY-constant-no-query";
+    static final String UNNAMED = "CANARY-never-named";
+    static String changing = "CANARY-not-final-constant";
+    EntityManager em;
+
+    void constant(org.example.Cache cache) {
+        em.createNativeQuery(BY_TOKEN);
+        em.createNativeQuery(WHOLE);
+        em.createNativeQuery("select * from users where b = 2" + PART);
+        cache.find(KEY);
+        em.createNativeQuery(KEY);
+        em.createNativeQuery(changing);
+        // A constant of another file is not followed.
+        em.createNativeQuery(marked.panache.PanacheUsers.KEPT);
+    }
+}
+
+interface ConstantsQueried {
+    String FIND = "select u from User u where u.token = 'CANARY-in-query-constant'";
+
+    @Query(FIND)
+    Object constantQuery();
+}

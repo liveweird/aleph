@@ -8,7 +8,13 @@ import jakarta.persistence.Table
 @Table(name = "panache_keys")
 class PanacheKey
 
+private const val KEPT = "token = 'CANARY-kotlin-constant-fragment'"
+
 class PanacheKeys : PanacheRepository<PanacheKey> {
+    fun kept(service: PanacheKeys) {
+        service.find(KEPT)
+    }
+
     fun marked(service: PanacheKeys, name: String) {
         service.find("token = 'CANARY-kotlin-fragment'")
         service.list("""

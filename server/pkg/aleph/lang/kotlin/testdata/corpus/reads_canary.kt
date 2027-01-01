@@ -55,3 +55,32 @@ class KotlinQuerying(private val em: EntityManager) {
         em.remove("CANARY-typed")
     }
 }
+
+private const val BY_TOKEN = "select * from users where token = 'CANARY-kotlin-constant'"
+private const val PART = " or pass = 'CANARY-kotlin-part' /* CANARY-kotlin-part-comment */"
+private val WHOLE = """
+    |select * from users -- CANARY-kotlin-whole
+    """.trimMargin()
+private const val KEY = "CANARY-kotlin-constant-no-query"
+private const val UNNAMED = "CANARY-kotlin-never-named"
+private var changing = "CANARY-kotlin-not-final"
+
+class KotlinConstantsMarked(private val em: EntityManager) {
+    fun kotlinConstant(cache: org.example.Cache) {
+        em.createNativeQuery(BY_TOKEN)
+        em.createNativeQuery(WHOLE)
+        em.createNativeQuery("select * from users where b = 2" + PART)
+        cache.find(KEY)
+        em.createNativeQuery(KEY)
+        em.createNativeQuery(changing)
+    }
+}
+
+interface KotlinConstantsQueried {
+    @Query(FIND)
+    fun kotlinConstantQuery(): Any
+
+    companion object {
+        const val FIND = "select u from User u where u.token = 'CANARY-kotlin-query-constant'"
+    }
+}
