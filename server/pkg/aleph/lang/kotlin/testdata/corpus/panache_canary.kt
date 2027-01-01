@@ -9,10 +9,19 @@ import jakarta.persistence.Table
 class PanacheKey
 
 private const val KEPT = "token = 'CANARY-kotlin-constant-fragment'"
+private var changing = "select p from CANARY_kotlin_panache_not_final p"
+private const val UNNAMED = "select p from CANARY_kotlin_panache_never_named p"
+// Read where the file of the reads names it, which is another file.
+const val PANACHE_FAR = "select * from CANARY_kotlin_panache_far"
 
 class PanacheKeys : PanacheRepository<PanacheKey> {
     fun kept(service: PanacheKeys) {
         service.find(KEPT)
+    }
+
+    fun followed(service: PanacheKeys) {
+        service.find(changing)
+        service.list(marked.READS_FAR)
     }
 
     fun marked(service: PanacheKeys, name: String) {

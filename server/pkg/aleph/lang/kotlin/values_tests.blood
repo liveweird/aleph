@@ -821,9 +821,11 @@ test "no constant is read of a file that the parser could not take as a whole" {
     }
 }
 
-/// A class with this many properties `val A0="a";`, and a function that makes `others` calls `q(K.X)` and
-/// then passes each property to `q` once.
-priv fn with_constants(fields: u64, others: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+/// A class with this many properties `val A0="a";`, and a function that makes `others` calls `q(K.X)`,
+/// `literals` calls `q("x")` and `repeats` calls `q(A0)`, and then passes each property to `q` once.
+priv fn with_constants(
+    fields: u64, others: u64, literals: u64, repeats: u64,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
 } {
     let source = "class C{"
@@ -858,8 +860,18 @@ priv fn with_constants(fields: u64, others: u64) -> aleph.core.FileFacts needs {
         calls.push((12, ".", s + 3, s + 4))
         calls.push((12, "simple_identifier", s + 4, s + 5))
     }
-    for i in 0..fields {
-        let name = "A$i"
+    for _ in 0..literals {
+        let s = source.len()
+        source.push("q(\"x\");")
+        calls.push((6, "call_expression", s, s + 6))
+        calls.push((7, "simple_identifier", s, s + 1))
+        calls.push((7, "call_suffix", s + 1, s + 6))
+        calls.push((8, "value_arguments", s + 1, s + 6))
+        calls.push((9, "value_argument", s + 2, s + 5))
+        calls.push((10, "string_literal", s + 2, s + 5))
+    }
+    for i in 0..(repeats + fields) {
+        let name = if i < repeats { "A0" } else { "A${i - repeats}" }
         let s = source.len()
         source.push("q($name);")
         let close = s + 2 + name.len()
@@ -894,18 +906,120 @@ priv fn told_joined(facts: aleph.core.FileFacts) -> u64 {
     count
 }
 
-test "each constant and each call that names one spends a text of the file" {
+test "each constant that is read spends a text of the file, and a call that names one spends none" {
     provide { std.sys.SystemFs } {
         let most = aleph.core.MAX_ASKED_PER_FILE
-        let some = with_constants(300, 0)?
-        assert some.constants.len() == 300 && told_joined(some) == most - 300
-        assert some.untold_texts == 600 - most
+        let some = with_constants(300, 0, 0, 0)?
+        assert some.constants.len() == 300 && told_joined(some) == 300 && some.untold_texts == 0
+        let many = with_constants(most + 88, 0, 0, 0)?
+        assert many.constants.len() == most && told_joined(many) == most && many.untold_texts == 88
+        // As many `delete(KEY)` as these take nothing of what a query after them is given.
+        let often = with_constants(2, 0, 0, 600)?
+        assert often.constants.len() == 2 && told_joined(often) == 602 && often.untold_texts == 0
+    }
+}
+
+test "the texts that a file gives where they stand are spent before its constants" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = with_constants(1, 0, most, 0)?
+        assert facts.constants.len() == 0 && told_joined(facts) == 0 && facts.untold_texts == 1
+        for i in 0..most { assert facts.passed[i].text == .Text("x") }
+    }
+}
+
+/// A class with the property `val A0="a";` and a function that declares `val s=A0;`, with `+"x.."` of `tail`
+/// bytes after the name where that is not 0, and passes the local to `q` this many times.
+priv fn passing_a_local(tail: u64, uses: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let source = "class C{val A0=\"a\";fun m(){"
+    let method: u64 = 19
+    let at = source.len()
+    let value = "A0"
+    if tail > 0 {
+        value.push("+\"")
+        for _ in 0..tail { value.push("x") }
+        value.push("\"")
+    }
+    source.push("val s=$value;")
+    let end = source.len()
+    let calls: Vec<(u64, str, u64, u64)> = []
+    for _ in 0..uses {
+        let s = source.len()
+        source.push("q(s);")
+        calls.push((6, "call_expression", s, s + 4))
+        calls.push((7, "simple_identifier", s, s + 1))
+        calls.push((7, "call_suffix", s + 1, s + 4))
+        calls.push((8, "value_arguments", s + 1, s + 4))
+        calls.push((9, "value_argument", s + 2, s + 3))
+        calls.push((10, "simple_identifier", s + 2, s + 3))
+    }
+    source.push("}}")
+    let size = source.len()
+    let all: Vec<(u64, str, u64, u64)> = []
+    let around: Vec<(u64, str, u64, u64)> = [
+        (1, "class_declaration", 0, size), (2, "class", 0, 5), (2, "type_identifier", 6, 7), (2, "class_body", 7, size),
+        (3, "property_declaration", 8, 18), (4, "binding_pattern_kind", 8, 11), (5, "val", 8, 11),
+        (4, "variable_declaration", 12, 14), (5, "simple_identifier", 12, 14), (4, "=", 14, 15),
+        (4, "string_literal", 15, 18),
+        (3, "function_declaration", method, size - 1), (4, "fun", method, method + 3),
+        (4, "simple_identifier", method + 4, method + 5), (4, "function_value_parameters", method + 5, method + 7),
+        (4, "function_body", method + 7, size - 1), (5, "statements", method + 8, size - 2),
+        (6, "property_declaration", at, end - 1), (7, "binding_pattern_kind", at, at + 3), (8, "val", at, at + 3),
+        (7, "variable_declaration", at + 4, at + 5), (8, "simple_identifier", at + 4, at + 5),
+        (7, "=", at + 5, at + 6),
+    ]
+    for node in around { all.push(node.clone()) }
+    if tail > 0 {
+        all.push((7, "additive_expression", at + 6, end - 1))
+        all.push((8, "simple_identifier", at + 6, at + 8))
+        all.push((8, "+", at + 8, at + 9))
+        all.push((8, "string_literal", at + 9, end - 1))
+    } else {
+        all.push((7, "simple_identifier", at + 6, at + 8))
+    }
+    for node in calls { all.push(node.clone()) }
+    written_in_a_row("source_file", [(source, all)], aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+test "the value of a local that many calls pass is read once, and each further copy spends a text" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        // Over the bound of one text the value comes to nothing: no call is told, and none spends.
+        let failing = passing_a_local(aleph.core.MAX_ASKED_TEXT + 1, 2_000)?
+        assert failing.passed.len() == 2_000 && failing.constants.len() == 1
+        assert told_joined(failing) == 0 && failing.untold_texts == 0
+        // A text is kept for each call that is told, as the constant's is.
+        let texted = passing_a_local(1, 2_000)?
+        assert told_joined(texted) == most - 1 && texted.untold_texts == 2_001 - most
+        // Names alone: the first call spends nothing, and each further one a text.
+        let named = passing_a_local(0, 2_000)?
+        assert told_joined(named) == most && named.untold_texts == 2_000 - most
+    }
+}
+
+test "a name that means a constructor's parameter is not read as the property of the name" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants_captured", test_asks())?
+        assert constant_rows(facts) == ["own 'select own'"]
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "run") == ["sql", "held", "<#own>"]
+        assert rows_of(rows.view_of(), "local") == ["sql"]
+    }
+}
+
+test "past an object that is no declaration no constant is read" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants_bare", test_asks())?
+        assert facts.status == .Parsed && facts.constants.len() == 0
+        assert texts_of(facts) == ["inside q", "- q"]
     }
 }
 
 test "calls that name what is no constant of the file spend none of its texts" {
     provide { std.sys.SystemFs } {
-        let facts = with_constants(1, 1_000)?
+        let facts = with_constants(1, 1_000, 0, 0)?
         assert facts.passed.len() == 1_001 && facts.untold_texts == 0
         assert facts.constants.len() == 1 && told_joined(facts) == 1
     }

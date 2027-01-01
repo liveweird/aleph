@@ -36,9 +36,19 @@ class PanacheUsers implements PanacheRepository<PanacheUser> {
         update("from PanacheUser u set u.token = 'CANARY-in-update-from'");
     }
 
-    // A constant of the file is read as its text.
+    static String changing = "select p from CANARY_panache_not_final p";
+    static final String UNNAMED = "select p from CANARY_panache_never_named p";
+    // Read where the file of the reads names it, which is another file.
+    static final String FAR_OF_PANACHE = "select * from CANARY_panache_far";
+
+    // A constant of the file is read as its text, and neither what is not fixed nor one of another file.
     void kept() {
         find(KEPT);
+    }
+
+    void followed() {
+        find(changing);
+        list(marked.ConstantsMarked.FAR_OF_READS);
     }
 
     void unfound() {

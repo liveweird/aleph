@@ -68,6 +68,35 @@ priv fn marked_texts(facts: aleph.core.FileFacts) -> (u64, u64) {
     (passed, annotated)
 }
 
+/// One of the canary files as a toolbox reads it that is asked for what the frameworks ask, and one that is
+/// not.
+priv fn read_twice(language: str, file: str, path: str) -> (Shipped, aleph.core.FileFacts, aleph.core.FileFacts) needs {
+    std.sys.Fs,
+} fails { std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError } {
+    let tools = Shipped.new()
+    let asked = jvm_file(mut tools, language, file, path)?
+    tools.asking(false)
+    let unasked = jvm_file(mut tools, language, file, path)?
+    (tools, asked.facts.clone(), unasked.facts.clone())
+}
+
+test "a reading that is asked nothing copies no text for a framework, and is else the same" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str)> = [
+            ("java", "reads_canary.java"), ("kotlin", "reads_canary.kt"), ("java", "panache_canary.java"),
+            ("kotlin", "panache_canary.kt"),
+        ]
+        for i in 0..files.len() {
+            let (language, file) = files[i].clone()
+            let (tools, asked, unasked) = read_twice(language, file, "app/src/main/$language/shop/$file")?
+            assert asked.passed.len() > 0 && asked.constants.len() > 0
+            assert unasked.passed.len() == 0 && unasked.constants.len() == 0 && unasked.untold_texts == 0
+            assert tools.leads(unasked) == tools.leads(asked) && tools.offers(unasked) == tools.offers(asked)
+            assert aleph.core.outline(unasked.clone()) == aleph.core.outline(asked.clone())
+        }
+    }
+}
+
 /// The names of the constants that are told, in their order.
 priv fn constant_names(facts: aleph.core.FileFacts) -> str {
     let out: Vec<str> = []
@@ -90,7 +119,7 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         // Of the calls of Java, a text put together with a name and one over the bound are not read. The last
         // query of each file passes a local, whose text is read where it is passed; the `remove` after it is
         // asked only for its type.
-        assert java.facts.passed.len() == 28 && kotlin.facts.passed.len() == 17
+        assert java.facts.passed.len() == 30 && kotlin.facts.passed.len() == 21
         for one in [java.facts.clone(), kotlin.facts.clone()] {
             let removed: u64 = 0
             for p in one.passed {
@@ -105,8 +134,8 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         assert marked_texts(panache.facts) == (22, 0)
         assert marked_texts(marked_kotlin.facts) == (12, 0)
         // The constants that are read: none that nothing names, and none that is not fixed.
-        assert constant_names(java.facts) == "BY_TOKEN PART WHOLE KEY FIND"
-        assert constant_names(kotlin.facts) == "BY_TOKEN PART WHOLE KEY FIND"
+        assert constant_names(java.facts) == "BY_TOKEN PART WHOLE KEY SECRET FOR_LOCAL OWN FIND"
+        assert constant_names(kotlin.facts) == "BY_TOKEN PART WHOLE KEY SECRET FOR_LOCAL OUTER OWN FIND"
         assert constant_names(panache.facts) == "KEPT" && constant_names(marked_kotlin.facts) == "KEPT"
         let files: Vec<aleph.core.FileFacts> = []
         for one in [java.facts.clone(), kotlin.facts.clone(), panache.facts.clone(), marked_kotlin.facts.clone()] {
@@ -145,6 +174,9 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
             "commented -> users spring.reads_table Exact @Query",
             // Of constants.
             "constant -> users jakarta.reads_table Exact createNativeQuery()",
+            // Given what is not fixed and what is of another file, which are not followed.
+            "followed -> panache_users quarkus.reads_table Candidate find(), list()",
+            "followed -> panache_keys quarkus.reads_table Candidate find(), list()",
             "constantQuery -> users spring.reads_table Exact @Query",
             "kotlinConstant -> users jakarta.reads_table Exact createNativeQuery()",
             "kotlinConstantQuery -> users spring.reads_table Exact @Query",

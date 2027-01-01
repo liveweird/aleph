@@ -111,15 +111,20 @@ class Templated {
 }
 
 // A constant may hold a secret too. One that an asked call or annotation of the file names is read, and what
-// that names in turn; of no other is a text copied.
+// that names in turn; of no other is a text copied. A text that must not be read is a whole statement with
+// the marker where a table stands, so that one that were followed would show.
 class ConstantsMarked {
     static final String BY_TOKEN = "select * from users where token = 'CANARY-in-constant'";
     static final String PART = " or pass = 'CANARY-in-part' /* CANARY-part-comment */";
     static final String WHOLE = "select * from users where a = 1" + PART;
     // No query, and named by a call that is none.
     static final String KEY = "CANARY-constant-no-query";
-    static final String UNNAMED = "CANARY-never-named";
-    static String changing = "CANARY-not-final-constant";
+    static final String UNNAMED = "select * from CANARY_never_named";
+    static String changing = "select * from CANARY_not_final";
+    static final String SECRET = "CANARY-in-secret";
+    static final String FOR_LOCAL = "select * from users where token = 'CANARY-in-local-constant'";
+    // Read where the file of Panache names it, which is another file.
+    static final String FAR_OF_READS = "select p from CANARY_reads_far p";
     EntityManager em;
 
     void constant(org.example.Cache cache) {
@@ -130,8 +135,24 @@ class ConstantsMarked {
         em.createNativeQuery(KEY);
         em.createNativeQuery(changing);
         // A constant of another file is not followed.
-        em.createNativeQuery(marked.panache.PanacheUsers.KEPT);
+        em.createNativeQuery(marked.panache.PanacheUsers.FAR_OF_PANACHE);
+        // A literal that is closed across a join holds what is joined in it, which is no name.
+        em.createNativeQuery("select * from users where k = '" + SECRET + "'");
+        String local = FOR_LOCAL;
+        em.createNativeQuery(local);
     }
+}
+
+// An annotation of the program of the name is not Spring Data's: what it is given is nobody's query.
+interface ConstantsOwnQueried {
+    @interface Query {
+        String value();
+    }
+
+    String OWN = "select p from CANARY_own_annotation p";
+
+    @Query(OWN)
+    Object ownQuery();
 }
 
 interface ConstantsQueried {
