@@ -234,7 +234,7 @@ pub fn Texts.derive(
         let .Some(named) = aleph.framework.queries.names_of(text, .Sql) else { continue }
         let _ = put_together.insert(one.reference)
         let at = facts.references[one.reference].clone()
-        t.tell(catalog, named, element_of(at.source, declarations, file), at.line, true, mut telling)
+        t.tell(catalog, named, element_of(at.source, declarations, file), at.line, true, true, mut telling)
     }
     // What is certain first, so that no row says it again as possible.
     for certainly in [true, false] {
@@ -252,7 +252,9 @@ pub fn Texts.derive(
             let .Some(piece) = aleph.framework.queries.names_in_piece(text, run) else { continue }
             let sure = run && piece.whole
             if sure != certainly { continue }
-            t.tell(catalog, piece.named, element_of(one.source, declarations, file), one.line, sure, mut telling)
+            // What is put in may hide where a comment or a quoted text starts, so a name there may be no table.
+            let whole = sure && !text.contains(aleph.core.PUT_IN)
+            t.tell(catalog, piece.named, element_of(one.source, declarations, file), one.line, sure, whole, mut telling)
         }
     }
     let Telling { reads, writes, certain: _ } = move telling
@@ -275,19 +277,19 @@ priv struct Telling {
 
 priv fn Texts.tell(
     t: Texts, catalog: aleph.framework.queries.Catalog, named: aleph.framework.queries.Named, source: u64, line: u64,
-    sure: bool, mut telling: Telling,
+    sure: bool, missing: bool, mut telling: Telling,
 ) {
-    for name in named.reads { t.tell_name(catalog, name, source, line, sure, t.reads, mut telling.reads, mut telling.certain) }
+    for name in named.reads { t.tell_name(catalog, name, source, line, sure, missing, t.reads, mut telling.reads, mut telling.certain) }
     for name in named.writes {
-        t.tell_name(catalog, name, source, line, sure, t.writes, mut telling.writes, mut telling.certain)
+        t.tell_name(catalog, name, source, line, sure, missing, t.writes, mut telling.writes, mut telling.certain)
     }
 }
 
-/// The rows of one name, to the tables of Exposed that it may mean. Code that is no test means no table that
+/// The rows of one name, to the tables of Exposed that it may mean, and with `missing` a name that none has. Code that is no test means no table that
 /// only a test declares, where another has the name.
 priv fn Texts.tell_name(
-    t: Texts, catalog: aleph.framework.queries.Catalog, name: str, source: u64, line: u64, sure: bool, kind: str,
-    mut rows: aleph.framework.facts.Rows, mut certain: std.BTreeSet<str>,
+    t: Texts, catalog: aleph.framework.queries.Catalog, name: str, source: u64, line: u64, sure: bool,
+    missing: bool, kind: str, mut rows: aleph.framework.facts.Rows, mut certain: std.BTreeSet<str>,
 ) {
     let by = if sure { "$RUNS_SQL()" } else { BY_TEXT.clone() }
     let found: Vec<u64> = match catalog.find(name, .Sql) {
@@ -295,7 +297,7 @@ priv fn Texts.tell_name(
         .Candidates(tables) => tables.clone(),
         .TooMany | .Tableless => [],
         .Unknown => {
-            if sure { rows.missing(source, aleph.core.element_text(name, aleph.core.MAX_ELEMENT_NAME), .NotFound, line) }
+            if missing { rows.missing(source, aleph.core.element_text(name, aleph.core.MAX_ELEMENT_NAME), .NotFound, line) }
             []
         },
     }

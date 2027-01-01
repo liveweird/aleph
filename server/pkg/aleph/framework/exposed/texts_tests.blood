@@ -1,0 +1,92 @@
+namespace aleph.framework.exposed
+
+// What whole files give is in `pkg/aleph/plugins/exposed_pipeline_tests.blood`.
+
+/// Tables 1, 3 and 5, of which the last two are one name, in main code and in a test; table 7 of a test alone;
+/// function 8 of main code and function 9 of a test.
+priv fn tables() -> Vec<aleph.core.Element> {
+    let out: Vec<aleph.core.Element> = [
+        thing("kotlin.object", "Users", .None), thing(TABLE, "metrics.users", .Some(0)),
+        thing("kotlin.object", "Goals", .None), thing(TABLE, "goals", .Some(2)),
+        thing("kotlin.object", "TestGoals", .None), thing(TABLE, "goals", .Some(4)),
+        thing("kotlin.object", "Probe", .None), thing(TABLE, "probe", .Some(6)),
+        thing("kotlin.function", "main", .None), thing("kotlin.function", "test", .None),
+    ]
+    for i in [4u64, 5, 6, 7, 9] { out[i].is_test = true }
+    out
+}
+
+/// The rows of a text that a function holds, as `target kind certainty note`, and the names that are not found.
+/// It is given to `exec` where that is the element from outside of the name `member`, and else to nothing.
+priv fn told(text: str, source: u64, member: str) -> (Vec<str>, Vec<str>) {
+    let elements = tables()
+    let facts = aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", declarations: [], lines: 9, origin: .Written,
+        status: .Parsed, imports: [aleph.core.Import {
+            path: ["org", "jetbrains", "exposed", "v1", "jdbc", "JdbcTransaction"], alias: "", is_wildcard: false, line: 1,
+        }],
+    }
+    let on = aleph.core.Term.empty(.Name, 0)
+    let call = aleph.core.Term.empty(.Call, 0)
+    call.of = .Some(0)
+    facts.terms = [on, call]
+    refer(mut facts, "tx", .Value, 0)
+    refer(mut facts, "exec", .Call, 1)
+    facts.written = [aleph.core.WrittenText {
+        source: .Some(0), line: 3, text: .Text(text.clone()), given_to: if member == "" { [] } else { [1] },
+    }]
+    let outside = thing("jvm.external_callable", "exec", .None)
+    outside.qualified_name = member.clone()
+    let links: Vec<aleph.core.Link> = if member == "" { [] } else { [to(1, elements.len(), .Exact)] }
+    let resolved = aleph.core.FileResolution { outcomes: [], links: move links }
+    let texts = Texts.new(READS, WRITES)
+    texts.prepare(elements.view_of())
+    assert texts.has_tables()
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    texts.derive(
+        aleph.framework.queries.Catalog.new(elements.view_of(), []), facts, 99, [source], resolved, [outside],
+        elements.len(), aleph.framework.facts.Constants.of(facts, [source], resolved), mut out,
+    )
+    let rows: Vec<str> = []
+    for row in out.dependencies {
+        assert row.source == source && aleph.core.names_only(row.note)
+        rows.push("${row.target} ${row.kind} ${row.certainty} ${row.note}".replace("Certainty.", "").replace("exposed.", ""))
+    }
+    let missing: Vec<str> = []
+    for one in out.unresolved { missing.push(one.name.clone()) }
+    (rows, missing)
+}
+
+priv const MEMBER: str = "org.jetbrains.exposed.v1.jdbc.JdbcTransaction.exec"
+
+test "a text is certain where Exposed's exec is given it, and possible elsewhere" {
+    assert told("SELECT * FROM metrics.users", 8, MEMBER) == (["1 reads_table Exact exec()"], [])
+    assert told("SELECT * FROM metrics.users", 8, "java.lang.Runtime.exec") == (["1 reads_table Candidate SQL()"], [])
+    assert told("SELECT * FROM metrics.users", 8, "") == (["1 reads_table Candidate SQL()"], [])
+    assert told("DELETE FROM metrics.users", 8, MEMBER) == (["1 writes_table Exact exec()"], [])
+}
+
+test "a table of another schema or another case is possible, also where the text is run" {
+    assert told("SELECT * FROM users", 8, MEMBER) == (["1 reads_table Candidate exec()"], [])
+    assert told("SELECT * FROM METRICS.Users", 8, MEMBER) == (["1 reads_table Candidate exec()"], [])
+}
+
+test "main code means no table of a test where another has the name" {
+    assert told("SELECT * FROM goals", 8, MEMBER) == (["3 reads_table Exact exec()"], [])
+    assert told("SELECT * FROM goals", 9, MEMBER).0 == ["3 reads_table Candidate exec()", "5 reads_table Candidate exec()"]
+    // One that only a test declares is the one that is meant.
+    assert told("SELECT * FROM probe", 8, MEMBER) == (["7 reads_table Exact exec()"], [])
+}
+
+test "a name that no table has is told only of a text that is run" {
+    assert told("SELECT * FROM ghosts", 8, MEMBER) == ([], ["ghosts"])
+    assert told("SELECT * FROM ghosts", 8, "") == ([], [])
+    // What is put in may be where a comment starts.
+    assert told("SELECT * FROM goals ${aleph.core.PUT_IN} JOIN ghosts ON true", 8, MEMBER) == (["3 reads_table Exact exec()"], [])
+}
+
+test "a repository without a table of Exposed has no row" {
+    let texts = Texts.new(READS, WRITES)
+    texts.prepare([thing("kotlin.object", "Users", .None)])
+    assert !texts.has_tables()
+}

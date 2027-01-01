@@ -28,42 +28,83 @@ priv fn Putting.add(mut p: Putting, text: str) {
     p.open = false
 }
 
-/// Adds what the literal at `node` holds. A part of it that is not read, such as an escape that is not
-/// followed, is as if put in.
-priv fn Putting.literal(mut p: Putting, unit: Unit, node: u64) {
-    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT {
-        p.put_in()
-        return
-    }
-    let quote = if is_raw(unit, node) { "\"\"\"" } else { "\"" }
+/// The text that what is put in at `node` writes itself, as `${'$'}` does. None for anything else.
+priv fn put_text(unit: Unit, node: u64) -> Option<str> {
+    let written = unit.text(node)
+    let bytes: [u8] = written
+    if bytes.len() < 2 || bytes[0] != bytes[bytes.len() - 1] { return .None }
+    if bytes[0] == '"' { return literal_text(written) }
+    if bytes[0] != '\'' { return .None }
+    literal_text("\"${std.text.from_utf8_lossy(bytes[1..bytes.len() - 1])}\"")
+}
+
+/// Whether a text ends in a `\` that is not itself written by one.
+priv fn ends_open(text: str) -> bool {
+    let bytes: [u8] = text
+    let count: u64 = 0
+    while count < bytes.len() && bytes[bytes.len() - 1 - count] == '\\' { count += 1 }
+    count % 2 == 1
+}
+
+/// Adds the written text `run`, or gives false where it is not read.
+priv fn Putting.add_written(mut p: Putting, run: str, quote: str) -> bool {
+    if run == "" { return true }
+    let .Some(text) = literal_text("$quote$run$quote") else { return false }
+    // The sign is no text's own.
+    if text.contains(aleph.core.PUT_IN) { return false }
+    p.add(text)
+    true
+}
+
+/// Adds what the literal at `node` holds, or gives false. A part of it that is not read, such as an escape that
+/// is not followed, could hide where a comment or a quoted text starts, so that what stands inside would be read.
+priv fn Putting.literal(mut p: Putting, unit: Unit, node: u64) -> bool {
+    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT { return false }
+    let raw = is_raw(unit, node)
+    let quote = if raw { "\"\"\"" } else { "\"" }
+    // The parser parts a text inside `\$`, and takes `\$name` for a value that is put in.
+    let run = ""
+    let escaped = false
     for c in unit.children(node) {
-        if unit.node(c) == .TextContent {
-            let written = unit.text(c)
-            if literal_text("$quote$written$quote") is .Some(text) { p.add(text) } else { p.put_in() }
+        let written = unit.text(c)
+        if unit.node(c) == .TextContent || escaped {
+            run.push(written)
+            escaped = false
             continue
         }
-        // The quotes are leaves.
-        if unit.after(c) == c + 1 && unit.text(c).ends_with("\"") { continue }
-        p.put_in()
+        let leaf = unit.after(c) == c + 1
+        if leaf && written == "$" && !raw && ends_open(run) {
+            run.push(written)
+            escaped = true
+            continue
+        }
+        if !p.add_written(run, quote) { return false }
+        run = ""
+        // The quotes are leaves, and so are the signs around what is put in.
+        if leaf && (written == quote || written == "$" || written == "${"$"}{" || written == "}") { continue }
+        if put_text(unit, c) is .Some(text) { p.add(text) } else { p.put_in() }
     }
+    p.add_written(run, quote)
 }
 
 /// The same of a raw literal whose indent or margin is cut. The blanks of an indent part words as well where
 /// they are left; of a margin the `|` has to go.
-priv fn Putting.cut(mut p: Putting, unit: Unit, node: u64, cut: Cut) {
+priv fn Putting.cut(mut p: Putting, unit: Unit, node: u64, cut: Cut) -> bool {
     let own = Putting { out: "", open: false }
-    own.literal(unit, node)
+    if !own.literal(unit, node) { return false }
     let text = match cut {
         .Indent => own.out.clone(),
         .Margin => trimmed(own.out, .Margin) ?? own.out.clone(),
     }
     p.add(text)
     p.open = text.ends_with(aleph.core.PUT_IN)
+    true
 }
 
 /// The text whose outermost `+` or only literal stands at `root`, and the nodes that it takes up: each `+`,
 /// pair of parentheses and literal. None where it has no literal, past `MAX_TEXT_JOINS` of them and where the
-/// parser could not take something. Its literals are then texts of their own. What is neither is put in, and what stands inside that is no part of it.
+/// parser or the reader could not take something. What is neither is put in, and what stands inside that is no
+/// part of it.
 priv fn whole_text(unit: Unit, root: u64, cuts: std.BTreeMap<u64, Cut>) -> Option<(str, Vec<u64>)> {
     let taken: Vec<u64> = []
     let p = Putting { out: "", open: false }
@@ -76,10 +117,11 @@ priv fn whole_text(unit: Unit, root: u64, cuts: std.BTreeMap<u64, Cut>) -> Optio
         if unit.node(at) == .Text {
             taken.push(at)
             // A literal that stands alone is met without the call that cuts it.
-            if cuts.get_cloned(at) is .Some(cut) { p.cut(unit, at, cut) } else { p.literal(unit, at) }
+            let read = if cuts.get_cloned(at) is .Some(cut) { p.cut(unit, at, cut) } else { p.literal(unit, at) }
+            if !read { return .None }
         } else if cut_of(unit, at) is .Some((raw, cut)) {
             taken.push(raw)
-            p.cut(unit, raw, cut)
+            if !p.cut(unit, raw, cut) { return .None }
         } else if unit.node(at) == .Parenthesized && parts.len() == 1 {
             taken.push(at)
             stack.push(parts[0])

@@ -499,7 +499,8 @@ file, or a pair that both the code and the framework join is counted twice.
     code but annotations: a literal, or literals and values joined by `+`, with the declaration around it, its line and
     the asked call that it is given to first, there or through a `val` that nothing assigns. What the program puts in
     (`$x`, `${..}`, what is no literal between two `+`) is one sign, U+0001 (`PUT_IN`), and a text inside it is a text
-    of its own. They count into the 512 texts and 8,192 bytes of their own, and what is over into `QUERY_TEXTS_CUT`.
+    of its own; a literal that is put in (`${'$'}`) is its text. A text with a part that is not read, as an escape that
+    is not followed, is not told, since that part could open a comment or a quoted text. They count into the 512 texts and 8,192 bytes of their own, and what is over into `QUERY_TEXTS_CUT`.
   - **The values that are followed.** A framework also names in its manifest the annotations, and of each the values,
     whose names it follows to constants of any file (`followed`): `spring` the `value` and `path` of its six mappings,
     `jakarta` the `value` of `@Path`. The readers tell them only in the files that are read again at the join
@@ -1742,7 +1743,8 @@ function that returns it, the constant, or the function that runs it.
   `client.apply { exec("…") }` or a wrapper of the program (`dbQuery { exec("…") }`), the row is possible only.
 - **Which table:** only one that an object of Exposed declares, found as for every query ("From a name to a table").
   Main code means no table of a test where another has the name. A name that no table has is listed with the
-  unresolved names only for a text that is run for certain; of any other it may be no SQL at all.
+  unresolved names only for a text that is run for certain and that nothing is put into: any other may be no SQL at all,
+  or hide in a value where a comment starts.
 - **Once:** where the declaration reads or writes the table for certain, or another framework told it, no possible row
   is added. SQL for JDBC with a value in it, which `jdbc` refuses, is told here as possible.
 - **Fan numbers:** as for the queries written as text, the declarations around the text and around the table are

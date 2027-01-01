@@ -318,7 +318,9 @@ hands to a class of the repository: of that only the texts that pass the rule ar
 files, where the one at the place that the class takes becomes the name. Of Kotlin code the texts that hold a word of SQL are read too, wherever they stand, since code on Exposed keeps its SQL
 in functions and constants (`FileFacts.written`). They are held as what an annotation is given is, and dropped with the
 file. Only names of tables that the code declares are told of them; a name that no table has is kept only of a whole
-statement that Exposed is seen to run, and only where a table stands in it. A framework's note has the form `@Name, @Name`
+statement that Exposed is seen to run and that nothing is put into, and only where a table stands in it: a value put in
+may hide where a comment or a quoted text starts. A text with a part that is not read, such as an escape that is not
+followed, is not read at all. A framework's note has the form `@Name, @Name`
 or `name()`, and
 the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
@@ -350,6 +352,8 @@ What is left:
 - The tokenizer of queries knows the forms of literals and comments that are listed in `plugins.md`. A form of another
   database that it does not know could leave words of a literal or a comment to be read, and one that stands where a
   table does would be stored.
+- What is put into a text of Kotlin may hide a `/*`, a quote or a `$$`, so that a word of a comment or of a literal is
+  read where a table stands. It can then only lead to a table that the code declares, and no name is stored for it.
 - The name of a table or a schema of a query is stored as written, also one that is made for one customer or person
   (`orders_jane_doe`, a schema for each tenant).
 - A secret written as the name of a table, a schema, a catalog or an entity (`@Table(name = "hunter2")`,
