@@ -1849,7 +1849,7 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 - a call of `findAll()` where the repository declares only `findAll(Pageable)`: the name decides, not the parameters;
 - a table that is reached by a property (`findByOwner_Name`), the tables of subclasses, and a named query that has the
   name of the method;
-- a method reference (`forEach(repo::save)`), and Kotlin's `findByIdOrNull`;
+- Kotlin's `findByIdOrNull`, and in Kotlin a method reference with nothing before it (`forEach(::delete)`);
 - **in Kotlin** what the platform does not link ("What a type takes over from outside"): a name that an interface declares
   which shares a type below with the repository, and a call with no receiver where another may answer;
 - the repositories of other modules of Spring Data, whose entities have no table.
@@ -1881,6 +1881,10 @@ Which code reads and writes a table through Panache. The rules of "Repositories:
 | `find`, `list`, `stream`, `count` | by the text | |
 | `delete`, `update` | | by the text |
 
+**A method reference** (`forEach(repo::save)`, `heroes::persist`) counts as a call, here and for Spring Data, from the
+declaration that writes it. What is handed over is not known there, so of Panache `find`, `count` and the others that
+take a text are possible, and so is `persist` on an entity.
+
 **By the text**, the first argument, as Panache 3.40.1 itself builds the query:
 
 | Text | Row |
@@ -1904,7 +1908,8 @@ fragment names is not told.
 - a class of the program between the repository and Panache, a type below a repository or an entity, an entity that is
   mapped to no table, also where the text is a whole statement on another;
 - a name that the repository or the entity declares itself, `super.persist(x)` in it included, so a member that is
-  overridden and calls the one above loses its table; a method reference (`heroes::persist`).
+  overridden and calls the one above loses its table; in Kotlin a method reference with
+  nothing before it, or on the name of an entity (`Hero::persist`).
 
 **Where it may be wrong**, for Spring Data too: a row goes by the type that is written. A class below a repository that
 overrides the member may answer instead (`CachedHeroes.findById`), and of an entity whose subclasses have tables of their

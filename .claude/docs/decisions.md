@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2027-01-01 | A method reference to a member of a repository (`forEach(repo::save)`) is told as a call from the declaration that writes it. | That code decides that the table is written; who runs it is often a library. What takes a text is possible only, since the text is not seen. | Claude, a default the owner may change |
 | 2027-01-01 | In Kotlin an interface that declares the name stands against a link to an inherited member only where some type is below both, told by written names. | Only such a type can be what the value really is, but for a cast by a contract that is not read. The link hid 169 of 1,067 true rows in made programs. | Claude, a default the owner may change |
 | 2027-01-01 | A bare Kotlin call is inside a type around only where exactly one value around may answer; else it stays unresolved and is no candidate. | Kotlin asks receivers in an order that depends on what types from outside have, which is not known. A candidate link to a type would be a new form in the model, for the owner to decide. | Claude |
 | 2027-01-01 | No bare call is claimed in a file whose package shows unread code, nor one that is given only a function. | Two links of the first try were wrong: `helloReply { .. }` in Quarkus Super Heroes is a function that gRPC generates. | Claude |
