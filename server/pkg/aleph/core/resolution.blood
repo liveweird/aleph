@@ -76,6 +76,18 @@ pub struct PassedType {
     pub sure: bool,
 }
 
+/// The type of what a call is written on, for a call of a function from outside that a framework asked it of
+/// (`Plugin.receiver_calls`).
+@derive(Eq, Show, Copy)
+pub struct ReceiverType {
+    /// The reference that names the call.
+    pub reference: u64,
+    /// The element of the type, one of the repository.
+    pub target: u64,
+    /// Not guessed, and found within the bounds.
+    pub sure: bool,
+}
+
 @derive(Eq, Show)
 pub struct FileResolution {
     /// One for each reference of the file, in its order.
@@ -83,6 +95,9 @@ pub struct FileResolution {
     pub links: Vec<Link>,
     /// In the order of `FileFacts.passed`. A call whose argument has no one type of the repository has none.
     pub passed_types: Vec<PassedType> = [],
+    /// In the order of the references. A call with no receiver written, or one of no one type of the
+    /// repository, has none.
+    pub receiver_types: Vec<ReceiverType> = [],
 }
 
 /// How many references ended where.
@@ -350,7 +365,12 @@ pub fn Checker.resolution(
         }
     }
     for i in 0..resolved.passed_types.len() {
-        check_passed(c, facts, resolved.passed_types[i], "${facts.path}: argument type $i", mut problems)
+        let one = resolved.passed_types[i]
+        check_typed(c, facts, one.reference, one.target, "${facts.path}: argument type $i", mut problems)
+    }
+    for i in 0..resolved.receiver_types.len() {
+        let one = resolved.receiver_types[i]
+        check_typed(c, facts, one.reference, one.target, "${facts.path}: receiver type $i", mut problems)
     }
     let tally = Tally {}
     for i in 0..resolved.outcomes.len() {
@@ -383,14 +403,16 @@ fn Checker.kind_of(c: Checker, element: u64) -> str {
     c.names.get_cloned(at) ?? ""
 }
 
-/// The type of an argument belongs to a call and is a type of the repository.
-priv fn check_passed(c: Checker, facts: FileFacts, one: PassedType, label: str, mut problems: Vec<str>) {
-    if one.reference >= facts.references.len() || one.target >= c.kinds.len() {
+/// The type of an argument or of a receiver belongs to a call and is a type of the repository.
+priv fn check_typed(
+    c: Checker, facts: FileFacts, reference: u64, target: u64, label: str, mut problems: Vec<str>,
+) {
+    if reference >= facts.references.len() || target >= c.kinds.len() {
         note_problem(mut problems, "$label points nowhere")
         return
     }
-    if facts.references[one.reference].use_as != .Call { note_problem(mut problems, "$label belongs to no call") }
-    let kind = c.kind_of(one.target)
+    if facts.references[reference].use_as != .Call { note_problem(mut problems, "$label belongs to no call") }
+    let kind = c.kind_of(target)
     if c.known.external.contains(kind) || !c.known.containers.contains(kind) {
         note_problem(mut problems, "$label is a $kind, no type of the repository")
     }

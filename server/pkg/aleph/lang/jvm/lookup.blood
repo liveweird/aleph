@@ -1338,15 +1338,18 @@ priv fn type_name(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit {
     hit
 }
 
-/// Whether a type around the frame takes over one from outside. A class nested in that one would come
-/// before what a file imports whole, and nothing tells whether it has one of the name.
-priv fn is_below_outside(t: Table, mut w: Work, frame: u64) -> bool {
+/// Whether a type around the frame takes over one from outside that may have a class of the name nested
+/// in it, which would come before what a file imports whole. Only a type that is listed with all its
+/// members tells that it has none.
+priv fn is_below_outside(t: Table, mut w: Work, frame: u64, name: str) -> bool {
     let at: Option<u64> = .Some(frame)
     for _ in 0..MAX_CHAIN {
         let .Some(f) = at else { return false }
         if f >= t.frames.len() || !w.spend(1) { return true }
         if t.frames[f].symbol is .Some(s) {
-            if is_type(t, s) && ancestry(t, mut w, s).outside { return true }
+            if is_type(t, s) && ancestry(t, mut w, s).outside && !takes_over_without(t, mut w, t.frames[f].file, s, name) {
+                return true
+            }
         }
         at = t.frames[f].parent
     }
@@ -1383,7 +1386,7 @@ priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit 
             if known_declared(t, mut w, file, head) is .Some(full) {
                 hit.outside.push(full.clone())
                 // Where names are looked up type by type, `clouded` says it already, and more precisely.
-                hit.sure = !clouded && (is_phased(t, file) || !is_below_outside(t, mut w, frame))
+                hit.sure = !clouded && (is_phased(t, file) || !is_below_outside(t, mut w, frame, head))
             } else {
                 hit.outside = names
                 hit.sure = false
@@ -1650,6 +1653,7 @@ priv fn offer_receiver(
     }
     if around.receivers[at].ty is .Some(ty) {
         if offers == .Members && may_be_unseen(t, mut w, holder, name, true, file) { g.sure = false }
+        if offers == .Members && has_listed_member(t, mut w, file, holder, name) { g.sure = false }
         if offer_extensions(t, mut w, mut g, places, ty, call) { return true }
     }
     false
@@ -1712,8 +1716,62 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         }
         return given
     }
+    // A member of a value around comes before every import in Kotlin. Where a type around is listed to have
+    // it as a member, what a wildcard import or a default name gives is not what is meant.
+    if g.refused.len() == 0 && places.len() == 0 && some_type_has(t, file, name) {
+        if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) {
+            if takes_over_as_member(t, mut w, file, holder, name, call) { return found_inside(holder) }
+        }
+    }
     if g.refused.len() > 0 { given.sure = false }
     given
+}
+
+/// Whether some type whose row holds members only answers to the name, so that it is worth asking which
+/// types a declaration takes over.
+priv fn some_type_has(t: Table, file: u64, name: str) -> bool {
+    t.member_names.contains("${t.files[file].library} $name")
+}
+
+/// Whether the declaration takes over from outside only types that are listed with their members, and one
+/// of them has a method that the call can mean, as far as giving nothing tells. A name that every value has
+/// is not one of them.
+priv fn takes_over_as_member(t: Table, mut w: Work, file: u64, holder: u64, name: str, call: Call) -> bool {
+    if from_any(t, file, name) is .Some(_) { return false }
+    let line = line_of(t, mut w, holder)
+    if line.above.unclear || line.above.nameless { return false }
+    let library = t.files[file].library
+    let has = false
+    for full in line.outside {
+        if !t.member_types.contains("$library $full") { return false }
+        let of = "$library $full $name"
+        // A value is called only where it can be invoked, which is not known.
+        if !t.answers.contains(of) || t.member_values.contains(of) { continue }
+        if call.count > 0 || t.given_nothing.contains(of) { has = true }
+    }
+    has
+}
+
+/// Whether a type that the declaration takes over from outside is listed with the name as a member. A
+/// member comes before an extension of the name, which the call then only may mean.
+priv fn has_listed_member(t: Table, mut w: Work, file: u64, holder: u64, name: str) -> bool {
+    if !some_type_has(t, file, name) { return false }
+    let library = t.files[file].library
+    for full in line_of(t, mut w, holder).outside {
+        if t.member_types.contains("$library $full") && t.answers.contains("$library $full $name") { return true }
+    }
+    false
+}
+
+/// Whether all that the type takes over from outside is listed with its members, and none has this one.
+priv fn takes_over_without(t: Table, mut w: Work, file: u64, holder: u64, name: str) -> bool {
+    let line = line_of(t, mut w, holder)
+    if line.above.unclear || line.above.nameless || line.outside.len() == 0 { return false }
+    let library = t.files[file].library
+    for full in line.outside {
+        if !t.member_types.contains("$library $full") || t.answers.contains("$library $full $name") { return false }
+    }
+    true
 }
 
 /// Whether the file writes a type by a single name that nothing explains: code of its package is not
@@ -1785,7 +1843,7 @@ priv fn may_answer(t: Table, mut w: Work, h: u64, name: str, file: u64, mut hold
     if t.mixed && (is_made(t, mut w, h) || may_be_unseen(t, mut w, h, name, true, file)) { return false }
     let above = ancestry(t, mut w, h)
     if above.unclear { return false }
-    if !above.outside { return true }
+    if !above.outside || takes_over_without(t, mut w, file, h, name) { return true }
     // An object is its own value: no check can show it to be more.
     let sort: Sort = if t.symbols[h].is_singleton { .Static } else { .Instance }
     if !lands_inside(t, mut w, h, sort, name, file) { return false }
@@ -1795,13 +1853,15 @@ priv fn may_answer(t: Table, mut w: Work, h: u64, name: str, file: u64, mut hold
 
 /// The same for what the name of a type around brings into scope: the companions of it and of what
 /// it takes over. A type whose values are out of reach and that takes something over from outside
-/// may bring in what is not known.
+/// may bring in what is not known, unless all of that is listed with its members and lacks the name.
 priv fn statics_may_answer(
     t: Table, mut w: Work, around: Implicit, of: u64, name: str, file: u64, mut holders: Vec<u64>,
 ) -> bool {
     let above = ancestry(t, mut w, of)
     if above.unclear { return false }
-    if above.outside && !has_value_around(around, of) { return false }
+    if above.outside && !has_value_around(around, of) && !takes_over_without(t, mut w, file, of, name) {
+        return false
+    }
     // What the language writes into the type is reached from what is inside its name too.
     if generates(t, of, name) { return false }
     let places: Vec<u64> = [of]
@@ -2007,6 +2067,7 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
                 let property = properties_of(t, mut w, places, ty)
                 if !is_empty(property) {
                     if offers == .Members && may_be_unseen(t, mut w, holder, name, false, file) { property.sure = false }
+                    if offers == .Members && has_listed_member(t, mut w, file, holder, name) { property.sure = false }
                     return property
                 }
             }
@@ -2162,7 +2223,7 @@ priv fn on_declared(
     if has_value {
         let value = if sort == .Static { intern(mut w, ty_of(.Instance, owner)) } else { base }
         // A member comes before what is added to the type, also one that is not seen.
-        let alone = !may_be_unseen(t, mut w, owner, name, is_call, file)
+        let alone = !may_be_unseen(t, mut w, owner, name, is_call, file) && !has_listed_member(t, mut w, file, owner, name)
         if offer_for(t, mut w, mut g, name, call, added, frame, value) {
             return after_receiver(t, g, sure && alone, is_call)
         }
@@ -2172,7 +2233,8 @@ priv fn on_declared(
         for companion in t.symbols[owner].companions {
             let value = intern(mut w, ty_of(.Instance, companion))
             if offer_for(t, mut w, mut g, name, call, added, frame, value) {
-                return after_receiver(t, g, sure, is_call)
+                let alone = !has_listed_member(t, mut w, file, companion, name)
+                return after_receiver(t, g, sure && alone, is_call)
             }
         }
     }
@@ -2180,7 +2242,7 @@ priv fn on_declared(
     if from_any(t, file, name) is .Some(full) { return found_outside(full, sure && g.refused.len() == 0) }
     if g.refused.len() > 0 { return after_receiver(t, g, sure, is_call) }
     if sort == .Super && direct_supertypes(t, mut w, owner).ids.len() == 0 { return unbound(.ReceiverUnknown) }
-    not_held(t, mut w, name, is_call, call.is_reference, owner, sort, sure, file)
+    not_held(t, mut w, name, is_call, call, owner, sort, sure, file)
 }
 
 priv fn member_name_at(
@@ -2207,11 +2269,18 @@ priv fn member_name_at(
 /// where the text shows why: the language writes it there, or the type takes something over from
 /// outside. Else it may be a member of a type below after a check, or an extension from outside.
 priv fn not_held(
-    t: Table, mut w: Work, name: str, is_call: bool, is_reference: bool, owner: u64, sort: Sort, sure: bool,
-    file: u64,
+    t: Table, mut w: Work, name: str, is_call: bool, call: Call, owner: u64, sort: Sort, sure: bool, file: u64,
 ) -> Hit {
     if import_gone(t, mut w, name, file) { return unbound(.NotFound) }
     if sure && (lands_inside(t, mut w, owner, sort, name, file) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
+    // A call on the name of a class reaches what its companion has, also what that takes over.
+    let on_class = is_call && !call.is_reference && sure && sort == .Static && !t.symbols[owner].is_singleton
+    // A member of the companion comes before what an import may add to it.
+    if on_class && some_type_has(t, file, name) {
+        if companion_that_takes(t, mut w, owner, name, file) is .Some(companion) {
+            if takes_over_as_member(t, mut w, file, companion, name, call) { return found_inside(companion) }
+        }
+    }
     if is_call {
         let names: Vec<str> = []
         for full in outside_wildcards(t, mut w, file, name) {
@@ -2224,8 +2293,7 @@ priv fn not_held(
             return hit
         }
     }
-    // A call on the name of a class reaches what its companion has, also what that takes over.
-    if is_call && !is_reference && sure && sort == .Static && !t.symbols[owner].is_singleton {
+    if on_class {
         if companion_that_takes(t, mut w, owner, name, file) is .Some(companion) { return found_inside(companion) }
     }
     unbound(.NotFound)
@@ -2270,7 +2338,7 @@ priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str, f
     // A name of a type reaches what is taken over only where the type is its own value.
     if sort == .Static && !t.symbols[owner].is_singleton { return false }
     let above = ancestry(t, mut w, owner)
-    if !above.outside || above.unclear { return false }
+    if !above.outside || above.unclear || takes_over_without(t, mut w, file, owner, name) { return false }
     // Only a value of a type that can be taken over can be shown to be more than it is written as.
     if sort != .Instance || !t.symbols[owner].is_open { return true }
     !declared_below(t, mut w, owner, name, file) && !read_below(t, mut w, owner, name, file)

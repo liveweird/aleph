@@ -12,7 +12,7 @@ priv fn known_as() -> Rules {
     Rules {
         kind: "f.repository", reads_kind: "f.reads_table", writes_kind: "f.writes_table", bases: ["f.Crud"],
         others: [], reads: ["find"], writes: ["save"], starts_reading: ["find"], starts_writing: ["delete"],
-        queried_by: ["Query"], implemented_by: "Impl",
+        queried_by: ["Query"], implemented_by: "Impl", added_reads: ["f.findOrNull"],
     }
 }
 
@@ -61,7 +61,8 @@ priv fn rows_of(name: str, use_as: aleph.core.Use, target: u64, certainty: aleph
         outcomes: [], links: [aleph.core.Link { reference: 0, target, kind: "java.calls", certainty }],
     }
     let out = aleph.core.Derived { dependencies: [], unresolved: [] }
-    prepared().derive(facts, 90, [91], resolved, mut out)
+    let found = prepared()
+    found.derive(facts, 90, [91], resolved, [], 0, mut out)
     let said: Vec<str> = []
     for one in out.dependencies { said.push("${one.source} ${one.target} ${one.kind} ${one.certainty} ${one.note}") }
     if out.untold_names > 0 { said.push("untold ${out.untold_names}") }
@@ -110,7 +111,9 @@ priv fn rows_of_methods(repository: u64, names: [str], abstractness: aleph.core.
         declarations.push(20 + i)
     }
     let out = aleph.core.Derived { dependencies: [], unresolved: [] }
-    prepared().derive(facts, 90, declarations.view_of(), aleph.core.FileResolution { outcomes: [], links: [] }, mut out)
+    let resolved = aleph.core.FileResolution { outcomes: [], links: [] }
+    let found = prepared()
+    found.derive(facts, 90, declarations.view_of(), resolved, [], 0, mut out)
     let said: Vec<str> = []
     for one in out.dependencies { said.push("${one.source} ${one.target} ${one.kind} ${one.certainty} ${one.note}") }
     if out.untold_names > 0 { said.push("untold ${out.untold_names}") }
@@ -123,4 +126,62 @@ test "a method of a repository with no code of its own reads or writes by its na
     assert rows_of_methods(5, ["findByName", "other"], .Abstract) == "untold 1"
     assert rows_of_methods(3, ["findByName"], .Open) == ""
     assert rows_of_methods(6, ["findByName"], .Abstract) == ""
+}
+
+/// The rows of one file that calls, as `written`, what the links lead to. The element 100 is the function
+/// that is added to a repository, 101 another one from outside; `receiver` is the type that receives it.
+priv fn rows_of_added(
+    written: str, targets: [u64], linked: aleph.core.Certainty, receiver: Option<u64>, sure: bool,
+) -> str {
+    let facts = aleph.core.FileFacts {
+        path: "S.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    facts.references.push(aleph.core.Reference {
+        kind: "kotlin.calls", type_kind: "kotlin.instantiates", value_kind: "kotlin.reads", source: .Some(0),
+        name: written.clone(), use_as: .Call, term: .None, type_ref: .None, scope: .None, import: .None, line: 4,
+    })
+    let links: Vec<aleph.core.Link> = []
+    for target in targets {
+        links.push(aleph.core.Link { reference: 0, target, kind: "kotlin.calls", certainty: linked })
+    }
+    let resolved = aleph.core.FileResolution { outcomes: [], links }
+    if receiver is .Some(target) { resolved.receiver_types.push(aleph.core.ReceiverType { reference: 0, target, sure }) }
+    let added: Vec<aleph.core.Element> = [
+        outside("findOrNull", "f.findOrNull"), outside("findOrNull", "g.findOrNull"),
+    ]
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    let found = prepared()
+    found.derive(facts, 90, [91], resolved, added.view_of(), 100, mut out)
+    let said: Vec<str> = []
+    for one in out.dependencies { said.push("${one.source} ${one.target} ${one.kind} ${one.certainty} ${one.note}") }
+    if out.untold_names > 0 { said.push("untold ${out.untold_names}") }
+    std.text.join(said, "; ")
+}
+
+priv fn outside(name: str, qualified_name: str) -> aleph.core.Element {
+    let one = element("jvm.external_callable", name, .None)
+    one.qualified_name = qualified_name.clone()
+    one
+}
+
+test "a function that is added to a repository reads the table of the repository that receives it" {
+    // As the function is named, not as the file calls it.
+    assert rows_of_added("orNull", [100], .Exact, .Some(3), true) == "91 1 f.reads_table Certainty.Exact findOrNull()"
+    let likely = "91 1 f.reads_table Certainty.Candidate findOrNull()"
+    // The function, the type of the receiver or the repository is not sure.
+    assert rows_of_added("findOrNull", [100], .Candidate, .Some(3), true) == likely
+    assert rows_of_added("findOrNull", [100], .Exact, .Some(3), false) == likely
+    assert rows_of_added("findOrNull", [100], .Exact, .Some(4), true) == likely
+    assert rows_of_added("findOrNull", [100], .Exact, .Some(5), true) == "untold 1"
+}
+
+test "no row comes of a function that may mean something else, or whose receiver is no repository" {
+    // Another function may be meant, or only another one is.
+    assert rows_of_added("findOrNull", [100, 101], .Candidate, .Some(3), true) == ""
+    assert rows_of_added("findOrNull", [101], .Exact, .Some(3), true) == ""
+    assert rows_of_added("findOrNull", [100, 7], .Candidate, .Some(3), true) == ""
+    // A class, and a receiver that nothing tells.
+    assert rows_of_added("findOrNull", [100], .Exact, .Some(0), true) == ""
+    assert rows_of_added("findOrNull", [100], .Exact, .None, true) == ""
 }
