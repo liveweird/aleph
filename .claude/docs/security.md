@@ -315,7 +315,10 @@ bytes, without the quotes around it. Anything else is not kept, a constant is no
 `@Column` or `@JoinColumn` are given, or of Hibernate's `@SQLDelete`; of `mappedBy` and `targetEntity` on a relation only
 that they are there. Exposed's framework reads the one argument that names a table, split at its dots, and what an object
 hands to a class of the repository: of that only the texts that pass the rule are kept, and only for the join of the
-files, where the one at the place that the class takes becomes the name. A framework's note has the form `@Name, @Name`
+files, where the one at the place that the class takes becomes the name. Of Kotlin code the texts that hold a word of SQL are read too, wherever they stand, since code on Exposed keeps its SQL
+in functions and constants (`FileFacts.written`). They are held as what an annotation is given is, and dropped with the
+file. Only names of tables that the code declares are told of them; a name that no table has is kept only of a whole
+statement that Exposed is seen to run, and only where a table stands in it. A framework's note has the form `@Name, @Name`
 or `name()`, and
 the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
