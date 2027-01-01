@@ -441,8 +441,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
   them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
   Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
-- [todo] **Show the tables of a repository on a page of their own:** which code reads and which writes each table, by package
-  and file, and how the tables relate. Try it first as a throwaway page with the data of Toadie and Flow.
+- [new] **Follow the callers of a repository method to its table.** With Spring Data and Panache a use starts at the
+  method of the repository, so the tables page shows the repository's package and not the code that calls it.
+- [new] **Link a collection table to the table of its owner** (`@CollectionTable`). The tables page lists it without a
+  relation.
+- [new] **Show the tables of one module or package.** The tables page has the whole repository.
+- [new] **Read the tables that only a migration creates,** and the keys between tables that only a migration declares.
 - [todo] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
 - [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and
