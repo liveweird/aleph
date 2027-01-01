@@ -1,0 +1,176 @@
+/// What a function of the repository does with what it is handed, as Ktor's routes show it: a call of it
+/// hands it the route that stands there; it may pass the function that it is given on to a route; and it may
+/// make an endpoint of a class that it is given as a type argument. A function does one of the last two only
+/// where its body proves it, and never by its name.
+namespace aleph.framework.ktor
+
+/// A call of the function of the element `element` of the repository: where it hands it a route, that place
+/// is noted in `sites`, and where it also hands it a type, the endpoint that it may make of it is its lead.
+fn handing_call(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, reference: u64, holder: u64, term: u64,
+    shape: aleph.core.CallShape, element: u64, mut sites: Vec<aleph.core.Site>,
+) -> Option<aleph.core.Lead> {
+    let by_self = on_self(facts, facts.terms[term].of)
+    let given = passes_this(facts, shape)
+    if !(by_self || given) || facts.terms[term].in_loose_function { return .None }
+    let before = around(facts, marks, calls, constants, term)
+    if before.top == .Serving { return .None }
+    // Only where a route may stand: a call that no route is around hands none.
+    if !before.routed && !(before.top is .Rooted | .Handed(_, _)) { return .None }
+    let none: Vec<aleph.core.PathPiece> = []
+    let path = placed(before, calls, none.view_of())
+    if by_self {
+        sites.push(aleph.core.Site { declaration: holder, bearer: aleph.core.Bearer { element, passed: false }, path: path.clone() })
+    }
+    if given {
+        sites.push(aleph.core.Site { declaration: holder, bearer: aleph.core.Bearer { element, passed: true }, path: path.clone() })
+    }
+    if shape.type_arguments.len() == 0 { return .None }
+    let types: Vec<Vec<aleph.core.PathPiece>> = []
+    for type_ref in shape.type_arguments { types.push(type_path(facts, marks, calls, constants, type_ref)) }
+    let lead = endpoint_lead(holder, "", facts.references[reference].name, facts.references[reference].line)
+    lead.evidence = "@Resource, ${facts.references[reference].name}()"
+    lead.line_end = calls.spans.get_cloned(reference) ?? lead.line
+    lead.pending = .Some(aleph.core.Pending { word: "", path: move path, made_by: .Some(element), types: move types })
+    .Some(lead)
+}
+
+/// What stands around a place in the body of the function at `declared`, from what that function is handed;
+/// none where it is not certain.
+priv fn within(around: Around, declared: u64) -> Option<Vec<aleph.core.PathPiece>> {
+    if around.method != "" { return .None }
+    let out: Vec<aleph.core.PathPiece> = []
+    match around.top {
+        .Rooted => out.push(.Root),
+        .Handed(at, passed) => if at != declared || passed { return .None },
+        .Unknown | .Serving => return .None,
+    }
+    for piece in around.path { out.push(piece.clone()) }
+    .Some(out)
+}
+
+/// The value of the parameter that takes the function that routes are written in: the last one, where that
+/// is a function on a route.
+priv fn route_builder(
+    facts: aleph.core.FileFacts, calls: Calls, values: std.BTreeMap<u64, u64>, declared: u64,
+) -> Option<u64> {
+    let count = facts.shapes[declared].parameters.len()
+    if count == 0 { return .None }
+    let type_ref = facts.shapes[declared].parameters[count - 1].type_ref?
+    if type_ref >= facts.types.len() || facts.types[type_ref].sort != .Function { return .None }
+    let receiver = facts.types[type_ref].receiver?
+    if !is_route_type(calls, receiver) { return .None }
+    values.get_cloned(type_ref)
+}
+
+/// What the function at `declared` puts around the function `value` that it is handed, where its body uses
+/// it once: calls it, or gives it to a call that puts a route around it.
+priv fn passed_on(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declared: u64, value: u64,
+) -> Option<Vec<aleph.core.PathPiece>> {
+    // The terms that call it or read a member of it, and the calls that are given it.
+    let called: Vec<u64> = []
+    let given: Vec<u64> = []
+    for t in 0..facts.terms.len() {
+        if facts.terms[t].sort == .Receiver || facts.terms[t].sort == .Parameter { continue }
+        if facts.terms[t].of == .Some(value) { called.push(t) }
+        let .Some(shape) = facts.terms[t].call else { continue }
+        if shape.first == .Some(value) { given.push(t) }
+        for one in shape.rest { if one == .Some(value) { given.push(t) } }
+    }
+    if called.len() + given.len() != 1 { return .None }
+    if called.len() == 1 { return within(around(facts, marks, calls, constants, called[0]), declared) }
+    let call = given[0]
+    if !on_self(facts, facts.terms[call].of) { return .None }
+    let outer = around(facts, marks, calls, constants, call)
+    let inner: Vec<aleph.core.PathPiece> = []
+    match step(facts, marks, calls, constants, call) {
+        .Root => inner.push(.Root),
+        .Adds(pieces, method) => {
+            if method != "" { return .None }
+            for piece in pieces { inner.push(piece.clone()) }
+        },
+        .Passes => {},
+        .Wraps(element) => inner.push(.Of(element)),
+        .Brings(_) | .Serves | .Unknown => return .None,
+    }
+    // What it is given to stands nearest to it; the top of the function need not be a route where that is
+    // the routing of the application.
+    let out = within(outer, declared)
+    if out is .None && inner.len() > 0 && inner[0] is .Root { return .Some(inner) }
+    let found = out?
+    for piece in inner { found.push(piece.clone()) }
+    .Some(found)
+}
+
+/// The calls of a verb of a typed route whose class is a type parameter of the function around them, by that
+/// function: the term of each, and the place and the method of the parameter.
+priv fn made_of_parameters(
+    facts: aleph.core.FileFacts, calls: Calls,
+) -> std.BTreeMap<u64, Vec<(u64, u64, str)>> {
+    let out: std.BTreeMap<u64, Vec<(u64, u64, str)>> = std.BTreeMap.new()
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Call { continue }
+        let name = facts.references[i].name.clone()
+        let method = ""
+        for at in 0..VERBS.len() { if name == VERBS[at] { method = METHODS[at].clone() } }
+        if method == "" || calls.meaning(i) != .Outside("io.ktor.server.resources.$name") { continue }
+        let .Some(term) = facts.references[i].term else { continue }
+        if term >= facts.terms.len() { continue }
+        let .Some(shape) = facts.terms[term].call else { continue }
+        if shape.type_arguments.len() != 1 { continue }
+        let type_ref = shape.type_arguments[0]
+        if type_ref >= facts.types.len() || facts.types[type_ref].sort != .Parameter { continue }
+        if facts.types[type_ref].name.len() != 1 { continue }
+        let .Some(holder) = function_around(facts, facts.references[i].source) else { continue }
+        let parameters = facts.declarations[holder].signature.type_parameters.view_of()
+        for position in 0..parameters.len() {
+            if parameters[position] != facts.types[type_ref].name[0] { continue }
+            let held = out.remove(holder) ?? []
+            held.push((term, position, method.clone()))
+            out.insert(holder, move held)
+        }
+    }
+    out
+}
+
+/// What each function of the file does with what it is handed, as far as another file may ask. The
+/// declarations that are proven to make an endpoint at each place that calls them are the answer.
+fn function_shares(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, mut out: Vec<(u64, aleph.core.Share)>,
+) -> std.BTreeSet<u64> {
+    let makers: std.BTreeSet<u64> = std.BTreeSet.new()
+    let made = made_of_parameters(facts, calls)
+    // By written type: the value that has it, as a parameter's.
+    let values: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for t in 0..facts.terms.len() {
+        if facts.terms[t].sort != .Typed { continue }
+        if facts.terms[t].type_ref is .Some(type_ref) && !values.contains(type_ref) { values.insert(type_ref, t) }
+    }
+    for d in 0..facts.declarations.len() {
+        if facts.declarations[d].kind != "kotlin.function" || d >= facts.shapes.len() || d >= calls.elements.len() {
+            continue
+        }
+        let element = calls.elements[d]
+        let value = route_builder(facts, calls, values, d)
+        if made.get_cloned(d) is .Some(found) {
+            let share: aleph.core.Share = .Unproven
+            if found.len() == 1 && value is .None {
+                let (term, position, method) = found[0].clone()
+                if within(around(facts, marks, calls, constants, term), d) is .Some(before) {
+                    share = .Makes { type_argument: position, word: method.clone(), around: before.clone() }
+                    let _ = makers.insert(d)
+                }
+            }
+            out.push((element, move share))
+        } else if value is .Some(taken) {
+            let share: aleph.core.Share = .Unproven
+            if passed_on(facts, marks, calls, constants, d, taken) is .Some(before) { share = .Passes(before.clone()) }
+            out.push((element, move share))
+        }
+    }
+    makers
+}

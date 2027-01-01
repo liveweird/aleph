@@ -58,6 +58,9 @@ ten changed.
 **Endpoints of Ktor (2027-01-01, tried in samples, not yet measured on a project).** The lines of such an endpoint
 are those of its handler, from the call to the end of what it is given, where an endpoint of Spring is one line. All
 endpoints of one function share that function's history, so a file of routes in one function changes as one.
+An endpoint of a function that is mounted in several places is one element for each path, and one that a helper
+makes is on the lines of the call of the helper, not of the handler inside it. Both follow what a client sees, an
+address, more than what is written once: the number of endpoints can be larger than the number of routes in the code.
 
 **Certainty under imports of all (2027-01-01).** Some `kotlin.calls` that were candidates are exact now, chiefly in
 routing code: a function of Ktor's routing that only one of the packages imported whole declares

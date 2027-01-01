@@ -98,6 +98,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Show what Ktor serves without a handler of the program:** `staticFiles`, `singlePageApplication`, `swaggerUI`,
   `webSocket` and `sse`.
 - [new] **Say what protects an endpoint of Ktor:** the names that `authenticate` and `rateLimit` around it are given.
+- [new] **Do not take an imported extension for a member of an outside type.** `(row as? JsonObject)?.get("x")` in a file that
+  imports Ktor's `get` is stored as a certain call of Ktor's, but a `JsonObject` is a map and has a `get` of its own.
+- [new] **Read a call `get() { }` that stands alone in Kotlin.** The parser takes it for the getter of a property, so the call
+  is missing. `get { }` and `get("/x") { }` are read.
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
   them to the endpoints of another module that serve them.
 - [todo] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.

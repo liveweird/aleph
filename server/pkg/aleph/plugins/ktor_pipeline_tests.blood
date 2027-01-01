@@ -131,12 +131,14 @@ test "a request of a client, a function of the program and a path that is not re
         let found = routed([of_main("ktor_not")])?
         assert found.rows == [
             // A regular expression, a template and two addresses that hold more than a path: one name.
-            "unread: POST /…/… post() 23-23",
+            "unread: POST /…/… post() 26-26",
             // Made on what a parameter holds.
-            "handed: POST /…/handed post() 30-30",
+            "handed: POST /…/handed post() 33-33",
         ]
         // Of the `handle` calls, the one in a function of Kotlin inside a route may be anything's; the one of a
-        // value around and the one of a function declared inside are the program's.
+        // value around and the one of a function declared inside are the program's. A member of a value of
+        // another type that is named as a verb, and a verb that is given nothing to serve it, make nothing
+        // and are not counted.
         assert found.notes == ["1 $UNSURE", "3 $REPEATED"]
     }
 }
@@ -167,5 +169,135 @@ test "every function that routes are read by is one whose packages were read" {
     // Those that may stand around a route and are not followed.
     for name in "routing authenticate rateLimit accept contentType header host localPort optionalParam param port".split(" ") {
         assert asked.contains(name)
+    }
+}
+
+/// Every order of the names.
+priv fn every_order(names: [str]) -> Vec<Vec<str>> {
+    if names.len() == 1 { return [[names[0].clone()]] }
+    let out: Vec<Vec<str>> = []
+    for first in 0..names.len() {
+        let rest: Vec<str> = []
+        for i in 0..names.len() { if i != first { rest.push(names[i].clone()) } }
+        for one in every_order(rest.view_of()) {
+            let order: Vec<str> = [names[first].clone()]
+            for name in one { order.push(name.clone()) }
+            out.push(order)
+        }
+    }
+    out
+}
+
+/// `holder: name` of each endpoint, in the order of the names: what does not say which file it is in.
+priv fn names_of(rows: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let parts = row.split(" ")
+        out.push("${parts[0]} ${parts[1]} ${parts[2]}")
+    }
+    out.sort()
+    out
+}
+
+/// Asserts that the samples, each alone and split over files, give those endpoints and notes in every order.
+priv fn in_every_order(variants: Vec<Vec<str>>, names: Vec<str>, notes: Vec<str>) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    for variant in variants {
+        for order in every_order(variant.view_of()) {
+            let files: Vec<(str, str)> = []
+            for name in order { files.push(of_main(name)) }
+            let found = routed(files)?
+            assert names_of(found.rows) == names
+            assert found.notes == notes && found.cut == 0
+        }
+    }
+}
+
+priv const UNNAMED: str = "elements of frameworks were left out: their names are not read"
+priv const STOPPED: str = "elements of frameworks have a path that is not read to its start: what hands it on is recursive or past a bound"
+priv const OVER: str = "elements of frameworks are handed paths from more places than are read: some may be left out"
+
+/// What the samples of `ktor_held_*` come to.
+priv fn held_names() -> Vec<str> {
+    [
+        "details: GET /admin/users/{id}", "details: GET /api/users/{id}",
+        // In a wrapper that is the routing of the application itself, and in what is called in one.
+        "extra: GET /app/ping",
+        "health: GET /m/health",
+        // In the function that a wrapper is given, and in one of a wrapper that uses it twice.
+        "held: GET /m/deep", "held: GET /m/in", "held: GET /…/twice",
+        "orders: GET /orders",
+        "pings: GET /app/pings",
+        // Registered through an object that is passed the route.
+        "register: GET /login",
+        // Each call of the function that passes its type on, and none for the verb inside it.
+        "reports: GET /reports/r/done", "reports: GET /reports/r/wip",
+        // A function called under two prefixes.
+        "users: GET /admin/users", "users: GET /api/users",
+    ]
+}
+
+test "a function hands on the paths of its calls, wrappers and helpers do what their bodies prove, in any order" {
+    provide { std.sys.SystemFs } {
+        // The call of the function with two verbs, and the two verbs in it, are counted.
+        in_every_order(
+            [["ktor_held_one"], ["ktor_held_app", "ktor_held_rest"], ["ktor_held_app", "ktor_held_routes", "ktor_held_wraps"]],
+            held_names(), ["3 $UNNAMED"],
+        )?
+        let found = routed([of_main("ktor_held_one")])?
+        // An endpoint that a call makes of a helper is on the lines of that call, and says its name.
+        assert found.rows.contains("reports: GET /reports/r/wip @Resource, reportGet() 49-49")
+        assert found.rows.contains("reports: GET /reports/r/done @Resource, reportGet() 50-51")
+    }
+}
+
+test "a call in the code of a test hands nothing on, nor does one in a file with a syntax error" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str)> = [of_main("ktor_held_one"), of_main("ktor_held_broken")]
+        files.push(("ktor_held_probe", "app/src/test/kotlin/shop/web/ktor_held_probe.kt"))
+        let found = routed(files)?
+        assert names_of(found.rows) == held_names()
+    }
+}
+
+test "functions that call each other are gone through once, and it is said" {
+    provide { std.sys.SystemFs } {
+        in_every_order(
+            [["ktor_cycle_one"], ["ktor_cycle_app", "ktor_cycle_other"]],
+            ["ping: GET /r/ping", "ping: GET /…/ping", "pong: GET /r/pong", "pong: GET /…/pong"],
+            ["2 $STOPPED"],
+        )?
+    }
+}
+
+test "past the bounds of places and of functions one inside another, what is left is counted" {
+    provide { std.sys.SystemFs } {
+        for order in every_order(["ktor_bounds", "ktor_bounds_far"]) {
+            let found = routed([of_main(order[0]), of_main(order[1])])?
+            let names = names_of(found.rows)
+            // 33 places give 32 paths, nine functions one inside another are not gone through, nor are ten
+            // classes, each the parent of the next.
+            assert names.len() == 34 && names.contains("many: GET /p131/many") && !names.contains("many: GET /p132/many")
+            assert names.contains("step9: GET /…/bottom")
+            assert names.contains("bounds: GET /…/c8/c7/c6/c5/c4/c3/c2/c1")
+            assert found.notes == ["2 $STOPPED", "1 $OVER"]
+        }
+    }
+}
+
+test "a parent and a constant of another file name a typed route, whichever file is read first" {
+    provide { std.sys.SystemFs } {
+        let names: Vec<str> = [
+            "res: GET /admin/users/{id}", "res: GET /users/{id}", "res: GET /users/{id}/roles", "res: GET /v2/orders",
+            // A parent that no file declares.
+            "res: GET /…/under", "res: POST /audit/log",
+        ]
+        in_every_order(
+            [["ktor_res_one"], ["ktor_res_app", "ktor_res_rest"], ["ktor_res_app", "ktor_res_children", "ktor_res_classes", "ktor_res_values"]],
+            names, [],
+        )?
+        // A parent in a file with a syntax error is not known.
+        in_every_order([["ktor_res_one", "ktor_res_broken"]], names, [])?
     }
 }

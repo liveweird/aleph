@@ -1,10 +1,11 @@
 /// The path of a class that a typed route names: what its `@Resource` gives, after the path of its one
 /// parent. The parent is the property whose written type is itself a resource, wherever the classes are
-/// written: that one stands in the other plays no part.
+/// written: that one stands in the other plays no part. A parent of another file is put in once every file
+/// is read.
 namespace aleph.framework.ktor
 
 const RESOURCE: str = "io.ktor.resources.Resource"
-/// The most parents above a class that are gone through.
+/// The most parents above a class that are gone through in one file.
 const MOST_PARENTS: u64 = 8
 
 /// What a written type certainly means, as far as a resource needs it.
@@ -12,8 +13,8 @@ const MOST_PARENTS: u64 = 8
 enum Written {
     /// This declaration of the file.
     Here(u64)
-    /// A type of another file, of which nothing is known here.
-    Elsewhere
+    /// A type of another file, by its element.
+    Elsewhere(u64)
     /// A type from outside the repository.
     Library
     Open
@@ -25,7 +26,7 @@ fn written(calls: Calls, type_ref: u64) -> Written {
         .Own(element) => if calls.here.get_cloned(element) is .Some(declaration) {
             .Here(declaration)
         } else {
-            .Elsewhere
+            .Elsewhere(element)
         },
         .Outside(_) => .Library,
         .Open => .Open,
@@ -37,51 +38,103 @@ fn resource_mark(marks: aleph.framework.facts.Marks, declaration: u64) -> Option
     marks.first(declaration, ["Resource"])
 }
 
-/// The path of the class that the one type argument of a call names; [[UNREAD]] where it is not read.
+/// The path of the class that the one type argument of a call names; [[aleph.core.UNREAD_PART]] where it is
+/// not read.
 fn typed_path(
     facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
     constants: aleph.framework.facts.Constants, shape: aleph.core.CallShape,
-) -> str {
-    if shape.type_arguments.len() != 1 { return UNREAD.clone() }
-    let .Here(declaration) = written(calls, shape.type_arguments[0]) else { return UNREAD.clone() }
-    resource_path(facts, marks, calls, constants, declaration) ?? UNREAD.clone()
+) -> Vec<aleph.core.PathPiece> {
+    if shape.type_arguments.len() != 1 { return [.Part(aleph.core.UNREAD_PART.clone())] }
+    type_path(facts, marks, calls, constants, shape.type_arguments[0])
 }
 
-/// The path of the class at `declaration`; none where it is not certainly a resource.
+/// The path of the class that a written type names.
+fn type_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, type_ref: u64,
+) -> Vec<aleph.core.PathPiece> {
+    match written(calls, type_ref) {
+        .Here(declaration) => resource_path(facts, marks, calls, constants, declaration),
+        .Elsewhere(element) => [.Of(element)],
+        .Library | .Open => [.Part(aleph.core.UNREAD_PART.clone())],
+    }
+}
+
+/// What a resource class says of itself in its file.
+priv struct Resource {
+    /// What its annotation writes.
+    part: str,
+    /// The resources of the file, by declaration, and the types of other files that a property of it names.
+    here: Vec<u64>,
+    elsewhere: Vec<u64>,
+    /// A property whose type is not told may name one.
+    unsure: bool,
+}
+
+/// None where the class at `declaration` is not certainly a resource.
+priv fn resource_of(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, held: std.BTreeMap<u64, Vec<u64>>, declaration: u64,
+) -> Option<Resource> {
+    let part = own_path(facts, marks, calls, constants, declaration)?
+    let out = Resource { part, here: [], elsewhere: [], unsure: false }
+    let members = held.get_cloned(declaration) ?? []
+    for member in members {
+        if facts.declarations[member].kind != "kotlin.property" { continue }
+        if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
+        let .Some(type_ref) = facts.shapes[member].result else {
+            out.unsure = true
+            continue
+        }
+        match written(calls, type_ref) {
+            .Here(other) => if resource_mark(marks, other) is .Some(_) { out.here.push(other) },
+            .Elsewhere(element) => out.elsewhere.push(element),
+            .Open => { out.unsure = true },
+            .Library => {},
+        }
+    }
+    .Some(out)
+}
+
+/// The path of the class at `declaration`, through its parents in the file. Where one of them may have a
+/// parent in another file, that class is left to be put in once every file is read.
 fn resource_path(
     facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
     constants: aleph.framework.facts.Constants, declaration: u64,
-) -> Option<str> {
+) -> Vec<aleph.core.PathPiece> {
     let held = aleph.framework.facts.held_by(facts)
     let at = declaration
     let out = ""
     for _ in 0..MOST_PARENTS {
-        let own = own_path(facts, marks, calls, constants, at)
         // Of the class itself nothing is said; of a parent the path in front is not read.
-        let .Some(part) = own else { return if at == declaration { .None } else { .Some(under(UNREAD, out)) } }
-        out = under(part, out)
-        let parents: Vec<u64> = []
-        let unsure = false
-        let members = held.get_cloned(at) ?? []
-        for member in members {
-            if facts.declarations[member].kind != "kotlin.property" { continue }
-            if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
-            let .Some(type_ref) = facts.shapes[member].result else {
-                unsure = true
-                continue
-            }
-            match written(calls, type_ref) {
-                .Here(other) => if resource_mark(marks, other) is .Some(_) { parents.push(other) },
-                .Elsewhere | .Open => { unsure = true },
-                .Library => {},
-            }
+        let .Some(resource) = resource_of(facts, marks, calls, constants, held, at) else { break }
+        if resource.elsewhere.len() > 0 {
+            if at >= calls.elements.len() { break }
+            return [.Of(calls.elements[at]), .Part(out.clone())]
         }
+        out = aleph.core.under_path(resource.part, out)
         // Two parents are an error of Ktor, and what cannot be told may be a second one.
-        if unsure || parents.len() > 1 { return .Some(under(UNREAD, out)) }
-        if parents.len() == 0 { return .Some(out) }
-        at = parents[0]
+        if resource.unsure || resource.here.len() > 1 { break }
+        if resource.here.len() == 0 { return [.Part(out.clone())] }
+        at = resource.here[0]
     }
-    .Some(under(UNREAD, out))
+    [.Part(aleph.core.under_path(aleph.core.UNREAD_PART, out))]
+}
+
+/// What each resource class of the file is to the paths of others.
+fn resource_shares(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, mut out: Vec<(u64, aleph.core.Share)>,
+) {
+    let held = aleph.framework.facts.held_by(facts)
+    for i in 0..facts.declarations.len() {
+        if resource_mark(marks, i) is .None || i >= calls.elements.len() { continue }
+        let .Some(resource) = resource_of(facts, marks, calls, constants, held, i) else { continue }
+        let above: Vec<u64> = []
+        for other in resource.here { if other < calls.elements.len() { above.push(calls.elements[other]) } }
+        for other in resource.elsewhere { above.push(other) }
+        out.push((calls.elements[i], .Under { part: resource.part.clone(), above: move above, unsure: resource.unsure }))
+    }
 }
 
 /// The path that the annotation of one class writes.
@@ -98,5 +151,5 @@ priv fn own_path(
         if value.items.len() != 1 { break }
         return .Some(path_written(facts, constants, value.items[0]))
     }
-    .Some(UNREAD.clone())
+    .Some(aleph.core.UNREAD_PART.clone())
 }
