@@ -30,8 +30,8 @@ new pin is written with any checksum and corrected from the run. The second has 
 it reads a jar, and reads the JDK it runs on. Neither creates a Docker network.
 
 A line that begins with `older` is an earlier major version whose packages have the same names. It adds to the quiet
-packages' exceptions and to the answers, so that nothing is said that holds for the newer version only. The types of
-`declares` come from the current version alone.
+packages' exceptions, to the answers and to the functions, so that nothing is said that holds for the newer version
+only. The types of `declares` come from the current version alone.
 
 What it reads:
 
@@ -39,6 +39,11 @@ What it reads:
   import each declares anyway. Those names are read from `defaults.blood`, so run it again after changing them.
 - **Answers.** For each receiver, the members of its class and supertypes and the extension functions for them.
 - **Declared types.** The classes of the packages that a file commonly imports whole.
+- **Declared functions.** Of the names in `ASKED` alone, the ones that a framework reads code by: for every package,
+  which of them it declares at its top, public, and for each receiver of `RECEIVERS` which are its members. Read from
+  the `kotlin.Metadata` of the class files, not from their method names, which are those for Java. A name that a
+  framework starts to follow is added to `ASKED`; a test fails where one is missing. A package that both versions
+  have declares a name for sure only where both do.
 
 ## What it reads of the frameworks
 

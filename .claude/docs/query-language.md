@@ -385,5 +385,9 @@ framework calls them. `callable` takes in endpoints too, which nothing in the co
 out. A call of an overloaded function counts for the type around it. So it is a list to start from, and
 not one of dead code.
 
+**Lines and changes of an endpoint.** An endpoint of Ktor spans the call that writes it with its handler, so its
+`lines` say how long the handler is; one of Spring is one line. The changes of an endpoint are those of the function
+it is written in, so all the endpoints of one function share them.
+
 `measures` names the families read: `Complexity` (`cognitive`, `hotspot`), `Fan` (`fanIn`, `fanOut`), `Changes`
 (`changes`, `recentChanges`, `hotspot`), `Reach` (`reaching`, `recentReaching`).

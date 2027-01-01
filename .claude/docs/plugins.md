@@ -26,8 +26,8 @@ The frameworks `spring` and `microprofile` (which Quarkus reads its settings wit
 the code serves, and `jakarta` which tables its classes are mapped to and which relations join them. `exposed`, on
 `kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
 queries that are written as text read and write. `jakarta` tells the same of what an `EntityManager` is handed, and
-`spring` and `quarkus` of repositories, Spring Data's and Panache's. `ktor`, on `kotlin`, is declared for the
-endpoints of Ktor's routes and makes none yet.
+`spring` and `quarkus` of repositories, Spring Data's and Panache's. `ktor`, on `kotlin`, tells the endpoints of
+Ktor's routes, as far as one file says them.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -424,7 +424,7 @@ path that a constant gives are read again (step 2b).
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
 | 1c. In the same pass | A lead that says what a declaration is `called` makes no element: the join keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
-| 2b. Constants of paths | A lead whose path is written with a name says that it is `open`. Its file is read again in full, the platform says which declaration each name in a followed value means (`Resolver.exactly`), and the files that declare those are read for their constants, in at most `MAX_CONSTANT_ROUNDS` rounds. Of each constant only its parts are held (texts, and the constants of other files that it names), and the texts are put together after the last round (`HeldTexts.put_together`), so no text depends on the order of the files; then the leads of the first files are made again with them (`Joining.again`, `take`, `turn`). With no open lead no file is read | `GET /api/orders` for `@GetMapping(Paths.ORDERS)` |
+| 2b. Constants of paths | A lead whose path is written with a name says that it is `open`. Its file is read again in full, the platform says which declaration each name in a followed value means (`Resolver.exactly`), and the files that declare those are read for their constants, in at most `MAX_CONSTANT_ROUNDS` rounds. A file that a framework follows calls in (`followed_calls`) is read again in the same way, also with no name to look up: there the platform says what each reference that the framework wants certainly means (`Resolver.means`), and the framework makes the leads again with that (`Toolbox.follow`). Of each constant only its parts are held (texts, and the constants of other files that it names), and the texts are put together after the last round (`HeldTexts.put_together`), so no text depends on the order of the files; then the leads of the first files are made again with them (`Joining.again`, `take`, `turn`). With no open lead no file is read | `GET /api/orders` for `@GetMapping(Paths.ORDERS)` |
 | 3. Elements | The join asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | The join keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. The join translates a platform's links by it | |
@@ -527,11 +527,15 @@ file, or a pair that both the code and the framework join is counted twice.
     none of the names; of a file that declares a wanted constant they copy the constants of those names, Kotlin's
     only the `const val`s.
   - **The calls that are followed.** A framework names in its manifest calls, as they are written (`followed_calls`),
-    and again only a file that is read again at the join is asked (`TextAsks.following`), so neither the second pass
-    nor its 512 texts change. Of each such call Kotlin's reader tells the line that it ends on (`FileFacts.spans`,
-    the first 1,024 of a file), also with nothing in its parentheses, and of what it is given first the text, or the
-    names by their references, whether the file declares them or not. A name that no reference reads, as a local or a
-    parameter, stays a name; an argument that is passed by name is not read. No shipped plugin names a call yet.
+    with the packages that a file must import from, by a name or by `*`, to be asked at all, so that `map.get(KEY)`
+    elsewhere costs nothing. Only a file that is read again at the join is asked (`TextAsks.following`), so neither the
+    second pass nor its 512 texts change. Of each such call, and of every call that is given a function, whatever its
+    name, Kotlin's reader tells the line that it ends on (`FileFacts.spans`, the first `MAX_SPANS`, 4,096, of a file),
+    also with nothing in its parentheses. Of what a followed call is given first it tells the text, or the names by
+    their references, whether the file declares them or not, against a bound of its own (`MAX_FOLLOWED_TEXTS`, 1,024),
+    so that followed calls starve no annotation or query. What is over either bound is counted (`untold_texts`). A
+    name that no reference reads, as a local or a parameter, stays a name; an argument that is passed by name is not
+    read. `ktor` is the one shipped plugin that follows calls.
   - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
     `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
@@ -555,8 +559,7 @@ file, or a pair that both the code and the framework join is counted twice.
     many of the names are ordinary (`Arrays.stream(xs)`). Past the bound no call with a text is told and annotations are
     read as any other; the revision counts each call, and each value that was not read as it would have been
     (`QUERY_TEXTS_CUT`, `FileFacts.untold_texts`), and says of which file.
-  - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
-    an endpoint's path in Ktor is written as.
+  - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept.
 - A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`
   (`names_only`). The worker drops a row
   with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and
@@ -600,6 +603,7 @@ with no functions (`without_functions`) are fields of that data.
 | `keyed` | A key whose type says what is kept under it, as Ktor's `AttributeKey<T>` | What an index gives is unknown |
 | `quiet` | Packages whose wildcard import replaces no default name, but those listed | A default name is a candidate under such an import |
 | `declares` | The types a package, or a type, declares, so that a wildcard import of it is certain (below) | The type is a candidate |
+| `asked_functions`, `functions` | Of the names asked for, the functions that each package read declares at its top, and that each type of receiver has as members, by every version read or by some (below) | A function that a wildcard import brings is a candidate |
 
 **What a wildcard import brings.** A name under one or more imports on demand from outside is certain only where exactly
 one of them leads to a type that `declares` lists for sure, and none of the others may bring it by some version of what
@@ -610,6 +614,18 @@ import of the name itself, and a type that the own package declares, come before
 package that no list knows declares a type of a listed name, the certain link is still right: a compiler refuses the name
 of two types, so a program that compiles does not have both. That holds of two types only, not of what else may have the
 name (the known gaps below).
+
+**Functions brought by a wildcard.** Two packages may each declare a function of one name, and a program with both
+compiles, so the rule for types does not hold: a package that no list knows may be the one that is meant. A function is
+therefore certain only where one package imported whole declares it in every version read, and every other wildcard
+import of the file is known to bring none: a package that was read and has no function of the name in any version, a
+package of the repository (what it declares is looked up before), or the language's own library. What the file, its
+package or a receiver around gives comes first. No receiver around may have a member of the name, which the language
+takes before an import, so each receiver from outside must be one whose members were read: inside a `route` of Ktor,
+`handle` is not taken from `resources.*`, and inside a function whose receiver no list knows nothing is certain. Only
+the names that a framework reads code by are asked (`ASKED` in `Generate.java`: Ktor's routing). It is read from the
+`kotlin.Metadata` of the jars, which has the names that Kotlin code writes and says which functions are public. So
+`routing.*` beside `resources.*` leaves `get` open, since both declare it, and `routing.*` alone makes it exact.
 
 **The frameworks.** The JVM platform holds what the common packages of Jakarta, Spring, MicroProfile, Quarkus, Lombok,
 JUnit, Mockito and AssertJ declare (`lang/jvm/frameworks.blood`), and gives it to Java and Kotlin alike
@@ -653,7 +669,10 @@ A name is left unsure where the lists may not hold what answers to it:
 - A file that imports the name from a library the data does not read, or has a wildcard import of one, may bring an
   extension for the receiver, so the list says nothing there.
 
-What remains: another version of a library can add a member that no read version has, and a name of the repository that
+What remains: another version of a library, or a library that shares a package with a pinned one, can declare a function
+that no read version has, and another function of that name is then named as certain. A function that a library has
+hidden by a deprecation still counts, and a top-level property that holds a function does not. Another version of a
+library can add a member that no read version has, and a name of the repository that
 equals it is then named as certain where the library's member is meant. A type that only the current version of Ktor,
 Exposed or kotlinx declares is listed in `declares` also for a project on the older one. Of a framework, a project on a
 version older than every pinned one, or one that dropped a type after the last pinned one, can be told of a type it has
@@ -787,7 +806,8 @@ For a name with nothing before it:
    import, so where a file has one of a package that may declare a default name (`own` and `quiet` say which do not),
    that name is a candidate. The basic types (`String`, `Int` and the like) stay exact. A type that one of the imported
    packages is known to declare (`declares`), where no other of them does or may, is that one; in Kotlin
-   not inside a class that takes over a type from outside, where it is a candidate.
+   not inside a class that takes over a type from outside, where it is a candidate. A function is that of one of
+   them only under the stricter rule above ("Functions brought by a wildcard").
 
 A function that tests or casts `this` (`is`, `!is`, `as` or `assertIs`, in a `when` too) has no certain bare name, also
 where its type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
@@ -1562,8 +1582,8 @@ stop working and a comparison across the upgrade shows it gone and new, while it
 - **Not followed:** handlers in interfaces and abstract classes, and those a class takes over; annotations of the program
   that carry one of these; what goes before every path (`server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`); a Jakarta method with `@Path` alone, which hands on to another resource; `params`, `headers` and
-  media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`,
-  Ktor's `routing`), Quarkus' `@Route`, `@MessageMapping` and GraphQL.
+  media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`;
+  Ktor's are below), Quarkus' `@Route`, `@MessageMapping` and GraphQL.
 
 ### `ktor`: endpoints, shipped, on `kotlin`
 
@@ -1571,10 +1591,30 @@ stop working and a comparison across the upgrade shows it gone and new, while it
 |---|---|---|
 | `ktor.endpoint` | Callable | the function that the route is written in: `kotlin.function` |
 
-The plugin declares the kind and makes no element yet. So far it asks for the `value` and `path` of Ktor's
-`@Resource` in the files that are read again at the join (`followed`), since the path of a typed route is written on
-its class. A path is kept as `framework/routes` keeps one, and its rule for a router that marks a name that may be
-left out (`path_of_marked`) also keeps the `?` of `{id?}`; `{path...}`, `{...}` and `*` are kept as written.
+A route of Ktor is a call, so a file that imports from `io.ktor.server.routing`, `io.ktor.server.resources` or
+`io.ktor.resources`, by a name or by `*`, is read twice. The first reading gives a lead with no name for each call
+that may serve a route, and the join reads the file again and asks the platform what each call certainly means.
+
+- **What is an endpoint.** A call of `delete`, `get`, `head`, `options`, `patch`, `post` or `put` that certainly means
+  the function of Ktor's routing or resources, with its path in the call or in the `@Resource` class of its type
+  argument; and a `handle`.
+- **`handle`** is a member of a route, so it is Ktor's where the function right around it is given to a call that is
+  certainly `route`, `method`, `resource` or `routing`: the member comes before every other function. Not where
+  another function stands between (`forEach`, `with`), where one of the name is declared inside, or with a type
+  argument. Its method is the one said around it, else `ANY`.
+- **Name.** `METHOD /path`, from what stands around the call in the same function: `routing` is the root, `route` adds
+  a path and may say the method, `method` says it, `resource<T>` adds the path of the class; `authenticate`,
+  `rateLimit`, the calls that only choose requests and the blocks of Kotlin that bring no receiver add nothing. After
+  anything else, and where the top of the function is reached, what stands before is not known and the path starts
+  with `/…`.
+- **Where it is.** Under the function that the route is written in, over the lines of the call with what it is given.
+  The evidence is `get()` or `@Resource, get()`. Equal names in one function are one.
+- **Not made.** A call that is not certain to be Ktor's is counted; one that means the program's own makes nothing.
+  Static serving makes no endpoint.
+- **Paths** are kept as `framework/routes` keeps one, and its rule for a router that marks a name that may be left out
+  (`path_of_marked`) also keeps the `?` of `{id?}`; `{path...}`, `{...}` and `*` are kept as written.
+- **Not followed yet:** a prefix that the caller of a `Route.` function gives; functions of the program around a route,
+  and those that pass their type parameter to a verb; resource classes of another file; a `handle<T>` of resources.
 
 ### `jakarta`: tables, shipped, on `java` and `kotlin`
 

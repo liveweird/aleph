@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
+import io.ktor.server.routing.route
 
 class Cache {
     fun get(key: String, make: () -> Unit) = make()
@@ -27,4 +28,16 @@ fun Route.unread(version: String) {
 
 fun handed(routes: Route) {
     routes.post("/handed") { }
+}
+
+// A `handle` is the route's only where the function right around it is given to a route.
+fun Route.handles(cache: Cache, names: List<String>) {
+    route("/handles") {
+        with(cache) { handle { } }
+        names.forEach { handle { } }
+    }
+    route("/local") {
+        fun handle(make: () -> Unit) = make()
+        handle { }
+    }
 }

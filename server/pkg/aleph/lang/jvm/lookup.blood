@@ -1268,6 +1268,61 @@ priv fn known_declared(t: Table, mut w: Work, file: u64, name: str) -> Option<st
     found
 }
 
+/// The full name of the function that the wildcard imports of a file certainly bring: one of the packages
+/// they name declares it in every version read, and each other is known to declare none of the name. Two
+/// functions of one name compile side by side, unlike two types, so a package that was not read leaves it
+/// open. The repository's own packages and the language's own library are known to declare none: what the
+/// repository declares was looked up before.
+priv fn known_function(t: Table, mut w: Work, file: u64, name: str) -> Option<str> {
+    let library = t.files[file].library
+    if !t.asked_functions.contains("$library $name") { return .None }
+    let own = t.libraries[library].own.clone()
+    let outward = outward_wildcards(t, mut w, file)
+    let found: Option<str> = .None
+    for i in 0..t.files[file].wildcards.len() {
+        if !w.spend(1) { return .None }
+        let package = t.files[file].wildcards[i].full.clone()
+        let full = "$package.$name"
+        let key = "$library $full"
+        if t.perhaps_functions.contains(key) { return .None }
+        if t.functions.contains(key) {
+            if found is .Some(first) {
+                // An import that is written twice brings one function.
+                if first != full { return .None }
+            }
+            found = .Some(full)
+            continue
+        }
+        if t.read_functions.contains("$library $package") || holds_no_function(t, file, full) { continue }
+        if own != "" && full.starts_with("$own.") { continue }
+        for one in outward {
+            if one.full == package { return .None }
+        }
+    }
+    found
+}
+
+/// Whether no receiver around may have a member of the name, which the language takes before what an
+/// import brings. Of a type from outside that is known only where the library data lists its members.
+priv fn no_member_around(t: Table, mut w: Work, file: u64, around: Implicit, name: str) -> bool {
+    if around.hidden { return false }
+    let library = t.files[file].library
+    for i in 0..around.receivers.len() {
+        if !w.spend(1) { return false }
+        let offers = around.receivers[i].offers
+        if offers == .Hidden { return false }
+        if offers == .Members && takes_over_member(t, mut w, file, around.receivers[i].holder, name, true) {
+            return false
+        }
+        if offers != .Outside { continue }
+        let .Some(ty) = around.receivers[i].ty else { return false }
+        let of = "$library ${w.tys[ty].name}"
+        if !t.read_functions.contains(of) { return false }
+        if t.functions.contains("$of.$name") || t.perhaps_functions.contains("$of.$name") { return false }
+    }
+    true
+}
+
 /// Whether a wildcard import from outside may bring a name in place of the one a language gives:
 /// any but of the language's own library, and of packages known not to declare it.
 priv fn may_be_replaced(t: Table, mut w: Work, file: u64, name: str) -> bool {
@@ -1721,6 +1776,12 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
     if g.refused.len() == 0 && places.len() == 0 && some_type_has(t, file, name) {
         if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) {
             if takes_over_as_member(t, mut w, file, holder, name, call) { return found_inside(holder) }
+        }
+    }
+    // A function that the imports of all certainly bring. The name is asked first, which costs nothing for most.
+    if !given.sure {
+        if known_function(t, mut w, file, name) is .Some(full) {
+            if no_member_around(t, mut w, file, around, name) { given = found_outside(full, true) }
         }
     }
     if g.refused.len() > 0 { given.sure = false }

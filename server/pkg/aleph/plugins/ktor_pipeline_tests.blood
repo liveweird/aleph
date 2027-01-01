@@ -75,6 +75,10 @@ test "a route with a path in its call is an endpoint, named by what stands aroun
             // A constant of the file, and a parameter that may be left out, kept as it is written.
             "plain: POST /api/v1/items post() 31-33",
             "plain: DELETE /api/v1/items/{id?} delete() 34-34",
+            // A `handle` is the member of the route around it, with the method that stands around, or any.
+            "plain: POST /api/v1/hooks handle() 38-40",
+            "plain: PUT /api/v1 handle() 43-43",
+            "plain: ANY /api/v1/any/ handle() 46-46",
             // A block of Kotlin that brings no receiver.
             "plain: GET /api/v1/each get() 49-49",
             "plain: GET /api/v1/with get() 51-51",
@@ -89,8 +93,7 @@ test "a route with a path in its call is an endpoint, named by what stands aroun
             "outside: GET /…/login get() 62-62",
             "outside: GET /…/users/{id} get() 64-64",
         ]
-        // The three calls of `handle`: the platform is not certain that they are Ktor's.
-        assert found.notes == ["3 $UNSURE", "1 $REPEATED"] && found.cut == 0
+        assert found.notes == ["1 $REPEATED"] && found.cut == 0
     }
 }
 
@@ -116,9 +119,10 @@ test "a typed route is named by the resource class and by the parent that a prop
             // A class that is no resource.
             "typed: GET /… @Resource, get() 67-67",
             "typed: GET /v2/users @Resource, get() 69-69",
+            // Under a resource, for any method.
+            "typed: ANY /slashed/ handle() 72-72",
         ]
-        // The `handle` under the resource.
-        assert found.notes == ["1 $UNSURE"]
+        assert found.notes.len() == 0
     }
 }
 
@@ -127,11 +131,13 @@ test "a request of a client, a function of the program and a path that is not re
         let found = routed([of_main("ktor_not")])?
         assert found.rows == [
             // A regular expression, a template and two addresses that hold more than a path: one name.
-            "unread: POST /…/… post() 22-22",
+            "unread: POST /…/… post() 23-23",
             // Made on what a parameter holds.
-            "handed: POST /…/handed post() 29-29",
+            "handed: POST /…/handed post() 30-30",
         ]
-        assert found.notes == ["3 $REPEATED"]
+        // Of the `handle` calls, the one in a function of Kotlin inside a route may be anything's; the one of a
+        // value around and the one of a function declared inside are the program's.
+        assert found.notes == ["1 $UNSURE", "3 $REPEATED"]
     }
 }
 
@@ -142,9 +148,24 @@ test "a route that a test builds is an endpoint of test code" {
     }
 }
 
-test "under an import of all, where the platform is certain of no name, nothing is made and the routes are counted" {
+test "under an import of all, a route is an endpoint where no other package of the file can have its functions" {
     provide { std.sys.SystemFs } {
         let found = routed([of_main("ktor_wildcard")])?
-        assert found.rows.len() == 0 && found.notes == ["2 $UNSURE"]
+        assert found.rows == [
+            "integration: ANY /integration/{path...} handle() 9-9",
+            "integration: GET /direct get() 11-11",
+        ]
+        assert found.notes.len() == 0
+    }
+}
+
+test "every function that routes are read by is one whose packages were read" {
+    let asked = aleph.lang.kotlin.library().asked_functions
+    for calls in aleph.framework.ktor.manifest().followed_calls {
+        for name in calls.names { assert asked.contains(name) }
+    }
+    // Those that may stand around a route and are not followed.
+    for name in "routing authenticate rateLimit accept contentType header host localPort optionalParam param port".split(" ") {
+        assert asked.contains(name)
     }
 }

@@ -55,6 +55,15 @@ and four more that Spring Boot brings itself. 204 of the 1,072 had a part that i
 followed (below). No dependency, unresolved name or other element of the
 ten changed.
 
+**Endpoints of Ktor (2027-01-01, tried in samples, not yet measured on a project).** The lines of such an endpoint
+are those of its handler, from the call to the end of what it is given, where an endpoint of Spring is one line. All
+endpoints of one function share that function's history, so a file of routes in one function changes as one.
+
+**Certainty under imports of all (2027-01-01).** Some `kotlin.calls` that were candidates are exact now, chiefly in
+routing code: a function of Ktor's routing that only one of the packages imported whole declares
+([plugins.md](plugins.md#what-a-language-tells-of-common-libraries)). Numbers of fan-in, fan-out and groups that count
+certain uses change with it in code that was already indexed, once it is indexed again.
+
 **Constants in the paths of endpoints, measured** on the same ten projects (2027-01-01): 190 of the 204 endpoints with a part
 that was not read now have their whole path, 111 in Conductor, 60 in GeoPulse and 19 in Komga. The other 14 (13 in Apollo,
 1 in Komga) stand in a class that may take a path over from a type outside. `javac` was asked for the value of each

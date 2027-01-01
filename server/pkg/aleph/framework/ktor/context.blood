@@ -184,6 +184,33 @@ fn around(
     out
 }
 
+/// Whether the `handle` at the term `call` is certainly that of a route: the innermost function around it is
+/// given to a call that makes or enters one, so that the member of what that function receives comes before
+/// every other function of the name. Not where a nearer receiver could take it, a function of the name that
+/// is declared inside, or one written on something else.
+fn handles_route(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, call: u64,
+) -> bool {
+    if facts.terms[call].in_loose_function || !on_self(facts, facts.terms[call].of) { return false }
+    // A local function of the name, which is nearer.
+    if facts.terms[call].declaration is .Some(_) { return false }
+    let at = facts.terms[call].scope
+    for _ in 0..MOST_AROUND {
+        if at >= facts.scopes.len() || facts.scopes[at].declaration is .Some(_) { break }
+        if facts.scopes[at].receiver is .Some(receiver) {
+            if receiver >= facts.terms.len() || facts.terms[receiver].sort != .Receiver { break }
+            let .Some(outer) = facts.terms[receiver].of else { break }
+            return match step(facts, marks, calls, constants, outer) {
+                .Root | .Adds(_, _) => true,
+                .Passes | .Unknown => false,
+            }
+        }
+        at = facts.scopes[at].parent ?? break
+    }
+    false
+}
+
 /// What the call at the term `call` does to the routes written in the function it is given.
 fn step(
     facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
