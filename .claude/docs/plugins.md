@@ -443,7 +443,7 @@ file, or a pair that both the code and the framework join is counted twice.
   (`asked_annotations`) whose texts it needs. The registry hands all of them to the readers of Java and Kotlin at
   `open` (`aleph.core.TextAsks`); the core and the languages name no framework. `jakarta`, `spring` and `jdbc` ask, for
   the calls and the annotation of "Queries written as text", and `quarkus` for what Panache is given. `exposed` asks
-  for `exec` and for texts by the words in them (`asked_words`).
+  for `exec` and for texts by the words in them (`asked_words`), and only in a repository that has a table of Exposed.
   - `FileFacts.passed` has, for each call of an asked name, the reference that names it and its first argument, in the
     order of the references. It is told by the name alone, so whoever reads it asks what the call was linked to. A call
     with nothing between its parentheses is not told of; in Kotlin, a first argument that is passed by name or spread is
@@ -1735,8 +1735,10 @@ function that returns it, the constant, or the function that runs it.
 | any other that reads as SQL | possible: nothing shows that it is run | `SQL()` |
 
 - **Whose `exec`:** the one that the platform links to Exposed for certain. Or, in a file that imports Exposed and where
-  it leads to nothing else, one with nothing before it (as in `suspendTransaction { exec("…") }`) or on
-  `TransactionManager.current()`.
+  it leads to nothing else, one on `TransactionManager.current()`, or with nothing before it: in a block of
+  `suspendTransaction` or `transaction`, or in none that may have another receiver (`client.apply { exec("…") }` is
+  possible only). Which functions of Kotlin give their block none is a list (`forEach`, `let`, `use` and so on); a block
+  of a function that is not on it makes the row possible.
 - **Which table:** only one that an object of Exposed declares, found as for every query ("From a name to a table").
   Main code means no table of a test where another has the name. A name that no table has is listed with the
   unresolved names only for a text that is run for certain; of any other it may be no SQL at all.
@@ -1860,10 +1862,14 @@ system or a word that it does not know stands where a table does, which gives a 
 
 **A piece of SQL** (`names_in_piece`, for the plain SQL of Kotlin code). Beside one statement it may be the queries of a
 `with` (`a as (select …), b as (…)`), start with a join or `from`, or be a condition whose subqueries are read, and it may
-close more or less than it opens. To be no sentence, it needs `select`, `from`, `join`, `into`, `update` or `with` in
-capitals, a parenthesis, or one of `=`, `*`, `?`; `update t` without `set` names nothing. What the program puts in hides
-the letters beside it: `text_$x` is no name, `from $x join t` names `t`. In the list of a `with` it may be a query that
-hides a table, and in front it may be how the statement starts, so then, as for every piece, nothing is certain.
+close more or less than it opens. To be no sentence, a text that is not seen to be run needs `select`, `from`, `join`,
+`into`, `update` or `with` in capitals, a subquery, `=`, `*`, or a `?` that stands alone; `update t` without `set` names
+nothing. What the program puts in hides the letters beside it: `text_$x` is no name, `from $x join t` names `t`. Behind a
+table it may be an `order by`, so what follows a comma then is no table (`from t $order, status`).
+
+Nothing is certain of a piece, nor of a statement where what is put in may be a query of a `with`, which hides a table of
+its name: in front of a statement, also in parentheses, in the list of a `with`, and between the table of an `insert` and
+its `select` or `values`.
 
 **From a name to a table** (`catalog.blood`). The catalog holds the elements of every kind that ends in `.table`,
 whichever plugin made them, and for JPQL the mapped classes, each with its entity name, its own name and its primary
