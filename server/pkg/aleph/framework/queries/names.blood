@@ -803,12 +803,12 @@ pub struct Piece {
     pub whole: bool,
 }
 
-/// Whether the text has a sign that is SQL's and no sentence's: a comparison, a `*`, a subquery, the columns or
-/// the values of an `insert`, a function that is called before `from`, or a parameter that stands alone.
+/// Whether the text has a sign that is SQL's and no sentence's: a comparison, a `*`, a subquery, a list
+/// behind `in`, the columns or the values of an `insert`, a function that is called before `from`, or a parameter that stands alone.
 priv fn has_sql_sign(text: str, tokens: [Token]) -> bool {
     for i in 0..tokens.len() {
         if tokens[i].sort == .Open && word_at(tokens, i + 1) == "select" { return true }
-        if word_at(tokens, i) == "values" && is_sign(tokens, i + 1, .Open) { return true }
+        if among(word_at(tokens, i), ["in", "values"]) && is_sign(tokens, i + 1, .Open) { return true }
         if word_at(tokens, i) == "into" && is_word_at(tokens, i + 1) {
             let (_, end, _) = name_at(tokens, i + 1)
             if is_sign(tokens, end, .Open) { return true }
@@ -823,7 +823,11 @@ priv fn has_sql_sign(text: str, tokens: [Token]) -> bool {
     let before = folded(text).replace("\n", " ").split(" from ")[0].clone()
     let start: [u8] = before
     for i in 1..start.len() {
-        if start[i] == '(' && start[i - 1] >= 'a' && start[i - 1] <= 'z' { return before.contains("select ") }
+        if start[i] != '(' || start[i - 1] < 'a' || start[i - 1] > 'z' { continue }
+        // `user(s)` is a word of a sentence.
+        let plural = (i + 2 < start.len() && start[i + 1] == 's' && start[i + 2] == ')')
+            || (i + 3 < start.len() && start[i + 1] == 'e' && start[i + 2] == 's' && start[i + 3] == ')')
+        if !plural { return before.contains("select ") }
     }
     false
 }

@@ -163,3 +163,9 @@ class Taking : Client() {
 }
 
 fun inner() = "select count(id) from text_teams"
+
+// A function that is given to no call may have anything around it.
+suspend fun later() = suspendTransaction {
+    val kept: Client.() -> Unit = { exec("DELETE FROM text_teams") }
+    kept
+}

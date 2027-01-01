@@ -44,14 +44,15 @@ pub struct Texts {
     priv tables: std.BTreeMap<u64, Table>,
     /// The elements of test code.
     priv tests: std.BTreeSet<u64>,
-    /// The elements from outside that run SQL for Exposed.
+    /// The elements from outside that run SQL for Exposed, and those whose block runs in its transaction.
     priv runs: std.BTreeSet<u64>,
+    priv blocks: std.BTreeSet<u64>,
 }
 
 pub fn Texts.new(reads: str, writes: str) -> Texts {
     Texts {
         reads: reads.clone(), writes: writes.clone(), tables: std.BTreeMap.new(), tests: std.BTreeSet.new(),
-        runs: std.BTreeSet.new(),
+        runs: std.BTreeSet.new(), blocks: std.BTreeSet.new(),
     }
 }
 
@@ -60,6 +61,7 @@ pub fn Texts.prepare(mut t: Texts, elements: [aleph.core.Element]) {
     t.tables = std.BTreeMap.new()
     t.tests = std.BTreeSet.new()
     t.runs = std.BTreeSet.new()
+    t.blocks = std.BTreeSet.new()
     for i in 0..elements.len() {
         if elements[i].kind == TABLE {
             t.tables.insert(i, Table { name: elements[i].name.clone(), is_test: elements[i].is_test })
@@ -68,19 +70,27 @@ pub fn Texts.prepare(mut t: Texts, elements: [aleph.core.Element]) {
     }
 }
 
-/// What a file imports from Exposed: the names, and whether everything of a package of its transactions.
+/// What a file imports from Exposed: the names, and whether everything of a package of its transactions, which
+/// any other import of a name goes before.
 priv struct Imported {
     names: std.BTreeSet<str>,
     transactions: bool,
+    others: std.BTreeSet<str>,
+    /// The calls, by their terms, of what has the name of one of [[TRANSACTIONS]] and is not Exposed's.
+    foreign: std.BTreeSet<u64>,
 }
 
 priv fn imported_of(facts: aleph.core.FileFacts) -> Option<Imported> {
-    let out = Imported { names: std.BTreeSet.new(), transactions: false }
+    let out = Imported { names: std.BTreeSet.new(), transactions: false, others: std.BTreeSet.new(), foreign: std.BTreeSet.new() }
     let found = false
     for one in facts.imports {
-        if one.path.len() == 0 || !"${std.text.join(one.path, ".")}.".starts_with(LIBRARY) { continue }
-        found = true
+        if one.path.len() == 0 { continue }
         let last = one.path[one.path.len() - 1].clone()
+        if !"${std.text.join(one.path, ".")}.".starts_with(LIBRARY) {
+            if !one.is_wildcard { let _ = out.others.insert(if one.alias == "" { last } else { one.alias.clone() }) }
+            continue
+        }
+        found = true
         if one.is_wildcard {
             if last == "transactions" { out.transactions = true }
         } else if one.alias == "" {
@@ -90,7 +100,9 @@ priv fn imported_of(facts: aleph.core.FileFacts) -> Option<Imported> {
     if found { .Some(out) } else { .None }
 }
 
-priv fn Imported.has(i: Imported, name: str) -> bool { i.transactions || i.names.contains(name) }
+priv fn Imported.has(i: Imported, name: str) -> bool {
+    i.names.contains(name) || (i.transactions && !i.others.contains(name))
+}
 
 /// Whether the value of a term is `TransactionManager.current()`, the transaction that the code runs in.
 priv fn is_current(facts: aleph.core.FileFacts, imported: Imported, term: u64) -> bool {
@@ -128,7 +140,9 @@ priv fn in_transaction(facts: aleph.core.FileFacts, imported: Imported, scope: u
             if held >= facts.terms.len() { return false }
             let name = facts.terms[held].name.clone()
             for one in TRANSACTIONS {
-                if name == one { return facts.terms[held].of is .None && imported.has(one) }
+                if name == one {
+                    return facts.terms[held].of is .None && !imported.foreign.contains(held) && imported.has(one)
+                }
             }
             let plain = for one in PLAIN { if name == one { break true } } else { false }
             if !plain { return false }
@@ -147,6 +161,13 @@ priv fn Texts.called(
 ) -> std.BTreeSet<u64> {
     let out: std.BTreeSet<u64> = std.BTreeSet.new()
     let .Some(imported) = imported_of(facts) else { return out }
+    for link in resolved.links {
+        if t.blocks.contains(link.target) || link.reference >= facts.references.len() { continue }
+        for one in TRANSACTIONS {
+            if facts.references[link.reference].name != one { continue }
+            if facts.references[link.reference].term is .Some(term) { let _ = imported.foreign.insert(term) }
+        }
+    }
     let given: std.BTreeSet<u64> = std.BTreeSet.new()
     for one in facts.written { for r in one.given_to { let _ = given.insert(r) } }
     for one in facts.passed { if one.text is .Joined(_) { let _ = given.insert(one.reference) } }
@@ -155,6 +176,8 @@ priv fn Texts.called(
         let .Some(term) = facts.references[r].term else { continue }
         if term >= facts.terms.len() { continue }
         let on = facts.terms[term].of
+        // In a function that is given to no call, nothing tells what it has around it.
+        if on is .None && facts.terms[term].in_loose_function { continue }
         let meant = if on is .Some(value) { is_current(facts, imported, value) } else { in_transaction(facts, imported, facts.terms[term].scope) }
         if meant { let _ = out.insert(r) }
     }
@@ -184,7 +207,9 @@ pub fn Texts.derive(
     for i in 0..added.len() {
         if added[i].kind != "jvm.external_callable" { continue }
         let name = added[i].qualified_name.clone()
-        if added[i].name == RUNS_SQL && name.starts_with(LIBRARY) { let _ = t.runs.insert(first + i) }
+        if !name.starts_with(LIBRARY) { continue }
+        if added[i].name == RUNS_SQL { let _ = t.runs.insert(first + i) }
+        for one in TRANSACTIONS { if added[i].name == one { let _ = t.blocks.insert(first + i) } }
     }
     if t.tables.len() == 0 || (facts.written.len() == 0 && facts.passed.len() == 0) { return }
     let calls = t.called(facts, resolved)
