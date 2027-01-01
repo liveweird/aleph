@@ -15,6 +15,12 @@ test("the kinds of every plugin are listed, to everybody", async () => {
   assert.ok(body.elementKinds.length > 0 && body.dependencyKinds.length > 0);
   const tables = body.elementKinds.filter((/** @type {{ table: boolean }} */ one) => one.table);
   assert.deepEqual(tables.map((/** @type {{ kind: string }} */ one) => one.kind).sort(), ["exposed.table", "jakarta.table"]);
+  const endpoints = body.elementKinds.filter((/** @type {{ endpoint: boolean }} */ one) => one.endpoint);
+  assert.deepEqual(endpoints.map((/** @type {{ kind: string }} */ one) => one.kind).sort(), [
+    "jakarta.endpoint",
+    "ktor.endpoint",
+    "spring.endpoint",
+  ]);
   await call("listKinds", { expect: 401 });
 });
 

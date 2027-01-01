@@ -1516,6 +1516,8 @@ export interface components {
             external: boolean;
             /** @description Elements of this kind are tables of a database. */
             table: boolean;
+            /** @description Elements of this kind are endpoints, named with a method and a path. */
+            endpoint: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */

@@ -60,6 +60,18 @@ pub struct ElementKind {
     pub sets_up: bool = false,
     /// Its elements are tables of a database.
     pub table: bool = false,
+    /// Its elements are endpoints, and this is what serves one. Such an element is named
+    /// `<method> <path>`, with one space between them.
+    pub serves: Option<Serving> = .None,
+}
+
+/// What serves an endpoint, which is what a way from it starts with.
+@derive(Eq, Show, Copy)
+pub enum Serving {
+    /// The callable that the endpoint sits in, with all that it does.
+    Holder
+    /// Only what is written on the endpoint's own lines in that callable.
+    OwnLines
 }
 
 /// What a dependency on a table does to it.
@@ -318,6 +330,7 @@ pub fn validate(plugins: [Plugin]) -> Vec<str> {
     check_words(plugins, mut problems)
     check_asks(plugins, mut problems)
     check_tables(plugins, mut problems)
+    check_endpoints(plugins, mut problems)
     for p in plugins {
         let bases = bases_of(plugins, p.id)
         check_role(plugins, p, bases, mut problems)
@@ -352,6 +365,32 @@ fn check_tables(plugins: [Plugin], mut problems: Vec<str>) {
     for wanted in uses {
         for kind in table_use_kinds(plugins, wanted) { problems.push("kind $kind is a use of a table, and no plugin declares one") }
     }
+}
+
+/// An endpoint is a callable of the repository inside the callable that serves it.
+fn check_endpoints(plugins: [Plugin], mut problems: Vec<str>) {
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.serves is .None { continue }
+            if !(k.category is .Callable) || k.external || k.at_top {
+                problems.push("kind ${k.id} is an endpoint, which is a callable of the repository and not at the top")
+            }
+            for holder in k.contained_in {
+                if is_callable_or_unknown(plugins, holder) { continue }
+                problems.push("kind ${k.id} is an endpoint and sits in $holder, which is no callable")
+            }
+        }
+    }
+}
+
+/// Whether the kind is a callable, or could be: an unknown kind is reported on its own.
+fn is_callable_or_unknown(plugins: [Plugin], kind: str) -> bool {
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.id == kind { return k.category is .Callable }
+        }
+    }
+    true
 }
 
 /// A member whose type is asked for is named with its type, a dot between them, and a function with its
