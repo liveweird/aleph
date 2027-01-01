@@ -627,6 +627,8 @@ Known gaps, where a name that means something else is certain:
   gives it too, is told of a link into the type.
 - Of the arguments of a call of such a method only whether there are any is compared: `deleteAll(x)`, which no member
   takes, is still the member's where an import offers one that does.
+- An extension of the program with the name of a member of Panache, called on a value that is typed as Panache's own
+  type (`fun PanacheEntityBase.persist()`): Kotlin takes the member.
 
 ### Two passes
 

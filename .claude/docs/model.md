@@ -132,12 +132,13 @@ indexing are the same within what two runs differ by.
 
 **The names of Panache's types, bare calls in its companions, and `findByIdOrNull` (built, 2027-01-01).** A Kotlin
 companion of a Panache entity that calls `find(..)` with nothing before it now reads or writes the entity's table, and
-`repo.findByIdOrNull(id)` on a repository of Spring Data reads it. Measured on the ten projects before the fixes of the
-review: 545 links of GeoPulse went from possible to certain (calls 260, writes 242, reads 34, method references 7,
+`repo.findByIdOrNull(id)` on a repository of Spring Data reads it. Measured on the ten projects: 545 links of GeoPulse went from possible to certain (calls 260, writes 242, reads 34, method references 7,
 types 2) and 8 of Quarkus Super Heroes, nothing certain was lost, and the other eight did not change. GeoPulse has 8 more
-names not found, all `java.util.Map.of` and `java.util.Set.of` written with their whole package (in the backlog). In five
-generated programs nothing was invented. No project uses a companion of Panache or `findByIdOrNull`; those are checked by
-samples only.
+names not found, all `java.util.Map.of` and `java.util.Set.of` written with their whole package (in the backlog). No
+project uses a companion of Panache or `findByIdOrNull`, so these were checked in five made programs: 678 of 745 true rows
+were found and none was invented. The missed are the forms that `plugins.md` says are not told. In the
+earlier made programs of Panache 11 rows are gone, rightly: they were calls of `findByIdOptional` in Kotlin, whose Panache
+has no such member.
 
 **What an `EntityManager` is handed, measured** on the same ten projects (2027-01-01): only GeoPulse has such calls, and
 269 dependencies came of them, all exact. `javac` was given the same sources and asked for the type of each argument: of
