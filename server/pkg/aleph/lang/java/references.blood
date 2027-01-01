@@ -170,6 +170,9 @@ priv struct Build {
     /// spent on what was asked (`MAX_ASKED_PER_FILE`).
     passed: Vec<aleph.core.Passed>,
     asked: u64,
+    /// The places that name a constant and are told nothing, what they would have putting together being
+    /// past its bound.
+    refused: u64,
     /// Those of `passed` that pass a local, each as its place there and the declarator of the local, and the
     /// declarators whose local something assigns.
     by_local: Vec<(u64, u64)>,
@@ -202,6 +205,7 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
         flows: std.BTreeMap.new(),
         lost: std.BTreeSet.new(), subjects: [], group_patterns: [], group_marks: [], superclasses: std.BTreeMap.new(),
         writes: std.BTreeMap.new(), annotations: [], given: [], told: std.BTreeMap.new(), passed: [], asked: 0,
+        refused: 0,
         by_local: [], assigned: std.BTreeSet.new(), reference_of: [], named_places: [], fields: [],
         parameters: std.BTreeMap.new(), lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
         type_nodes: [],
@@ -948,7 +952,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     facts.annotations = std.mem.take(mut b.given)
     facts.passed = std.mem.take(mut b.passed)
     // What is asked past the bound is counted on, and is that much over it.
-    facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE)
+    facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE) + b.refused
 }
 
 priv fn enter_node(
@@ -2347,7 +2351,8 @@ priv fn through_instance(unit: Unit, names: [u64]) -> bool {
 /// Each constant that is told spends one text of the file, and so does each place that is given a text or a
 /// further copy of what another place is given. Each value is walked once, each name sought once. The first
 /// place of a value of names alone spends nothing and holds no more pieces than the value is written with,
-/// so all of them together hold no more than the file is long.
+/// so all of them together hold no more than the file is long. What a framework would put together for the
+/// places is bounded apart from that, at `MAX_PUT_TOGETHER`, which each place is charged to.
 priv fn fill_constants(
     unit: Unit, mut b: Build, declarations: [aleph.core.Declaration],
 ) -> Vec<aleph.core.Constant> {
@@ -2403,10 +2408,18 @@ priv fn fill_constants(
         }
     }
     if told.len() == 0 { return [] }
+    let out: Vec<aleph.core.Constant> = []
+    for at in 0..declarations.len() {
+        if told.get_cloned(at) is .Some(text) { out.push(aleph.core.Constant { declaration: at, text, inlined: true }) }
+    }
     // By node: one more than the place in `joins` of what its places are told, and 0 where they are told
     // nothing. Many places may pass one local, whose value is walked once, also where it comes to nothing.
     let made: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     let joins: Vec<aleph.core.Given> = []
+    // With each of `joins`, what putting it together comes to, and what was put together so far.
+    let sizes = aleph.core.Sizes.of(out.view_of(), declarations, b.references.view_of())
+    let charges: Vec<u64> = []
+    let charged: u64 = 0
     for i in 0..b.named_places.len() {
         let (place, node) = b.named_places[i]
         let again = made.contains(node)
@@ -2415,6 +2428,7 @@ priv fn fill_constants(
             let names = at_node.get_cloned(node) ?? []
             if (for n in 0..names.len() { if told_names.contains(names[n]) { break true } } else { false }) {
                 if joined_of(unit, b, node) is .Some(joined) {
+                    charges.push(sizes.charge(joined, b.references.view_of()))
                     joins.push(joined)
                     at = joins.len()
                 }
@@ -2423,6 +2437,12 @@ priv fn fill_constants(
         }
         let at = made.get_cloned(node) ?? 0
         if at == 0 { continue }
+        // A framework puts the text together again for each place, so each is charged for it, and one that
+        // is past the bound costs no more than this look.
+        if charged + charges[at - 1] > aleph.core.MAX_PUT_TOGETHER {
+            b.refused += 1
+            continue
+        }
         // Names alone are places of references and no text: the first place of a value of them spends
         // nothing. A text, and a further copy of either, is kept once more for its place.
         if again || joins[at - 1].holds_text() {
@@ -2430,6 +2450,7 @@ priv fn fill_constants(
             b.asked += 1
             if full { continue }
         }
+        charged += charges[at - 1]
         let joined = joins[at - 1].clone()
         match place {
             .Passed(at) => if at < b.passed.len() { b.passed[at].text = joined },
@@ -2440,10 +2461,6 @@ priv fn fill_constants(
                 }
             },
         }
-    }
-    let out: Vec<aleph.core.Constant> = []
-    for at in 0..declarations.len() {
-        if told.get_cloned(at) is .Some(text) { out.push(aleph.core.Constant { declaration: at, text, inlined: true }) }
     }
     out
 }

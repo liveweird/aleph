@@ -1,0 +1,83 @@
+/// What putting the texts of one file together comes to. A constant is named by calls as often as a file
+/// likes, and each such call has its text put together anew by whoever reads it, so a reader charges each
+/// place that names one with what that comes to, and tells no more past [[MAX_PUT_TOGETHER]].
+namespace aleph.core
+
+/// The most of one file that is put together from its constants, in bytes and pieces: as much as the most
+/// texts of a file come to, each as long as one may be (`MAX_ASKED_PER_FILE` times `MAX_ASKED_TEXT`).
+pub const MAX_PUT_TOGETHER: u64 = 4_194_304
+
+/// The most texts and names that one text is put together of, through its constants.
+pub const MAX_CONSTANT_PIECES: u64 = 1_024
+
+@derive(Copy)
+priv struct Size {
+    bytes: u64,
+    pieces: u64,
+}
+
+/// `size` and `one` together, each no more than where the putting together of one text stops.
+priv fn Size.with(size: Size, one: Size) -> Size {
+    let bytes = size.bytes.saturating_add(one.bytes)
+    let pieces = size.pieces.saturating_add(one.pieces)
+    Size {
+        bytes: if bytes > MAX_ASKED_TEXT { MAX_ASKED_TEXT } else { bytes },
+        pieces: if pieces > MAX_CONSTANT_PIECES { MAX_CONSTANT_PIECES } else { pieces },
+    }
+}
+
+/// What the constants of one file come to, by their names. Which constant a name means is not settled
+/// where they are read, so a name comes to the most that any constant of it does.
+pub struct Sizes {
+    priv by_name: std.BTreeMap<str, Size>,
+}
+
+/// `declarations` and `references` are those of the file that the constants are of.
+pub fn Sizes.of(constants: [Constant], declarations: [Declaration], references: [Reference]) -> Sizes {
+    let out = Sizes { by_name: std.BTreeMap.new() }
+    // One round for the constants by themselves, and one for each that may stand inside another.
+    for _ in 0..(MAX_CONSTANT_DEPTH + 1) {
+        let next: std.BTreeMap<str, Size> = std.BTreeMap.new()
+        for i in 0..constants.len() {
+            let at = constants[i].declaration
+            if at >= declarations.len() { continue }
+            let size = out.measure(constants[i].text, references)
+            let name = declarations[at].name.clone()
+            let held = next.get_cloned(name) ?? Size { bytes: 0, pieces: 0 }
+            next.insert(name, Size {
+                bytes: if size.bytes > held.bytes { size.bytes } else { held.bytes },
+                pieces: if size.pieces > held.pieces { size.pieces } else { held.pieces },
+            })
+        }
+        out.by_name = next
+    }
+    out
+}
+
+priv fn Sizes.measure(s: Sizes, given: Given, references: [Reference]) -> Size {
+    let out = Size { bytes: 0, pieces: 0 }
+    match given {
+        .Text(text) => out = Size { bytes: text.len(), pieces: 1 },
+        .Joined(pieces) => for piece in pieces {
+            match piece {
+                .Text(text) => out = out.with(Size { bytes: text.len(), pieces: 1 }),
+                .Named(reference) => {
+                    // The name, and what stands for it.
+                    out = out.with(Size { bytes: 0, pieces: 1 })
+                    if reference < references.len() {
+                        if s.by_name.get_cloned(references[reference].name) is .Some(held) { out = out.with(held) }
+                    }
+                },
+            }
+        },
+        .Name(_) | .Truth(_) | .Unread => {},
+    }
+    out
+}
+
+/// What is charged for putting `given` together once: its bytes, and its pieces, so that a text of many
+/// pieces and few bytes is charged too.
+pub fn Sizes.charge(s: Sizes, given: Given, references: [Reference]) -> u64 {
+    let size = s.measure(given, references)
+    size.bytes + size.pieces
+}

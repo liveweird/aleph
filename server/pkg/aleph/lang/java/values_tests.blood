@@ -775,29 +775,32 @@ test "no constant is read of a file that the parser could not take as a whole" {
 }
 
 /// A class with this many constants `final String A0="a";`, and a method that makes `others` calls
-/// `q(K.X)`, `literals` calls `q("x")` and `repeats` calls `q(A0)`, and then passes each constant to `q` once.
+/// `q(K.X)`, `repeats` calls `q(A0)`, then passes each constant to `q` once, and then makes `literals` calls `q("x")`.
+/// Each constant is `size` bytes long.
 priv fn with_constants(
-    fields: u64, others: u64, literals: u64, repeats: u64,
+    fields: u64, others: u64, literals: u64, repeats: u64, size: u64,
 ) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
 } {
     let source = "class C{"
     let nodes: Vec<(u64, str, u64, u64)> = [(2, "class", 0, 5), (2, "identifier", 6, 7)]
     let body: Vec<(u64, str, u64, u64)> = []
+    let text = ""
+    for _ in 0..size { text.push("a") }
     for i in 0..fields {
         let name = "A$i"
         let s = source.len()
-        source.push("final String $name=\"a\";")
+        source.push("final String $name=\"$text\";")
         let at = s + 13
         let value = at + name.len() + 1
         body.push((3, "field_declaration", s, source.len()))
         body.push((4, "modifiers", s, s + 5))
         body.push((5, "final", s, s + 5))
         body.push((4, "type_identifier", s + 6, s + 12))
-        body.push((4, "variable_declarator", at, value + 3))
+        body.push((4, "variable_declarator", at, value + size + 2))
         body.push((5, "identifier", at, value - 1))
         body.push((5, "=", value - 1, value))
-        body.push((5, "string_literal", value, value + 3))
+        body.push((5, "string_literal", value, value + size + 2))
     }
     let method = source.len()
     source.push("void m(){")
@@ -813,14 +816,6 @@ priv fn with_constants(
         calls.push((8, ".", s + 3, s + 4))
         calls.push((8, "identifier", s + 4, s + 5))
     }
-    for _ in 0..literals {
-        let s = source.len()
-        source.push("q(\"x\");")
-        calls.push((5, "method_invocation", s, s + 6))
-        calls.push((6, "identifier", s, s + 1))
-        calls.push((6, "argument_list", s + 1, s + 6))
-        calls.push((7, "string_literal", s + 2, s + 5))
-    }
     for i in 0..(repeats + fields) {
         let name = if i < repeats { "A0" } else { "A${i - repeats}" }
         let s = source.len()
@@ -829,6 +824,14 @@ priv fn with_constants(
         calls.push((6, "identifier", s, s + 1))
         calls.push((6, "argument_list", s + 1, s + 3 + name.len()))
         calls.push((7, "identifier", s + 2, s + 2 + name.len()))
+    }
+    for _ in 0..literals {
+        let s = source.len()
+        source.push("q(\"x\");")
+        calls.push((5, "method_invocation", s, s + 6))
+        calls.push((6, "identifier", s, s + 1))
+        calls.push((6, "argument_list", s + 1, s + 6))
+        calls.push((7, "string_literal", s + 2, s + 5))
     }
     source.push("}}")
     let end = source.len()
@@ -856,12 +859,12 @@ priv fn told_joined(facts: aleph.core.FileFacts) -> u64 {
 test "each constant that is read spends a text of the file, and a call that names one spends none" {
     provide { std.sys.SystemFs } {
         let most = aleph.core.MAX_ASKED_PER_FILE
-        let some = with_constants(300, 0, 0, 0)?
+        let some = with_constants(300, 0, 0, 0, 1)?
         assert some.constants.len() == 300 && told_joined(some) == 300 && some.untold_texts == 0
-        let many = with_constants(most + 88, 0, 0, 0)?
+        let many = with_constants(most + 88, 0, 0, 0, 1)?
         assert many.constants.len() == most && told_joined(many) == most && many.untold_texts == 88
         // As many `delete(KEY)` as these take nothing of what a query after them is given.
-        let often = with_constants(2, 0, 0, 600)?
+        let often = with_constants(2, 0, 0, 600, 1)?
         assert often.constants.len() == 2 && told_joined(often) == 602 && often.untold_texts == 0
     }
 }
@@ -869,9 +872,24 @@ test "each constant that is read spends a text of the file, and a call that name
 test "the texts that a file gives where they stand are spent before its constants" {
     provide { std.sys.SystemFs } {
         let most = aleph.core.MAX_ASKED_PER_FILE
-        let facts = with_constants(1, 0, most, 0)?
+        let facts = with_constants(1, 0, most, 0, 1)?
         assert facts.constants.len() == 0 && told_joined(facts) == 0 && facts.untold_texts == 1
-        for i in 0..most { assert facts.passed[i].text == .Text("x") }
+        for i in 1..(most + 1) { assert facts.passed[i].text == .Text("x") }
+    }
+}
+
+test "what constants put together is bounded, the calls past the bound are counted, and a literal is told" {
+    provide { std.sys.SystemFs } {
+        // 600 calls of a constant of 100 bytes, which are more than real code has, are all told.
+        let small = with_constants(1, 0, 0, 600, 100)?
+        assert told_joined(small) == 601 && small.untold_texts == 0
+        // A call of one of 8,000 bytes is charged 8,000 and its two pieces: 524 of them are within the bound.
+        let large = with_constants(1, 0, 3, 600, 8_000)?
+        let within = aleph.core.MAX_PUT_TOGETHER / 8_002
+        assert within == 524 && told_joined(large) == within && large.untold_texts == 601 - within
+        assert large.passed[within - 1].text is .Joined(_) && large.passed[within].text is .Name(_)
+        // The literals behind the calls that were refused are told, and charged nothing.
+        for i in 601..604 { assert large.passed[i].text == .Text("x") }
     }
 }
 
@@ -954,7 +972,7 @@ test "a constant that goes through this or super is none, and a call that is giv
 
 test "calls that name what is no constant of the file spend none of its texts" {
     provide { std.sys.SystemFs } {
-        let facts = with_constants(1, 1_000, 0, 0)?
+        let facts = with_constants(1, 1_000, 0, 0, 1)?
         assert facts.passed.len() == 1_001 && facts.untold_texts == 0
         assert facts.constants.len() == 1 && told_joined(facts) == 1
     }
