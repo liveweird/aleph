@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/orders")
 class Orders {
-    static final String PATH = "/CANARY-constant";
+    static final String PATH = "/CANARY?constant";
 
     @GetMapping
     String all() {

@@ -154,6 +154,8 @@ impl Toolbox for WithLingo {
 
     fn asking(mut t: Self, asked: bool) { t.shipped.asking(asked) }
 
+    fn following(mut t: Self, move wanted: Vec<aleph.core.WantedConstants>) { t.shipped.following(wanted) }
+
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { ToolboxError } {
@@ -177,6 +179,9 @@ impl Toolbox for WithLingo {
         mut t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
         if platform != "lingoland" { return t.shipped.assemble(platform, move texts, paths, outlines) }
+        if texts.len() > 0 && texts[0].text == "too much" {
+            return aleph.core.Assembly { elements: [], files: [], notes: [], over_limit: .Some("LINGO") }
+        }
         let out = lingo_assembly(outlines)
         // It is given its own project files and no others.
         for i in 0..texts.len() { out.notes.push("lingo read ${texts[i].path}") }
@@ -219,6 +224,17 @@ impl Toolbox for WithLingo {
         out
     }
 
+    fn exactly(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64]) -> Vec<Option<u64>> {
+        t.shipped.exactly(platform, at, facts, references)
+    }
+
+    fn follow(
+        t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
+        held: aleph.core.HeldTexts,
+    ) -> Vec<aleph.core.Lead> {
+        t.shipped.follow(facts, declarations, meant, held)
+    }
+
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
         if platform != "lingoland" { return t.shipped.outside(platform) }
         let out: Vec<aleph.core.Element> = []
@@ -238,6 +254,13 @@ impl Toolbox for WithLingo {
     ) -> aleph.core.Derived {
         t.shipped.derive(facts, file, declarations, resolved, added, first)
     }
+}
+
+/// Both halves of a join with no file read between them.
+priv fn join<T: Toolbox>(
+    mut tools: T, move texts: Vec<ProjectText>, paths: [str], move files: Vec<Outlined>,
+) -> (Joined, aleph.core.Assembly) {
+    start(mut tools, move texts, paths, move files).finish(mut tools)
 }
 
 priv fn is_around(elements: Vec<aleph.core.Element>, outer: u64, inner: u64) -> bool {
@@ -383,6 +406,20 @@ test "a file in a language nobody declares has no element, and a revision may ha
     assert empty.elements.len() == 0 && empty.files.len() == 0
 }
 
+test "past a limit of a platform the join says which, and its second half makes nothing of the leads" {
+    let tools = with_lingo()
+    let facts = lingo_facts("a.lingo", LINGO_A)
+    let leads: Vec<aleph.core.Lead> = [aleph.core.Lead {
+        declaration: 0, kind: "spring.endpoint", name: "GET /", line: 1, evidence: "@Door", needs: [],
+    }]
+    let files: Vec<Outlined> = [Outlined { language: "lingo", facts: aleph.core.outline(move facts), leads }]
+    let texts: Vec<ProjectText> = [ProjectText { path: "lingo.build", text: "too much" }]
+    let joining = start(mut tools, move texts, ["lingo.build"], move files)
+    assert joining.over_limit() == .Some("LINGO")
+    let (joined, assembly) = joining.finish(mut tools)
+    assert assembly.over_limit == .Some("LINGO") && assembly.elements.len() == 0 && joined.called.len() == 0
+}
+
 /// The declaration of the file with the name.
 priv fn declared(file: aleph.core.FileFacts, name: str) -> u64 {
     for d in 0..file.declarations.len() {
@@ -493,4 +530,71 @@ test "the types of arguments are in the revision's numbers, as the links are" {
             "java.class Order true true",
         ]
     }
+}
+
+/// So many files, each with a function that a lead stands on.
+priv fn lead_files(count: u64, open: bool) -> Vec<Outlined> {
+    let out: Vec<Outlined> = []
+    for i in 0..count {
+        let lead = aleph.core.Lead {
+            declaration: 0, kind: "spring.endpoint", name: "GET /…", line: 1, evidence: "@RestController", needs: [], open,
+        }
+        out.push(Outlined { language: "lingo", facts: lingo_facts("$i.lingo", "fn serve"), leads: [lead] })
+    }
+    out
+}
+
+test "with no open lead no file is asked for again" {
+    let tools = with_lingo()
+    let joining = start(mut tools, [], [], lead_files(3, false))
+    assert joining.again().len() == 0 && joining.cut_files() == 0
+}
+
+test "past the most files the rest keep their paths and are counted" {
+    let tools = with_lingo()
+    let joining = start(mut tools, [], [], lead_files(aleph.core.MAX_FOLLOWED_FILES + 1, true))
+    let again = joining.again()
+    assert again.len() == aleph.core.MAX_FOLLOWED_FILES && joining.cut_files() == 1
+    assert again[0].file == 0 && again[0].names.len() == 0
+    assert again[again.len() - 1].file == aleph.core.MAX_FOLLOWED_FILES - 1
+}
+
+test "the files asked for are those with an open lead, then those that declare what they name, then the first again" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str, str)> = [
+            ("java", "paths_constants.java", CONTROLLER), ("java", "paths_constants_holder.java", HOLDER),
+        ]
+        let found = rounds_of(files, [], true)?
+        assert found.read == ["paths_constants.java", "paths_constants_holder.java", "paths_constants.java"]
+        assert found.cut == 0
+    }
+}
+
+test "no more constants are asked for than are held, with those that are held or asked already" {
+    let tools = with_lingo()
+    let joining = start(mut tools, [], [], lead_files(1, true))
+    for i in 0..10 { joining.held.keep(1_000_000 + i, .Refused) }
+    let many: Vec<u64> = []
+    for i in 0..(aleph.core.MAX_HELD_CONSTANTS + 100) { many.push(i) }
+    joining.ask(many.view_of())
+    assert joining.asked.len() == aleph.core.MAX_HELD_CONSTANTS - 10
+    joining.ask([0, aleph.core.MAX_HELD_CONSTANTS + 50])
+    assert joining.asked.len() == aleph.core.MAX_HELD_CONSTANTS - 10
+}
+
+test "a round reads no more files of constants than are read for paths, and what is wanted of the rest is cut" {
+    let tools = with_lingo()
+    let count = aleph.core.MAX_FOLLOWED_FILES + 3
+    let joining = start(mut tools, [], [], lead_files(count, false))
+    let _ = joining.waiting.insert(0)
+    let wanted: Vec<u64> = []
+    for f in 0..count { wanted.push(joining.all.files[f].declarations[0]) }
+    joining.ask(wanted.view_of())
+    joining.turn()
+    let again = joining.again()
+    assert again.len() == aleph.core.MAX_FOLLOWED_FILES && again[again.len() - 1].file == again.len() - 1
+    assert again[0].names == ["serve"]
+    assert joining.asked.len() == aleph.core.MAX_FOLLOWED_FILES && !joining.held.knows(wanted[0])
+    joining.held.put_together()
+    assert joining.held.was_cut(wanted[count - 1])
 }

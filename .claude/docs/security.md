@@ -245,7 +245,12 @@ handed**, as in `object Users : Table("users")`, is held as what an annotation i
 readers of Java and Kotlin keep the
 texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
 `FileFacts.passed`, `FileFacts.constants`), and in no table. A
-text over 256 bytes is not copied, and what shows the facts shows no text.
+text over 256 bytes is not copied, but for what a framework asks for (below) and, at the join, for a value that is
+followed and a constant that is wanted: those are copied up to 8,192 bytes, until the turn of their file ends. What
+shows the facts shows no text. What is held across files is at most 256 bytes: of a constant that the path of an
+endpoint names, by its element, its written parts and the elements of the constants of other files that it names, of at
+most 4,096 constants, and the text put together from them, from the round that reads the parts to the end of the join
+(`aleph.core.HeldTexts`).
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
 call passes a local that is declared with the text, and where it names a constant of its own file, alone, among texts
@@ -271,12 +276,32 @@ part. A canary job with the shipped plugins holds this, and one in which the job
 **The text of a constant** is copied where a call or an annotation that is asked for writes a name that is the
 constant's, whichever class of the file declares it, and so is what that constant names in turn, four deep. The names
 of the calls are ordinary, so `cache.find(KEY)` copies the text of every constant `KEY` of its file, and any annotation
-written `@Query` does, Spring Data's or not. Only constants of the same file are read, never one of another; a constant
-that nothing so names is not copied, nor one that is not final. Which constant a name means is decided by the platform's
+written `@Query` does, Spring Data's or not. For a query only constants of the same file are read, never one of another;
+a constant that nothing so names is not copied, nor one that is not final. Which constant a name means is decided by the platform's
 link, which must be exact; in Kotlin a name inside a class that takes over a type from outside is linked to the file's
 own declaration, so there the text may be one that the query does not hold. Only the second of the two readings of a
-file copies any of this, and it is dropped as the linking of the file ends. The text that is put together from the parts
+file copies any of this for a query, and it is dropped as the linking of the file ends. The text that is put together from the parts
 lives only while a framework reads it, and gives names by the rules above.
+
+**The constants of a path.** On 2027-01-01 the owner allowed the text of constants to be held in memory across files
+while a revision is indexed; only names are stored. The first reading copies none. Where the path of an endpoint is
+written with a name, the file is read again at the join, and of a mapping annotation's `value` and `path` the texts
+and the names are told. The platform says which declaration each name means, by the lookup of the second reading; only
+one exact link is followed, and for this a name inside a class that takes over a type from outside, or one that cannot
+be told apart, is refused: a bare one unless what it was found to mean is declared in that class or one inside it, a
+qualified one unless one of them declares its first name; in Kotlin a class whose companion takes over such a type
+counts too. A file that declares such a constant is read again too, and of it only the constants of the wanted names
+are copied, and what they name in that file, four deep: so of a file that declares `PATH` twice in two classes both
+are copied, and the one that is meant is read. Only a constant that the compiler puts in place is read (in Java a
+final `String` field with its value, in Kotlin a `const val`). At most 1,024 files are read again for their endpoints
+and as many for constants in each round, no more than 4,096 constants are held or asked, three rounds follow constants
+from file to file, so that a path leads through at most three constants of other files, and the revision counts the
+files that a bound cut (`PATH_CONSTANTS_CUT`; not a text over 256 bytes, nor a chain over four deep in one file). The
+annotations whose values are followed are told by their written simple name here, and their package only after the
+link: so one of another package that is written the same, as Retrofit's `@Path`, is followed too. The file of a
+constant that it names is then read, and the text held to the end of the join, though no element comes of it. A text
+is put together whole or not at all, and it goes whole through the function that gives the path of an endpoint, as a
+written one does, and nothing else of it is kept.
 
 One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
@@ -301,6 +326,11 @@ text over the bound and texts that are not read, in constants that are read, and
 must not be: one that nothing names, one that is not final and one of another file; a second test reads them with asking turned on and looks in what the
 facts show of themselves, in what the frameworks are led to and offer, in the elements and notes, and in the rows of
 dependencies and of unresolved names, both those that the names lead to and those that the frameworks add.
+The paths of some of its endpoints, in Java and in Kotlin, name constants of other files, with the marker where the path rule refuses it, in a
+constant that no mapping names, in one of the same name of another class, in one that is not final and a `val`, in
+one imported under another name, in one with a template, in one of a full name that two modules declare, in one over 256 bytes, in a file with a syntax error and in values of a mapping that are
+not followed; a test of the join reads them too and looks in the elements, the notes, the leads and what the facts show
+of themselves (`plugins/endpoints_pipeline_tests.blood`).
 
 What is left:
 
@@ -309,7 +339,8 @@ What is left:
 - A default after anything but a colon is part of the name: a program that sets another separator writes
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
-- A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
+- A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one. So is one that a
+  constant of any file puts there, where a mapping names that constant.
 - A secret written where the text of a query takes a table to stand (`from hunter2`, `update hunter2 set`, Panache's
   `find("from hunter2")`) is a name, and is stored as one, as a table that no code maps. So is one that a constant puts
   there: `"delete from " + NAME` stores the text of `NAME`, and `"from t_" + SUFFIX` stores `t_` and that of `SUFFIX`.

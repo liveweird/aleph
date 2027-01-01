@@ -137,3 +137,65 @@ test "a constant that the program gives its value is followed from a call, not f
     assert read_of(facts, resolved, [.Named(1)]) == "'b'"
     assert read_of(facts, resolved, [.Named(0)]) == "?"
 }
+
+/// The constants of a path in a file whose names `meant` are known, with a held text for element 7.
+priv fn bound_to(facts: aleph.core.FileFacts, meant: [(u64, u64)], move text: Option<str>) -> Constants {
+    let elements: Vec<u64> = []
+    for i in 0..facts.declarations.len() { elements.push(100 + i) }
+    let told: Vec<aleph.core.Referred> = []
+    for i in 0..meant.len() {
+        let (reference, element) = meant[i]
+        told.push(aleph.core.Referred { reference, element })
+    }
+    let held = aleph.core.HeldTexts.new()
+    if move text is .Some(one) { held.keep(7, .Pieces([.Text(one)])) } else { held.keep(7, .Refused) }
+    held.put_together()
+    Constants.bound(facts, elements.view_of(), told.view_of(), held)
+}
+
+priv fn bound_read(facts: aleph.core.FileFacts, constants: Constants, move pieces: Vec<aleph.core.TextPiece>) -> str {
+    match constants.read(facts, .Joined(pieces)) {
+        .Text(text) => "'$text'",
+        .Unread => "?",
+        _ => "other",
+    }
+}
+
+test "a name that means a held constant of another file is read by its text" {
+    let facts = file_of([("A", .Text("a"), true)], ["A", "B"])
+    let constants = bound_to(facts, [(0, 100), (1, 7)], .Some("/b"))
+    assert bound_read(facts, constants, [.Named(0), .Named(1)]) == "'a/b'"
+    // A constant of the file that names one of another file.
+    let through = file_of([("A", .Joined([.Text("<"), .Named(1)]), true)], ["A", "B"])
+    assert bound_read(through, bound_to(through, [(0, 100), (1, 7)], .Some("/b")), [.Named(0)]) == "'</b'"
+}
+
+test "a name that means nothing held is not read" {
+    let facts = file_of([], ["B"])
+    assert bound_read(facts, bound_to(facts, [(0, 7)], .None), [.Named(0)]) == "?"
+    assert bound_read(facts, bound_to(facts, [(0, 8)], .Some("/b")), [.Named(0)]) == "?"
+    assert bound_read(facts, bound_to(facts, [], .Some("/b")), [.Named(0)]) == "?"
+    assert bound_read(facts, bound_to(facts, [(5, 7)], .Some("/b")), [.Named(5)]) == "?"
+    let called = file_of([], ["B"])
+    called.references[0].use_as = .Call
+    assert bound_read(called, bound_to(called, [(0, 7)], .Some("/b")), [.Named(0)]) == "?"
+}
+
+test "for a path a value that the compiler does not put in place is not read, alone or inside another" {
+    let facts = file_of([("A", .Joined([.Named(1)]), true), ("B", .Text("b"), false)], ["A", "B"])
+    let constants = bound_to(facts, [(0, 100), (1, 101)], .None)
+    assert bound_read(facts, constants, [.Named(1)]) == "?"
+    assert bound_read(facts, constants, [.Named(0)]) == "?"
+    assert bound_read(facts, constants, [.Text("t")]) == "'t'"
+}
+
+test "what is put together with a held text keeps the bounds" {
+    let facts = file_of([], ["B"])
+    let long = aleph.core.MAX_ASKED_TEXT
+    let constants = bound_to(facts, [(0, 7)], .Some("a".repeat(aleph.core.MAX_HELD_TEXT)))
+    let pieces: Vec<aleph.core.TextPiece> = []
+    for _ in 0..(long / aleph.core.MAX_HELD_TEXT) { pieces.push(.Named(0)) }
+    assert bound_read(facts, constants, pieces.clone()) == "'${"a".repeat(long)}'"
+    pieces.push(.Text("a"))
+    assert bound_read(facts, constants, pieces) == "?"
+}

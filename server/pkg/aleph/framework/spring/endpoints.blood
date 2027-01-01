@@ -11,6 +11,15 @@ priv fn mapping_names() -> Vec<str> {
     ["GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping"]
 }
 
+/// The values of the mappings that give a path: a name in one of them is followed.
+fn followed_mappings() -> Vec<aleph.core.FollowedAnnotation> {
+    let out: Vec<aleph.core.FollowedAnnotation> = []
+    for name in mapping_names() {
+        out.push(aleph.core.FollowedAnnotation { annotation: "$BINDINGS.$name", values: ["value", "path"] })
+    }
+    out
+}
+
 /// The request methods that a mapping is written with; none for any.
 priv fn methods_of(annotation: aleph.core.Annotation) -> Vec<str> {
     let out: Vec<str> = []
@@ -46,9 +55,12 @@ priv fn below_others(facts: aleph.core.FileFacts) -> std.BTreeSet<u64> {
     out
 }
 
-/// What the file shows of its endpoints. A handler with several mappings has the first alone, as
-/// Spring takes it.
-pub fn endpoint_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, mut out: Vec<aleph.core.Lead>) {
+/// What the file shows of its endpoints, with the names in paths that `constants` knows. A handler with
+/// several mappings has the first alone, as Spring takes it.
+pub fn endpoint_leads(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, constants: aleph.framework.facts.Constants,
+    mut out: Vec<aleph.core.Lead>,
+) {
     let below = below_others(facts)
     for i in 0..facts.declarations.len() {
         if !aleph.framework.facts.is_handler_kind(facts.declarations[i].kind) { continue }
@@ -59,11 +71,16 @@ pub fn endpoint_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.
         let needs: Vec<aleph.core.Need> = [mapping.needed([BINDINGS]), stereotype.needed([BINDINGS, "org.springframework.stereotype"])]
         let evidence = "@${stereotype.name}"
         let base: Vec<str> = [""]
+        let open = false
         let methods: Vec<str> = []
         if marks.first(holder, ["RequestMapping"]) is .Some(around) {
             needs.push(around.needed([BINDINGS]))
             evidence.push(", @${around.name}")
-            base = aleph.framework.routes.paths(facts.annotations[around.annotation], ["value", "path"])
+            let of_class = aleph.framework.routes.paths(
+                facts, constants, facts.annotations[around.annotation], ["value", "path"],
+            )
+            base = of_class.paths.clone()
+            open = of_class.open
             methods = methods_of(facts.annotations[around.annotation])
         } else if below.contains(holder) {
             // Spring takes the mapping of a type above it, which may be in any file.
@@ -78,7 +95,11 @@ pub fn endpoint_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.
         // Those of the class and of the method count together.
         for one in own { if !methods.contains(one) { methods.push(one.clone()) } }
         if methods.len() == 0 { methods.push("ANY") }
-        let paths = aleph.framework.routes.paths(facts.annotations[mapping.annotation], ["value", "path"])
-        aleph.framework.routes.leads_of(i, ENDPOINT, mapping.line, methods, base, paths, evidence, needs, mut out)
+        let own_paths = aleph.framework.routes.paths(
+            facts, constants, facts.annotations[mapping.annotation], ["value", "path"],
+        )
+        aleph.framework.routes.leads_of(
+            i, ENDPOINT, mapping.line, methods, base, own_paths.paths, evidence, needs, open || own_paths.open, mut out,
+        )
     }
 }

@@ -827,7 +827,8 @@ priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: ReferenceConte
             add_reference(unit, mut b, c, ctx, one_kind(.Type, "java.annotated_with"), name, .None, .Some(at))
             if b.references.len() > next {
                 let wanted = unit.asks.may_name(b.references[next].name)
-                tell_given(unit, mut b, node, next, ctx.owner, wanted)
+                let follows = unit.asks.follows(b.references[next].name)
+                tell_given(unit, mut b, node, next, ctx.owner, wanted, follows.view_of())
             }
         } else if !is_token(unit, c) {
             jobs.push(job(c, ctx, .Enter))
@@ -838,13 +839,15 @@ priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: ReferenceConte
 
 /// Puts on the facts what the annotation at `node` is given; `reference` is the one that names it. A
 /// declaration has at most `MAX_ANNOTATIONS` told so.
-priv fn tell_given(unit: Unit, mut b: Build, node: u64, reference: u64, owner: Option<u64>, wanted: bool) {
+priv fn tell_given(
+    unit: Unit, mut b: Build, node: u64, reference: u64, owner: Option<u64>, wanted: bool, follows: [str],
+) {
     let holder = if owner is .Some(i) { "$i" } else { "" }
     let so_far = b.told.get_cloned(holder) ?? 0
     if so_far >= aleph.core.MAX_ANNOTATIONS { return }
     b.told.insert(holder, so_far + 1)
     let named: Vec<(u64, u64, u64)> = []
-    let (values, cut) = given_values(unit, node, wanted, mut b.asked, mut named)
+    let (values, cut) = given_values(unit, node, wanted, follows, mut b.asked, mut named)
     for one in named { b.named_places.push((.Item(b.given.len(), one.0, one.1), one.2)) }
     let parameter = b.parameters.get_cloned(node) ?? ""
     b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
@@ -942,7 +945,8 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     if facts.status == .Parsed {
         fill_made(unit, nodes, mut b)
         fill_local_texts(unit, mut b)
-        facts.constants = fill_constants(unit, mut b, facts.declarations.view_of())
+        let wanted = unit.asks.wanted_of(facts.path)
+        facts.constants = fill_constants(unit, mut b, facts.declarations.view_of(), wanted.view_of())
     }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
@@ -2344,9 +2348,11 @@ priv fn through_instance(unit: Unit, names: [u64]) -> bool {
     false
 }
 
-/// Reads the constants of the file that what is asked for names, and those that these name in turn, and
-/// tells each place that names one by the references that read its names. Which constant a name means is
-/// not settled here: the name only decides what is copied. No text is copied of any other constant.
+/// Reads the constants of the file that what is asked for names, those of the names in `elsewhere`, and those that
+/// these name in turn, and tells each place that names one by the references that read its names. Which
+/// constant a name means is not settled here: the name only decides what is copied. No text is copied of any
+/// other constant. A followed value (`TextAsks.followed`) is told by its references also where the file
+/// declares none of its names: what they mean may be in another file.
 ///
 /// Each constant that is told spends one text of the file, and so does each place that is given a text or a
 /// further copy of what another place is given. Each value is walked once, each name sought once. The first
@@ -2354,9 +2360,11 @@ priv fn through_instance(unit: Unit, names: [u64]) -> bool {
 /// so all of them together hold no more than the file is long. What a framework would put together for the
 /// places is bounded apart from that, at `MAX_PUT_TOGETHER`, which each place is charged to.
 priv fn fill_constants(
-    unit: Unit, mut b: Build, declarations: [aleph.core.Declaration],
+    unit: Unit, mut b: Build, declarations: [aleph.core.Declaration], elsewhere: [str],
 ) -> Vec<aleph.core.Constant> {
-    if b.named_places.len() == 0 { return [] }
+    if b.named_places.len() == 0 && elsewhere.len() == 0 { return [] }
+    // A file that is read for what is followed is asked for nothing else, so each of its places is followed.
+    let follows = unit.asks.followed.len() > 0
     // By node: the names that a place reads. Many calls may pass one local, and its value is walked once.
     let at_node: std.BTreeMap<u64, Vec<str>> = std.BTreeMap.new()
     let sought: std.BTreeSet<str> = std.BTreeSet.new()
@@ -2369,6 +2377,9 @@ priv fn fill_constants(
             if sought.insert(name.clone()) { next.push(name.clone()) }
         }
         at_node.insert(node, names)
+    }
+    for i in 0..elsewhere.len() {
+        if sought.insert(elsewhere[i].clone()) { next.push(elsewhere[i].clone()) }
     }
     if next.len() == 0 { return [] }
     let fields = constant_fields(unit, b, declarations)
@@ -2407,7 +2418,7 @@ priv fn fill_constants(
             }
         }
     }
-    if told.len() == 0 { return [] }
+    if told.len() == 0 && !follows { return [] }
     let out: Vec<aleph.core.Constant> = []
     for at in 0..declarations.len() {
         if told.get_cloned(at) is .Some(text) { out.push(aleph.core.Constant { declaration: at, text, inlined: true }) }
@@ -2426,7 +2437,8 @@ priv fn fill_constants(
         if !again {
             let at: u64 = 0
             let names = at_node.get_cloned(node) ?? []
-            if (for n in 0..names.len() { if told_names.contains(names[n]) { break true } } else { false }) {
+            let named_here = for n in 0..names.len() { if told_names.contains(names[n]) { break true } } else { false }
+            if named_here || (follows && names.len() > 0) {
                 if joined_of(unit, b, node) is .Some(joined) {
                     charges.push(sizes.charge(joined, b.references.view_of()))
                     joins.push(joined)

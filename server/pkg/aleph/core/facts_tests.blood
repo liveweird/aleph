@@ -86,3 +86,40 @@ test "the names of the calls whose type is asked for are the last parts of the m
     assert asks.typed == ["find", "persist"] && asks.calls == []
     assert TextAsks.of([asking(["find"], [])]).typed == []
 }
+
+priv fn following_plugin() -> Plugin {
+    let plugin = asking(["find"], ["toy.Query"])
+    plugin.followed = [
+        FollowedAnnotation { annotation: "toy.web.Path", values: ["value"] },
+        FollowedAnnotation { annotation: "other.web.Path", values: ["value", "path"] },
+        FollowedAnnotation { annotation: "toy.web.GetPath", values: ["path"] },
+    ]
+    plugin
+}
+
+test "an annotation is followed by the end of its written name, as one that is asked for" {
+    let wanted: Vec<WantedConstants> = [WantedConstants { path: "a", names: ["PATH"] }]
+    let asks = TextAsks.following([following_plugin()], move wanted)
+    // Nothing of what the second reading asks is in it.
+    assert asks.calls.len() == 0 && asks.annotations.len() == 0 && asks.typed.len() == 0
+    assert asks.constants.len() == 1 && asks.wanted_of("a") == ["PATH"] && asks.wanted_of("b").len() == 0
+    assert asks.follows("Path") == ["value", "path"] && asks.follows("web.Path") == ["value", "path"]
+    assert asks.follows("toy.web.Path") == ["value"] && asks.follows("GetPath") == ["path"]
+    assert asks.follows("ath") == [] && asks.follows("Query") == [] && !asks.may_name("Path")
+    let other = TextAsks.of([following_plugin()])
+    assert other.followed.len() == 0 && other.constants.len() == 0 && other.follows("Path") == []
+}
+
+test "the references that names stand by in annotations and constants are each told once" {
+    let facts = FileFacts {
+        path: "a", file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [], lines: 1,
+        origin: .Written, status: .Parsed,
+    }
+    assert named_in(facts) == []
+    facts.annotations = [Annotation {
+        reference: 0,
+        values: [AnnotationValue { name: "value", items: [.Joined([.Named(3), .Text("x"), .Named(1)]), .Name("A")] }],
+    }]
+    facts.constants = [Constant { declaration: 0, text: .Joined([.Named(1), .Named(2)]), inlined: true }]
+    assert named_in(facts) == [3, 1, 2]
+}

@@ -281,6 +281,44 @@ pub fn Duty.analyze(
     duty.analyze_by(mut tools, signals, mut running, revision, listing, mut opened)?
 }
 
+/// Reads the files with a path of an endpoint that is written with a constant again, and then the files of
+/// the constants, round by round. No file is counted a second time as read; one that breaks its reading counts
+/// as one that failed.
+priv fn Duty.follow<T: aleph.plugins.Toolbox>(
+    mut duty: Duty, mut tools: T, signals: std.sys.SignalWatcher, mut running: Running, listing: Listing,
+    at: std.BTreeMap<str, u64>, mut following: Following, mut opened: Opened, mut broken: u64,
+) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let job = running.claim.job
+    loop {
+        let asks = following.asks()
+        if asks.len() == 0 { break }
+        tools.following(following.wanted())
+        for ask in asks {
+            let feed = duty.feed(running, listing, at, ask)?
+            defer feed.close()
+            open_reader(job, mut tools, ask.reader, feed.grammar())?
+            loop {
+                match move duty.step(signals, mut running, mut feed, mut opened)? {
+                    .Waiting => {},
+                    .Taking { .. } => {},
+                    .Over => break,
+                    .Given { read, size: _ } => {
+                        if broke_reading(read) {
+                            broken += 1
+                            if broken > running.limits.max_failed_files { fail failure(.TooManyFailedFiles, "") }
+                        }
+                        try { following.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)? } catch {
+                            aleph.plugins.ToolboxError { plugin, problem } => fail reader_failure(job, plugin, problem),
+                        }
+                        unmark(running)?
+                    },
+                }
+            }
+        }
+        following.turn()
+    }
+}
+
 /// `analyze` with the plugins to ask.
 fn Duty.analyze_by<T: aleph.plugins.Toolbox>(
     mut duty: Duty, mut tools: T, signals: std.sys.SignalWatcher, mut running: Running, revision: i64,
@@ -328,9 +366,11 @@ fn Duty.analyze_by<T: aleph.plugins.Toolbox>(
 
     let wanted = outlining.project_files(tools)
     let texts = duty.project_texts(signals, mut running, listing, wanted, mut opened)?
-    let linking: Linking = try { outlining.join(mut tools, move texts)? } catch {
+    let following: Following = try { outlining.assemble(mut tools, move texts)? } catch {
         Oversize { what } => fail failure(.BuildTooLarge, what),
     }
+    duty.follow(mut tools, signals, mut running, listing, at, mut following, mut opened, mut broken)?
+    let linking = following.join(mut tools)
     if linking.elements.len() > running.limits.elements { fail failure(.BuildTooLarge, "ELEMENTS") }
     duty.keep(signals, mut running)?
     let joined = std.sys.Clock.now()

@@ -98,8 +98,8 @@ pub struct Shipped {
     priv catalog: aleph.framework.queries.Catalog,
     /// What the frameworks ask the readers to tell.
     priv asks: aleph.core.TextAsks,
-    /// Whether the languages opened from here on are asked nothing of it.
-    priv unasked: bool,
+    /// What of it the languages opened from here on are asked.
+    priv asked: Telling,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -110,7 +110,7 @@ pub fn Shipped.new() -> Shipped {
     Shipped {
         java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
         unsettled: [], spring: aleph.framework.spring.Spring.new(), asks: aleph.core.TextAsks.of(all().view_of()),
-        unasked: false,
+        asked: .All,
         microprofile: aleph.framework.microprofile.MicroProfile.new(),
         spring_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.spring.INJECTS, aleph.framework.spring.injection()),
         jakarta_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.jakarta.INJECTS, aleph.framework.jakarta.injection()),
@@ -186,9 +186,52 @@ priv fn mismatch(language: str, parsed: u64, given: u64) -> ToolboxError {
     ToolboxError { plugin: language.clone(), problem: "a tree of $parsed bytes came with a text of $given" }
 }
 
+/// What a language is asked to tell: nothing of the frameworks, all of it, or what is followed at the join.
+priv enum Telling {
+    Nothing
+    All
+    Followed(Vec<aleph.core.WantedConstants>)
+}
+
 /// What a language that is opened now is asked to tell.
 priv fn Shipped.asked_now(t: Shipped) -> aleph.core.TextAsks {
-    if t.unasked { aleph.core.TextAsks.none() } else { t.asks.clone() }
+    match t.asked {
+        .Nothing => aleph.core.TextAsks.none(),
+        .All => t.asks.clone(),
+        .Followed(wanted) => aleph.core.TextAsks.following(all().view_of(), wanted.clone()),
+    }
+}
+
+/// The leads of a file, with the names in paths that `constants` knows.
+priv fn leads_with(facts: aleph.core.FileFacts, constants: aleph.framework.facts.Constants) -> Vec<aleph.core.Lead> {
+    let out: Vec<aleph.core.Lead> = []
+    let annotated = facts.annotations.len() > 0
+    // A repository may carry no annotation: what it takes over is all that shows it.
+    let takes_over = for reference in facts.references { if reference.use_as == .Supertype { break true } } else { false }
+    // A supertype whose constructor is called is told among what constructors are handed.
+    let constructs = facts.handed.len() > 0
+    if !annotated && !takes_over && !constructs { return out }
+    let marks = aleph.framework.facts.Marks.of(facts)
+    for p in all() {
+        let .Some(known) = framework_of(p.id) else { continue }
+        match known {
+            .Spring => {
+                if annotated { aleph.framework.spring.endpoint_leads(facts, marks, constants, mut out) }
+                if takes_over { aleph.framework.spring.repository_leads(facts, mut out) }
+            },
+            .Jakarta => if annotated {
+                aleph.framework.jakarta.endpoint_leads(facts, marks, constants, mut out)
+                aleph.framework.jakarta.table_leads(facts, marks, mut out)
+                aleph.framework.jakarta.entity_leads(facts, marks, mut out)
+            },
+            .Exposed => aleph.framework.exposed.table_leads(facts, mut out),
+            .Quarkus => if takes_over || constructs {
+                aleph.framework.quarkus.repository_leads(facts, mut out)
+            },
+            .MicroProfile | .Jdbc => {},
+        }
+    }
+    out
 }
 
 impl Toolbox for Shipped {
@@ -249,7 +292,9 @@ impl Toolbox for Shipped {
         }
     }
 
-    fn asking(mut t: Self, asked: bool) { t.unasked = !asked }
+    fn asking(mut t: Self, asked: bool) { t.asked = if asked { .All } else { .Nothing } }
+
+    fn following(mut t: Self, move wanted: Vec<aleph.core.WantedConstants>) { t.asked = .Followed(wanted) }
 
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
@@ -284,34 +329,7 @@ impl Toolbox for Shipped {
     }
 
     fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
-        let out: Vec<aleph.core.Lead> = []
-        let annotated = facts.annotations.len() > 0
-        // A repository may carry no annotation: what it takes over is all that shows it.
-        let takes_over = for reference in facts.references { if reference.use_as == .Supertype { break true } } else { false }
-        // A supertype whose constructor is called is told among what constructors are handed.
-        let constructs = facts.handed.len() > 0
-        if !annotated && !takes_over && !constructs { return out }
-        let marks = aleph.framework.facts.Marks.of(facts)
-        for p in all() {
-            let .Some(known) = framework_of(p.id) else { continue }
-            match known {
-                .Spring => {
-                    if annotated { aleph.framework.spring.endpoint_leads(facts, marks, mut out) }
-                    if takes_over { aleph.framework.spring.repository_leads(facts, mut out) }
-                },
-                .Jakarta => if annotated {
-                    aleph.framework.jakarta.endpoint_leads(facts, marks, mut out)
-                    aleph.framework.jakarta.table_leads(facts, marks, mut out)
-                    aleph.framework.jakarta.entity_leads(facts, marks, mut out)
-                },
-                .Exposed => aleph.framework.exposed.table_leads(facts, mut out),
-                .Quarkus => if takes_over || constructs {
-                    aleph.framework.quarkus.repository_leads(facts, mut out)
-                },
-                .MicroProfile | .Jdbc => {},
-            }
-        }
-        out
+        leads_with(facts, aleph.framework.facts.Constants.none())
     }
 
     fn offers(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Offer> {
@@ -423,6 +441,21 @@ impl Toolbox for Shipped {
                 t.ecma[0].resolve(facts, at)
             },
         }
+    }
+
+    fn exactly(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64]) -> Vec<Option<u64>> {
+        if platform_of(platform) is .Some(.Jvm) && t.jvm.len() > 0 { return t.jvm[0].exactly(facts, at, references) }
+        // No framework follows a name in the other languages.
+        let none: Vec<Option<u64>> = []
+        for _ in 0..references.len() { none.push(.None) }
+        none
+    }
+
+    fn follow(
+        t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
+        held: aleph.core.HeldTexts,
+    ) -> Vec<aleph.core.Lead> {
+        leads_with(facts, aleph.framework.facts.Constants.bound(facts, declarations, meant, held))
     }
 
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {

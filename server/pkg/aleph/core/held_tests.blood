@@ -1,0 +1,261 @@
+namespace aleph.core
+
+priv fn text_of(text: str) -> HeldPiece { .Text(text.clone()) }
+
+priv fn kept(move pieces: Vec<HeldPiece>) -> HeldParts { .Pieces(pieces) }
+
+/// Keeps each of `constants` in the order of `order`, and puts the texts together.
+priv fn held_after(constants: [(u64, Vec<HeldPiece>)], order: [u64]) -> HeldTexts {
+    let held = HeldTexts.new()
+    for i in 0..order.len() {
+        let (element, pieces) = constants[order[i]].clone()
+        held.keep(element, .Pieces(pieces))
+    }
+    held.put_together()
+    held
+}
+
+test "a chain of constants is put together whatever order its parts were kept in" {
+    let chain: [(u64, Vec<HeldPiece>); 3] = [
+        (1, [text_of("/a"), .Of(2)]), (2, [.Of(3), text_of("/b")]), (3, [text_of("/c")]),
+    ]
+    let orders: [[u64; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    for order in orders {
+        let held = held_after(chain, order)
+        assert held.text(1) == .Some("/a/c/b") && held.text(2) == .Some("/c/b") && !held.was_cut(1)
+    }
+}
+
+test "past the most constants of other files a chain is cut, also where its end is known" {
+    let chain: [(u64, Vec<HeldPiece>); 4] = [(1, [.Of(2)]), (2, [.Of(3)]), (3, [.Of(4)]), (4, [text_of("/d")])]
+    let orders: [[u64; 4]; 3] = [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2]]
+    for order in orders {
+        let held = held_after(chain, order)
+        assert held.text(1) is .None && held.was_cut(1)
+        assert held.text(2) == .Some("/d") && !held.was_cut(2)
+    }
+    // One whose parts were never read is cut with what is put together from it.
+    let held = held_after([(1, [.Of(9)])], [0])
+    assert held.text(1) is .None && held.was_cut(1)
+}
+
+test "a circle, a refused part and a cut one make the whole refused or cut" {
+    let circle = held_after([(1, [text_of("/a"), .Of(2)]), (2, [.Of(1)])], [0, 1])
+    assert circle.text(1) is .None && circle.text(2) is .None && !circle.was_cut(1) && !circle.was_cut(2)
+    let itself = held_after([(1, [.Of(1)])], [0])
+    assert itself.text(1) is .None && !itself.was_cut(1)
+    let held = HeldTexts.new()
+    held.keep(1, kept([text_of("/a"), .Of(2)]))
+    held.keep(2, .Refused)
+    held.keep(3, kept([.Of(4)]))
+    held.cut(4)
+    held.put_together()
+    assert held.text(1) is .None && !held.was_cut(1) && held.knows(2)
+    assert held.text(3) is .None && held.was_cut(3) && held.was_cut(4)
+}
+
+test "a text over the bound is refused, and so is one that is put together over it" {
+    let half = "a".repeat(MAX_HELD_TEXT / 2)
+    let whole = held_after([(1, [.Of(2), .Of(2)]), (2, [.Text(half.clone())])], [0, 1])
+    assert whole.text(1) == .Some("a".repeat(MAX_HELD_TEXT))
+    let over = held_after([(1, [.Of(2), .Of(2), text_of("a")]), (2, [.Text(half)])], [0, 1])
+    assert over.text(1) is .None && !over.was_cut(1)
+}
+
+test "a text that goes through too many parts is cut" {
+    let many: Vec<HeldPiece> = []
+    let more: Vec<HeldPiece> = []
+    for _ in 0..MAX_HELD_PIECES {
+        many.push(.Of(2))
+        more.push(.Of(3))
+    }
+    let held = held_after([(1, move many), (2, move more), (3, [])], [0, 1, 2])
+    assert held.text(1) is .None && held.was_cut(1)
+    assert held.text(2) == .Some("")
+}
+
+test "past the most constants nothing more is kept, and it says that it was cut" {
+    let held = HeldTexts.new()
+    // One that is refused holds no parts and takes no room.
+    held.keep(MAX_HELD_CONSTANTS + 7, .Refused)
+    for i in 0..MAX_HELD_CONSTANTS { held.keep(i, kept([text_of("/a")])) }
+    held.keep(MAX_HELD_CONSTANTS, kept([text_of("/a")]))
+    held.put_together()
+    assert held.text(MAX_HELD_CONSTANTS - 1) == .Some("/a")
+    assert held.knows(MAX_HELD_CONSTANTS) && held.text(MAX_HELD_CONSTANTS) is .None && held.was_cut(MAX_HELD_CONSTANTS)
+}
+
+test "a constant that was refused is known, and two answers for one are none" {
+    let held = HeldTexts.new()
+    assert !held.knows(3)
+    held.keep(3, .Refused)
+    // What is known is not cut afterwards.
+    held.cut(3)
+    held.cut(4)
+    held.keep(5, kept([text_of("/a")]))
+    held.keep(5, kept([text_of("/a")]))
+    held.keep(6, kept([text_of("/a")]))
+    held.keep(6, kept([text_of("/b")]))
+    held.put_together()
+    assert held.knows(3) && held.text(3) is .None && !held.was_cut(3)
+    assert held.knows(4) && held.was_cut(4)
+    assert held.text(5) == .Some("/a")
+    assert held.knows(6) && held.text(6) is .None
+}
+
+priv fn held_facts(move constants: Vec<Constant>) -> FileFacts {
+    FileFacts {
+        path: "a", file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [], lines: 1,
+        origin: .Written, status: .Parsed, constants,
+    }
+}
+
+priv fn one_constant(declaration: u64, move text: Given) -> Constant {
+    Constant { declaration, text, inlined: true }
+}
+
+priv fn referred(reference: u64, element: u64) -> Referred { Referred { reference, element } }
+
+test "what a text comes to is found through the constants of its file, by element" {
+    // Declaration 0 is element 10, a constant made of what reference 1 means; 1 is element 11, no constant.
+    let facts = held_facts([one_constant(0, .Joined([.Named(1), .Text("x")]))])
+    let meant: Vec<Referred> = [referred(0, 10), referred(1, 20), referred(2, 11), referred(3, 30)]
+    let root: Given = .Joined([.Named(0), .Text("/"), .Named(2), .Named(3), .Named(4), .Named(3)])
+    assert reached(facts, [10, 11], meant.view_of(), [root]) == [20, 30]
+    // What is no name leads nowhere.
+    let plain: Vec<Given> = [.Text("a"), .Name("B"), .Unread]
+    assert reached(facts, [10, 11], meant.view_of(), plain.view_of()) == []
+}
+
+test "a circle of constants and a chain past the depth end the walk" {
+    let circle = held_facts([one_constant(0, .Joined([.Named(0), .Named(1)]))])
+    let meant: Vec<Referred> = [referred(0, 10), referred(1, 20)]
+    let root: Given = .Joined([.Named(0)])
+    assert reached(circle, [10], meant.view_of(), [root.clone()]) == [20]
+    // Element 10 + i is a constant that names the next; what the fifth names is not looked at.
+    let constants: Vec<Constant> = []
+    let chain: Vec<Referred> = []
+    let declarations: Vec<u64> = []
+    for i in 0..(MAX_CONSTANT_DEPTH + 1) {
+        constants.push(one_constant(i, .Joined([.Named(i + 1), .Named(100 + i)])))
+        declarations.push(10 + i)
+    }
+    for i in 0..(MAX_CONSTANT_DEPTH + 2) {
+        chain.push(referred(i, 10 + i))
+        chain.push(referred(100 + i, 200 + i))
+    }
+    let found = reached(held_facts(move constants), declarations.view_of(), chain.view_of(), [root])
+    assert found == [203, 202, 201, 200]
+}
+
+/// The parts of one constant of the file.
+priv fn first_parts(facts: FileFacts, declarations: [u64], meant: [Referred], at: u64) -> HeldParts {
+    let wanted: Vec<u64> = [at]
+    constant_parts(facts, declarations, meant, wanted.view_of())[0].clone()
+}
+
+/// Each piece as it is shown here: a text, or `@` and an element.
+priv fn shown_parts(parts: HeldParts) -> str {
+    match parts {
+        .Pieces(pieces) => {
+            let out: Vec<str> = []
+            for piece in pieces {
+                out.push(match piece {
+                    .Text(text) => "'$text'",
+                    .Of(element) => "@$element",
+                })
+            }
+            std.text.join(out, " ")
+        },
+        .Refused => "refused",
+        .Cut => "cut",
+    }
+}
+
+test "the parts of a constant are its texts, with the constants of its file put in, and those of other files" {
+    // 0 is element 10 and names 1 (element 11), of the file, and what is declared elsewhere (element 20).
+    let facts = held_facts([
+        one_constant(0, .Joined([.Text("/a"), .Named(1), .Named(2), .Text("/d")])), one_constant(1, .Text("/b")),
+    ])
+    let meant: Vec<Referred> = [referred(1, 11), referred(2, 20)]
+    assert shown_parts(first_parts(facts, [10, 11], meant.view_of(), 0)) == "'/a/b' @20 '/d'"
+    assert shown_parts(first_parts(facts, [10, 11], meant.view_of(), 1)) == "'/b'"
+}
+
+test "a constant that is not all of what it says has no parts" {
+    let meant: Vec<Referred> = [referred(0, 10), referred(1, 11), referred(2, 12)]
+    // A name that means nothing, one that means a declaration of the file that is no constant, and a circle.
+    for text in [Given.Joined([.Named(7)]), Given.Joined([.Named(1)]), Given.Joined([.Named(0)])] {
+        let facts = held_facts([one_constant(0, text.clone())])
+        assert shown_parts(first_parts(facts, [10, 11], meant.view_of(), 0)) == "refused"
+    }
+    // One that the compiler does not put in place, itself or inside another.
+    let facts = held_facts([
+        one_constant(0, .Joined([.Named(1)])), Constant { declaration: 1, text: .Text("/b"), inlined: false },
+    ])
+    assert shown_parts(first_parts(facts, [10, 11], meant.view_of(), 0)) == "refused"
+    assert shown_parts(first_parts(facts, [10, 11], meant.view_of(), 1)) == "refused"
+    // No constant: one that was not read because of the bound of the file is cut.
+    assert shown_parts(first_parts(facts, [10, 11, 12], meant.view_of(), 2)) == "refused"
+    facts.untold_texts = 1
+    assert shown_parts(first_parts(facts, [10, 11, 12], meant.view_of(), 2)) == "cut"
+}
+
+test "a constant that names one past the bound of the file is cut, and not refused" {
+    // The declaration at 1 is a constant that was not told.
+    let facts = held_facts([one_constant(0, .Joined([.Text("/a"), .Named(1)]))])
+    assert shown_parts(first_parts(facts, [10, 11], [referred(1, 11)], 0)) == "refused"
+    facts.untold_texts = 1
+    assert shown_parts(first_parts(facts, [10, 11], [referred(1, 11)], 0)) == "cut"
+}
+
+test "the parts of a constant are bounded in bytes and in number" {
+    let long = held_facts([one_constant(0, .Text("a".repeat(MAX_HELD_TEXT + 1)))])
+    assert shown_parts(first_parts(long, [10], [], 0)) == "refused"
+    let most = held_facts([one_constant(0, .Text("a".repeat(MAX_HELD_TEXT)))])
+    assert shown_parts(first_parts(most, [10], [], 0)) == "'${"a".repeat(MAX_HELD_TEXT)}'"
+    let pieces: Vec<TextPiece> = []
+    for _ in 0..(MAX_HELD_PIECES + 1) { pieces.push(.Named(0)) }
+    let many = held_facts([one_constant(0, .Joined(pieces))])
+    assert shown_parts(first_parts(many, [10], [referred(0, 20)], 0)) == "cut"
+}
+
+/// What the constant 0 comes to in a file where it is `pieces` and the constant 1 is a text of `length`
+/// bytes; the reference 2 means a constant of another file.
+priv fn joined_beside(move pieces: Vec<TextPiece>, length: u64) -> str {
+    let facts = held_facts([one_constant(0, .Joined(pieces)), one_constant(1, .Text("a".repeat(length)))])
+    let meant: Vec<Referred> = [referred(1, 11), referred(2, 20)]
+    shown_parts(first_parts(facts, [10, 11], meant.view_of(), 0))
+}
+
+test "texts side by side are counted whole, and no part of them stands for all" {
+    // The constant 1 is 200 bytes: with 100 more, and with 2 after those, it is over the bound.
+    assert joined_beside([.Named(1), .Text("b".repeat(100))], 200) == "refused"
+    assert joined_beside([.Named(1), .Text("b".repeat(100)), .Text("/x")], 200) == "refused"
+    // Over it across a constant of another file, and by what stands after one.
+    assert joined_beside([.Named(1), .Named(2), .Text("b".repeat(100))], 200) == "refused"
+    assert joined_beside([.Text("b".repeat(100)), .Named(2), .Named(1)], 200) == "refused"
+    assert joined_beside([.Named(1), .Text("b".repeat(56))], 200) == "'${"a".repeat(200)}${"b".repeat(56)}'"
+    assert joined_beside([.Named(1), .Text("b".repeat(57))], 200) == "refused"
+}
+
+test "a constant inside that is no text and no join gives no parts" {
+    let facts = held_facts([one_constant(0, .Joined([.Text("/a"), .Named(1)])), one_constant(1, .Unread)])
+    assert shown_parts(first_parts(facts, [10, 11], [referred(1, 11)], 0)) == "refused"
+}
+
+test "a text over the bound across two files is refused, and one of the bound is put together" {
+    let tails: [(u64, bool); 2] = [(56, true), (57, false)]
+    for (tail, whole) in tails {
+        let held = held_after(
+            [(1, [text_of("a".repeat(200)), .Of(2)]), (2, [.Text("b".repeat(tail))])], [0, 1],
+        )
+        assert (held.text(1) == .Some("${"a".repeat(200)}${"b".repeat(tail)}")) == whole
+        assert (held.text(1) is .None) != whole && !held.was_cut(1)
+    }
+    // Also where a third part stands after the one that does not fit.
+    let three = held_after(
+        [(1, [.Of(2), text_of("b".repeat(100)), text_of("/x")]), (2, [.Text("a".repeat(200))])], [1, 0],
+    )
+    assert three.text(1) is .None && !three.was_cut(1)
+}

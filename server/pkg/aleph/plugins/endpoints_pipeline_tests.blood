@@ -169,3 +169,370 @@ test "Kotlin's annotations give endpoints as Java's do, by another name too" {
         assert served.rows.len() == 8
     }
 }
+
+// --- paths that are written with a constant
+
+/// Files of the corpora put together and their rounds run, as the worker runs them.
+priv struct Rounds {
+    /// `holder name` of each endpoint, in the order of the revision.
+    endpoints: Vec<str>,
+    /// `kind name evidence line` of each element that a framework made and that is no endpoint.
+    others: Vec<str>,
+    /// The files that each round read again, by their names in the corpus.
+    read: Vec<str>,
+    cut: u64,
+    /// Every element and note, as text.
+    shown: str,
+}
+
+/// `files` are of the corpora, each with its path. Those at a path in `lost` are not read again, and none is
+/// where `follow` is not.
+priv fn rounds_of(files: Vec<(str, str, str)>, lost: [str], follow: bool) -> Rounds needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    rounds_with(files, lost, follow, 0)?
+}
+
+/// The same, with `answered` constants held before the first round.
+priv fn rounds_with(
+    files: Vec<(str, str, str)>, lost: [str], follow: bool, answered: u64,
+) -> Rounds needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError } {
+    let tools = Shipped.new()
+    tools.asking(false)
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        let (language, file, path) = one.clone()
+        let read = jvm_file(mut tools, language, file, path)?
+        assert aleph.core.check_file(all(), read.facts) == []
+        outlined.push(Outlined { language, facts: aleph.core.outline(read.facts.clone()), leads: tools.leads(read.facts) })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let joining = start(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    for i in 0..answered { joining.held.keep(1_000_000 + i, .Refused) }
+    let out = Rounds { endpoints: [], others: [], read: [], cut: 0, shown: "" }
+    loop {
+        let again = joining.again()
+        if again.len() == 0 || !follow { break }
+        // The first, three that read the files of constants, and the last.
+        assert out.read.len() < 5
+        let wanted: Vec<aleph.core.WantedConstants> = []
+        for one in again {
+            if one.names.len() == 0 { continue }
+            wanted.push(aleph.core.WantedConstants { path: files[one.file].2.clone(), names: one.names.clone() })
+        }
+        tools.following(move wanted)
+        let names: Vec<str> = []
+        for one in again {
+            let (language, file, path) = files[one.file].clone()
+            names.push(file.clone())
+            if for i in 0..lost.len() { if lost[i] == path { break true } } else { false } {
+                joining.take(mut tools, one.file, .None)
+                continue
+            }
+            let read = jvm_file(mut tools, language, file, path)?
+            out.shown.push("${read.facts.constants} ${read.facts.annotations}\n")
+            joining.take(mut tools, one.file, .Some(read.facts))
+        }
+        out.read.push(std.text.join(names, " "))
+        joining.turn()
+    }
+    out.cut = joining.cut_files()
+    out.shown.push("${joining.leads}\n")
+    let (joined, assembly) = joining.finish(mut tools)
+    assert aleph.core.check_revision(all(), assembly.elements.view_of()) == []
+    assert in_preorder(assembly.elements, joined.last_inside)
+    for e in assembly.elements {
+        out.shown.push("${e.name} ${e.qualified_name} ${e.key} ${e.detail} ${e.evidence}\n")
+        if e.evidence == "" { continue }
+        if e.kind.ends_with(".endpoint") {
+            out.endpoints.push("${assembly.elements[e.parent ?? 0].name}: ${e.name}")
+        } else {
+            out.others.push("${e.kind} ${e.name} ${e.evidence} ${e.line_start}")
+        }
+    }
+    for note in assembly.notes { out.shown.push("$note\n") }
+    Rounds { endpoints: out.endpoints, others: out.others.clone(), read: out.read.clone(), cut: out.cut, shown: out.shown.clone() }
+}
+
+priv const CONTROLLER: str = "app/src/main/java/shop/web/OrderController.java"
+priv const HOLDER: str = "app/src/main/java/shop/paths/Paths.java"
+
+/// The controller and the files whose constants it names.
+priv fn path_files() -> Vec<(str, str, str)> {
+    let java = "app/src/main/java/shop"
+    [
+        ("java", "paths_constants.java", CONTROLLER),
+        ("java", "paths_constants_holder.java", HOLDER),
+        ("java", "paths_constants_wild.java", "$java/paths/wild/Wild.java"),
+        ("java", "paths_constants_near.java", "$java/web/Near.java"),
+        ("java", "paths_constants_chain.java", "$java/chain/Chain.java"),
+        ("java", "paths_constants_links.java", "$java/chain/Link.java"),
+    ]
+}
+
+/// Empty where all of `expected` are among the rows; else the first that is not, with what there is.
+priv fn lacking(rows: Vec<str>, expected: [str]) -> str {
+    for i in 0..expected.len() {
+        if !rows.contains(expected[i]) { return "no ${expected[i]} in ${std.text.join(rows, "|")}" }
+    }
+    ""
+}
+
+test "an endpoint's path follows a constant of its own file" {
+    provide { std.sys.SystemFs } {
+        let alone: Vec<(str, str, str)> = [("java", "paths_constants.java", CONTROLLER)]
+        let found = rounds_of(alone, [], true)?
+        // Its own are known in the first round; what it names of other files is not.
+        assert lacking(found.endpoints, ["own: GET /…/own", "joined: GET /…/own/{id}", "around: GET /around"]) == ""
+        assert found.read == ["paths_constants.java"] && found.cut == 0
+    }
+}
+
+test "an endpoint's path follows a constant of another file: by an import, a static import, a wildcard, the same package, a class around and a class above" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(path_files(), [], true)?
+        assert lacking(found.endpoints, [
+            "own: GET /api/own", "joined: GET /api/own/{id}", "imported: GET /api/orders", "wildcard: GET /api/stock",
+            "samePackage: GET /api/items", "above: GET /api/above", "put: GET /api/api/count", "half: POST /api/own",
+            "produced: GET /api/own", "plain: GET /api/plain", "around: GET /around", "stock: GET /api/orders",
+        ]) == ""
+        assert found.endpoints.len() == 16
+        // The first file, those of what it names, then those of what these name, and the first again.
+        assert found.read[0] == "paths_constants.java"
+        assert found.read[1] == "paths_constants_holder.java paths_constants_wild.java paths_constants_near.java paths_constants_chain.java"
+    }
+}
+
+test "a constant that names one of a third file is followed, and past the rounds it is not" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(path_files(), [], true)?
+        assert lacking(found.endpoints, ["through: GET /api/near", "chained: GET /api/…"]) == ""
+        assert found.read == [
+            "paths_constants.java",
+            "paths_constants_holder.java paths_constants_wild.java paths_constants_near.java paths_constants_chain.java",
+            "paths_constants_links.java",
+            "paths_constants_chain.java",
+            "paths_constants.java",
+        ]
+        // What a bound cut is no file that a path of was not followed, unless the path comes to it.
+        assert found.cut == 1
+    }
+}
+
+test "a name that may be two constants leaves the path unread" {
+    provide { std.sys.SystemFs } {
+        let files = path_files()
+        files.push(("java", "paths_constants_holder.java", "app/src/main/java/shop/paths/PathsAgain.java"))
+        let found = rounds_of(files, [], true)?
+        assert lacking(found.endpoints, [
+            "own: GET /…/own", "wildcard: GET /…/stock", "imported: GET /…/…", "stock: GET /…/…",
+        ]) == ""
+        assert !std.text.join(found.endpoints, "|").contains("/api")
+    }
+}
+
+test "what is no constant leaves the path unread" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(path_files(), [], true)?
+        // A field that is not final, and a class that the repository does not declare.
+        assert lacking(found.endpoints, ["late: GET /api/…", "half: POST /api/…"]) == ""
+        assert !std.text.join(found.endpoints, "|").contains("/late")
+    }
+}
+
+test "a file that cannot be read again keeps the endpoints of its first reading" {
+    provide { std.sys.SystemFs } {
+        let first = rounds_of(path_files(), [], false)?
+        let without = rounds_of(path_files(), [CONTROLLER], true)?
+        assert without.endpoints == first.endpoints && without.cut == 1
+        assert lacking(first.endpoints, ["own: GET /…/…", "plain: GET /…/plain"]) == ""
+        let holder = rounds_of(path_files(), [HOLDER], true)?
+        assert lacking(holder.endpoints, ["own: GET /…/own", "wildcard: GET /…/stock"]) == ""
+        assert holder.cut == 2
+    }
+}
+
+test "past the most constants that are held no more are asked for, and the files that needed one are counted" {
+    provide { std.sys.SystemFs } {
+        let all_followed = rounds_of(path_files(), [], true)?
+        let one = rounds_with(path_files(), [], true, aleph.core.MAX_HELD_CONSTANTS - 1)?
+        assert all_followed.cut == 1 && one.cut == 1
+        // The class's own `Paths.API` takes the one place; what is its own needs none.
+        assert lacking(one.endpoints, ["own: GET /api/own", "put: GET /api/api/count", "imported: GET /api/…"]) == ""
+        assert lacking(all_followed.endpoints, ["imported: GET /api/orders"]) == ""
+    }
+}
+
+test "a file read again gives the leads of its first reading for everything that is no endpoint" {
+    provide { std.sys.SystemFs } {
+        let first = rounds_of(path_files(), [], false)?
+        let followed = rounds_of(path_files(), [], true)?
+        assert first.others.len() > 0 && followed.others == first.others
+        assert followed.endpoints != first.endpoints && followed.endpoints.len() >= first.endpoints.len()
+    }
+}
+
+/// A controller of Kotlin, one of Java, and the constants of both languages that they name.
+priv fn kotlin_files() -> Vec<(str, str, str)> {
+    let kotlin = "app/src/main/kotlin/shop"
+    [
+        ("kotlin", "paths_constants.kt", "$kotlin/web/Stock.kt"),
+        ("kotlin", "paths_constants_holder.kt", "$kotlin/routes/Routes.kt"),
+        ("java", "paths_constants_holder.java", HOLDER),
+        ("java", "paths_constants_kotlin.java", "app/src/main/java/shop/web/Shelf.java"),
+    ]
+}
+
+test "Kotlin's constants at the top of a file, in an object and in a companion are followed, and what is none is not" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(kotlin_files(), [], true)?
+        assert lacking(found.endpoints, [
+            "items: GET /root/items", "plain: GET /root/plain", "base: GET /root/base",
+            "orders: GET /root/orders", "self: GET /root/self", "put: GET /root/base/put",
+            "both: GET /root/api", "both: GET /root/items/x", "posted: POST /root/base", "home: GET /depot/depot",
+        ]) == ""
+        // Imported under another name, a `val`, one with a template, and a template where it stands.
+        assert lacking(found.endpoints, [
+            "renamed: GET /root/…", "loose: GET /root/…", "held: GET /root/…", "lower: GET /root/…",
+            "template: GET /root/…", "written: GET /root/…",
+        ]) == ""
+        assert found.cut == 0
+    }
+}
+
+test "Java follows a constant of Kotlin, also one that Kotlin takes from Java" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(kotlin_files(), [], true)?
+        assert lacking(found.endpoints, [
+            "orders: GET /orders", "base: GET /base", "self: GET /self", "mixed: GET /api/mixed", "held: GET /…",
+        ]) == ""
+        assert found.endpoints.len() == 21
+    }
+}
+
+test "with no constants told a Kotlin file keeps the paths of its first reading" {
+    provide { std.sys.SystemFs } {
+        let first = rounds_of(kotlin_files(), [], false)?
+        assert lacking(first.endpoints, ["items: GET /…/…", "plain: GET /…/plain"]) == ""
+    }
+}
+
+/// The controller and the constants of the canaries.
+priv fn marked_files() -> Vec<(str, str, str)> {
+    let java = "app/src/main/java/shop/marked"
+    [
+        ("java", "paths_canary.java", "$java/Marked.java"),
+        ("java", "paths_canary_holder.java", "$java/held/Held.java"),
+        ("java", "paths_canary_twice.java", "$java/held/Twice.java"),
+        ("java", "paths_canary_twice.java", "$java/held/TwiceAgain.java"),
+        ("java", "paths_canary_broken.java", "$java/held/Broken.java"),
+        ("java", "paths_canary_far.java", "$java/held/Far.java"),
+        // Two declarations of the type that a controller takes over.
+        ("java", "paths_canary_base.java", "$java/base/Base.java"),
+        ("java", "paths_canary_base.java", "$java/base/BaseAgain.java"),
+        ("kotlin", "paths_canary_holder.kt", "app/src/main/kotlin/shop/marked/kt/held/Held.kt"),
+    ]
+}
+
+test "no text of a constant is in an element, a note or anything that is shown" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(marked_files(), [], true)?
+        assert lacking(found.endpoints, [
+            "hooked: GET /…", "patterned: GET /p/{id}", "placed: GET /${"$"}{api.base}/x", "own: GET /${"$"}{api.base}/own",
+            "late: GET /…", "twice: GET /…", "tooLong: GET /…", "broken: GET /…", "produced: GET /shown",
+            "get: GET /${"$"}{api.base}/x",
+        ]) == ""
+        // A chain that ends in what is refused, a text over the bound by what is added to it, a `val` of
+        // Kotlin, and a name that a type taken over, which may be one of two, may hide.
+        assert lacking(found.endpoints, [
+            "chained: GET /…", "cut: GET /…", "kotlins: GET /…", "across: GET /…", "hidden: GET /…/…",
+        ]) == ""
+        assert found.endpoints.len() == 15
+        let lowered = ""
+        for c in found.shown.chars() { std.text.push_char(mut lowered, std.text.lower_char(c)) }
+        assert !lowered.contains("canary")
+    }
+}
+
+/// The same for Kotlin.
+priv fn marked_kotlin_files() -> Vec<(str, str, str)> {
+    let kotlin = "app/src/main/kotlin/shop/marked/kt"
+    [
+        ("kotlin", "paths_canary.kt", "$kotlin/Marked.kt"),
+        ("kotlin", "paths_canary_holder.kt", "$kotlin/held/Held.kt"),
+        ("kotlin", "paths_canary_twice.kt", "$kotlin/held/Twice.kt"),
+        ("kotlin", "paths_canary_twice.kt", "$kotlin/held/TwiceAgain.kt"),
+        ("kotlin", "paths_canary_broken.kt", "$kotlin/held/Broken.kt"),
+        ("java", "paths_canary_holder.java", "app/src/main/java/shop/marked/held/Held.java"),
+        ("java", "paths_canary_far.java", "app/src/main/java/shop/marked/held/Far.java"),
+    ]
+}
+
+test "no text of a constant of Kotlin is in an element, a note or anything that is shown" {
+    provide { std.sys.SystemFs } {
+        let found = rounds_of(marked_kotlin_files(), [], true)?
+        assert lacking(found.endpoints, [
+            "hooked: GET /…", "patterned: GET /p/{id}", "placed: GET /${"$"}{api.base}/x", "own: GET /${"$"}{api.base}/own",
+            "late: GET /…", "ownLate: GET /…", "renamed: GET /…", "template: GET /…", "written: GET /…",
+            "twice: GET /…", "tooLong: GET /…", "broken: GET /…", "produced: GET /shown",
+            "get: GET /${"$"}{api.base}/x",
+        ]) == ""
+        // A field of Java that is not final, and a chain of Java that ends in one.
+        assert lacking(found.endpoints, ["javas: GET /…", "chain: GET /…"]) == ""
+        assert found.endpoints.len() == 16
+        let lowered = ""
+        for c in found.shown.chars() { std.text.push_char(mut lowered, std.text.lower_char(c)) }
+        assert !lowered.contains("canary")
+    }
+}
+
+/// A controller of `shop.steps` and four files of constants, which are called as `names` says.
+priv fn step_files(controller: str, names: [str]) -> Vec<(str, str, str)> {
+    let java = "app/src/main/java/shop/steps"
+    let out: Vec<(str, str, str)> = [("java", controller.clone(), "$java/Controller.java")]
+    let holders = ["paths_steps_one.java", "paths_steps_two.java", "paths_steps_three.java", "paths_steps_four.java"]
+    // Files are given to the join in the order of their paths.
+    for name in ["A", "B", "C", "D"] {
+        for i in 0..holders.len() {
+            if names[i] == name { out.push(("java", holders[i].clone(), "$java/$name.java")) }
+        }
+    }
+    out
+}
+
+/// Every order of the four names.
+priv fn orders() -> Vec<Vec<str>> {
+    let names = ["A", "B", "C", "D"]
+    let out: Vec<Vec<str>> = []
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                if a == b || a == c || b == c { continue }
+                out.push([names[a].clone(), names[b].clone(), names[c].clone(), names[6 - a - b - c].clone()])
+            }
+        }
+    }
+    out
+}
+
+test "a chain through three files is followed whatever the files are called, and one through four never" {
+    provide { std.sys.SystemFs } {
+        let all_orders = orders()
+        assert all_orders.len() == 24
+        for order in all_orders {
+            let found = rounds_of(step_files("paths_steps.java", order.view_of()), [], true)?
+            assert found.endpoints == ["three: GET /three", "four: GET /…"]
+            assert found.cut == 1
+        }
+    }
+}
+
+test "a circle of constants across two files leaves the path unread, and no bound is counted for it" {
+    provide { std.sys.SystemFs } {
+        let two: Vec<Vec<str>> = [["A", "B", "C", "D"], ["B", "A", "C", "D"]]
+        for order in two {
+            let found = rounds_of(step_files("paths_circle.java", order.view_of()), [], true)?
+            assert found.endpoints == ["round: GET /…"] && found.cut == 0
+        }
+    }
+}

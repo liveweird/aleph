@@ -1,0 +1,329 @@
+/// The constants of other files that the paths of endpoints name. Of each, by its element, its parts are held:
+/// written texts, and the elements of the constants of other files that it names. Once the files that declare
+/// them are read, the texts are put together from these parts, so that no text depends on which file was read
+/// first. Parts and texts are held from the round of the join that reads them to the end of the join. Like what
+/// an annotation is given, they may hold a secret (`aleph.core.Given`), so no type here that holds one is shown.
+namespace aleph.core
+
+/// The most files with a path that is not read that are read again for it.
+pub const MAX_FOLLOWED_FILES: u64 = 1_024
+/// The most constants whose text is held.
+pub const MAX_HELD_CONSTANTS: u64 = 4_096
+/// The longest text, in bytes, that is put together and that the written parts of one constant may have: what a
+/// path may be written with where it stands ([[MAX_ANNOTATION_TEXT]]).
+pub const MAX_HELD_TEXT: u64 = 256
+/// The most parts that are held of one constant.
+pub const MAX_HELD_PIECES: u64 = 64
+/// The most constants of other files that a path leads through, one after another: each takes a round that
+/// reads the files that declare them.
+pub const MAX_CONSTANT_ROUNDS: u64 = 3
+
+/// A reference of a file and the element that it certainly and alone means.
+@derive(Copy)
+pub struct Referred {
+    pub reference: u64,
+    pub element: u64,
+}
+
+/// A part of a constant. It is not shown.
+@derive(Eq)
+pub enum HeldPiece {
+    Text(str)
+    /// The constant of another file, by its element.
+    Of(u64)
+}
+
+/// What a constant comes to in its file. It is not shown.
+pub enum HeldParts {
+    Pieces(Vec<HeldPiece>)
+    /// It is no constant whose text is read.
+    Refused
+    /// A bound stood in the way.
+    Cut
+}
+
+/// What the parts of a constant come to, put together. It is not shown.
+enum Kept {
+    Text(str)
+    Refused
+    Cut
+}
+
+/// Where putting a text together ended.
+@derive(Copy, Eq)
+priv enum Put {
+    Done
+    Refused
+    Cut
+}
+
+/// It is not shown.
+pub struct HeldTexts {
+    priv parts: std.BTreeMap<u64, HeldParts>,
+    /// The elements of `parts`, in the order they were answered for.
+    priv known: Vec<u64>,
+    /// How many of them have pieces.
+    priv with_pieces: u64,
+    /// What `put_together` made of each.
+    priv texts: std.BTreeMap<u64, Kept>,
+}
+
+pub fn HeldTexts.new() -> HeldTexts {
+    HeldTexts { parts: std.BTreeMap.new(), known: [], with_pieces: 0, texts: std.BTreeMap.new() }
+}
+
+/// Whether the constant has been answered for, with its parts or without.
+pub fn HeldTexts.knows(h: HeldTexts, element: u64) -> bool { h.parts.contains(element) }
+
+/// How many constants have been answered for.
+pub fn HeldTexts.answered(h: HeldTexts) -> u64 { h.known.len() }
+
+priv fn same_parts(a: HeldParts, b: HeldParts) -> bool {
+    match (a, b) {
+        (.Pieces(before), .Pieces(now)) => before == now,
+        _ => false,
+    }
+}
+
+/// Keeps what the constant at `element` comes to. Pieces past those of [[MAX_HELD_CONSTANTS]] constants are kept
+/// as cut. One that two declarations give different answers for is refused.
+pub fn HeldTexts.keep(mut h: HeldTexts, element: u64, move parts: HeldParts) {
+    if h.parts.get_view(element) is .Some(before) {
+        if !same_parts(before, parts) { h.parts.insert(element, .Refused) }
+        return
+    }
+    h.known.push(element)
+    if parts is .Pieces(_) {
+        if h.with_pieces >= MAX_HELD_CONSTANTS {
+            h.parts.insert(element, .Cut)
+            return
+        }
+        h.with_pieces += 1
+    }
+    h.parts.insert(element, move parts)
+}
+
+/// Keeps that a bound stood in the way of the constant, where nothing else is known of it.
+pub fn HeldTexts.cut(mut h: HeldTexts, element: u64) {
+    if !h.parts.contains(element) { h.keep(element, .Cut) }
+}
+
+/// Adds the text of the constant at `element` to `out`. `above` are the constants that it is a part of, and
+/// `visited` counts the parts that were gone through. One that is a part of itself is refused, and one past
+/// [[MAX_CONSTANT_ROUNDS]] constants is cut, also where its parts are known from another path.
+priv fn HeldTexts.put(h: HeldTexts, element: u64, mut above: Vec<u64>, mut visited: u64, mut out: str) -> Put {
+    if above.contains(element) { return .Refused }
+    if above.len() >= MAX_CONSTANT_ROUNDS { return .Cut }
+    let .Some(parts) = h.parts.get_view(element) else { return .Cut }
+    let pieces: [HeldPiece] = match parts {
+        .Pieces(pieces) => pieces.view_of(),
+        .Refused => return .Refused,
+        .Cut => return .Cut,
+    }
+    above.push(element)
+    for i in 0..pieces.len() {
+        visited += 1
+        if visited > MAX_CONSTANT_PIECES { return .Cut }
+        match pieces[i] {
+            .Text(text) => {
+                if out.len() + text.len() > MAX_HELD_TEXT { return .Refused }
+                out.push(text)
+            },
+            .Of(other) => {
+                let found = h.put(other, mut above, mut visited, mut out)
+                if found != .Done { return found }
+            },
+        }
+    }
+    above.truncate(above.len() - 1)
+    .Done
+}
+
+/// Puts the text of each constant together from the parts that are held.
+pub fn HeldTexts.put_together(mut h: HeldTexts) {
+    for i in 0..h.known.len() {
+        let element = h.known[i]
+        let above: Vec<u64> = []
+        let visited: u64 = 0
+        let out = ""
+        let kept: Kept = match h.put(element, mut above, mut visited, mut out) {
+            .Done => .Text(out.clone()),
+            .Refused => .Refused,
+            .Cut => .Cut,
+        }
+        h.texts.insert(element, move kept)
+    }
+}
+
+/// The text of the constant, once `put_together` has made it.
+pub fn HeldTexts.text(h: HeldTexts, element: u64) -> Option<str> {
+    match h.texts.get_cloned(element) {
+        .Some(.Text(text)) => .Some(text.clone()),
+        _ => .None,
+    }
+}
+
+/// Whether a bound stood in the way of the constant, or of one that it is put together from.
+pub fn HeldTexts.was_cut(h: HeldTexts, element: u64) -> bool {
+    match h.texts.get_cloned(element) {
+        .Some(.Cut) => true,
+        _ => false,
+    }
+}
+
+/// Where a walk stands: in which constant of the file, none for what was given, at which piece, and how
+/// many constants deep.
+@derive(Copy)
+priv struct Place {
+    of: Option<u64>,
+    next: u64,
+    depth: u64,
+}
+
+/// The part at `next` of what is put together, a constant that is one text being its one part; none past the
+/// end.
+priv fn piece_at(given: Given, next: u64) -> Option<TextPiece> {
+    match given {
+        .Joined(held) => held.get_cloned(next),
+        .Text(text) => if next == 0 { .Some(.Text(text.clone())) } else { .None },
+        _ => .None,
+    }
+}
+
+/// What a text comes to in its file.
+priv struct Walk {
+    /// Its parts in their order, each text joined to the one before it.
+    pieces: Vec<HeldPiece>,
+    /// Whether they are all of it: each name means a constant whose text the compiler puts in place, and the
+    /// texts are at most [[MAX_HELD_TEXT]] bytes.
+    whole: bool,
+    /// Whether it has more than [[MAX_CONSTANT_PIECES]] parts.
+    over: bool,
+}
+
+/// The constants of a file by their element, and its other declarations with none.
+priv fn own_of(facts: FileFacts, declarations: [u64]) -> std.BTreeMap<u64, Option<u64>> {
+    let own: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
+    for d in 0..declarations.len() { own.insert(declarations[d], .None) }
+    for i in 0..facts.constants.len() {
+        let at = facts.constants[i].declaration
+        if at < declarations.len() { own.insert(declarations[at], .Some(i)) }
+    }
+    own
+}
+
+priv fn by_reference(meant: [Referred]) -> std.BTreeMap<u64, u64> {
+    let out: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..meant.len() { out.insert(meant[i].reference, meant[i].element) }
+    out
+}
+
+/// Goes through `root`: the constants of this file that its names mean are put in, by element and never by
+/// name, at most [[MAX_CONSTANT_DEPTH]] of them one inside another, and each constant of another file is a part.
+/// What does not go in makes the walk not whole: no part of a text ever stands for all of it.
+priv fn walked(
+    facts: FileFacts, own: std.BTreeMap<u64, Option<u64>>, meant: std.BTreeMap<u64, u64>, root: Given,
+) -> Walk {
+    let out = Walk { pieces: [], whole: true, over: false }
+    if !(root is .Joined(_) | .Text(_)) {
+        out.whole = false
+        return out
+    }
+    let count: u64 = 0
+    let bytes: u64 = 0
+    let stack: Vec<Place> = [Place { of: .None, next: 0, depth: 0 }]
+    while stack.len() > 0 {
+        let place = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let found: Option<TextPiece> = if place.of is .Some(at) {
+            piece_at(facts.constants[at].text, place.next)
+        } else {
+            piece_at(root, place.next)
+        }
+        let .Some(piece) = found else { continue }
+        count += 1
+        if count > MAX_CONSTANT_PIECES {
+            out.whole = false
+            out.over = true
+            break
+        }
+        stack.push(Place { of: place.of, next: place.next + 1, depth: place.depth })
+        match piece {
+            .Text(text) => if text != "" {
+                bytes += text.len()
+                if bytes > MAX_HELD_TEXT {
+                    out.whole = false
+                    break
+                }
+                let last = out.pieces.len()
+                if last > 0 && out.pieces[last - 1] is .Text(before) {
+                    out.pieces[last - 1] = .Text("$before$text")
+                } else {
+                    out.pieces.push(.Text(text.clone()))
+                }
+            },
+            .Named(reference) => {
+                let .Some(element) = meant.get_cloned(reference) else {
+                    out.whole = false
+                    continue
+                }
+                if own.get_cloned(element) is .Some(constant) {
+                    if constant is .Some(at) && facts.constants[at].inlined && place.depth < MAX_CONSTANT_DEPTH
+                        && facts.constants[at].text is .Text(_) | .Joined(_) {
+                        stack.push(Place { of: .Some(at), next: 0, depth: place.depth + 1 })
+                    } else {
+                        out.whole = false
+                    }
+                } else {
+                    out.pieces.push(.Of(element))
+                }
+            },
+        }
+    }
+    out
+}
+
+/// The elements of other files that `roots` come to, through the constants of this file that their names mean.
+/// `declarations` are the elements that the declarations of the file became.
+pub fn reached(facts: FileFacts, declarations: [u64], meant: [Referred], roots: [Given]) -> Vec<u64> {
+    let own = own_of(facts, declarations)
+    let named = by_reference(meant)
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let out: Vec<u64> = []
+    for r in 0..roots.len() {
+        let walk = walked(facts, own, named, roots[r])
+        for i in 0..walk.pieces.len() {
+            if walk.pieces[i] is .Of(element) && seen.insert(element) { out.push(element) }
+        }
+    }
+    out
+}
+
+/// What the constant at the declaration `at` of the file comes to there; `own` and `named` are what [[own_of]]
+/// and [[by_reference]] give of the file.
+priv fn parts_at(
+    facts: FileFacts, declarations: [u64], own: std.BTreeMap<u64, Option<u64>>, named: std.BTreeMap<u64, u64>,
+    at: u64,
+) -> HeldParts {
+    let found: Option<u64> = if at < declarations.len() { own.get_cloned(declarations[at]) ?? .None } else { .None }
+    // Past what a file is read for, a constant is not told.
+    let .Some(i) = found else { return if facts.untold_texts > 0 { .Cut } else { .Refused } }
+    if !facts.constants[i].inlined { return .Refused }
+    let walk = walked(facts, own, named, facts.constants[i].text)
+    if walk.over { return .Cut }
+    // What is missing of it may be one that was past what the file is read for.
+    if !walk.whole { return if facts.untold_texts > 0 { .Cut } else { .Refused } }
+    if walk.pieces.len() > MAX_HELD_PIECES { return .Cut }
+    .Pieces(walk.pieces.clone())
+}
+
+/// What the constant at each of the declarations `wanted` of the file comes to there, in their order, to be
+/// kept (`HeldTexts.keep`).
+pub fn constant_parts(facts: FileFacts, declarations: [u64], meant: [Referred], wanted: [u64]) -> Vec<HeldParts> {
+    let out: Vec<HeldParts> = []
+    if wanted.len() == 0 { return out }
+    let own = own_of(facts, declarations)
+    let named = by_reference(meant)
+    for i in 0..wanted.len() { out.push(parts_at(facts, declarations, own, named, wanted[i])) }
+    out
+}

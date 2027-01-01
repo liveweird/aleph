@@ -1,7 +1,8 @@
-/// The text of a query that is a constant of its file, or is put together with some. Which constant a name
-/// means is what the platform links, and only an exact link to one declaration of the same file is followed.
-/// A text is put together while the rows of a file are derived and dropped with its facts; like what an
-/// annotation is given, it may hold a secret (`aleph.core.Given`).
+/// The text of a query or of a path that is a constant, or is put together with some. Which constant a name
+/// means is what the platform links, and only an exact link to one declaration is followed: for a query one
+/// of the same file, for a path also one of another file, whose text the join holds (`aleph.core.HeldTexts`).
+/// A text is put together while a file is read and dropped with its facts; like what an annotation is given,
+/// it may hold a secret (`aleph.core.Given`).
 namespace aleph.framework.facts
 
 /// The constants of one file and what its references that read one of them are linked to. It is not shown.
@@ -10,10 +11,16 @@ pub struct Constants {
     priv told: std.BTreeMap<u64, u64>,
     /// By reference: the element that it reads, where the platform is sure of it.
     priv meant: std.BTreeMap<u64, u64>,
+    /// By reference: the text of the constant of another file that it reads.
+    priv held: std.BTreeMap<u64, str>,
+    /// Only a constant that the compiler puts in place is read, also where what is given names it.
+    priv only_inlined: bool,
 }
 
 /// Those of a file that has none.
-pub fn Constants.none() -> Constants { Constants { told: std.BTreeMap.new(), meant: std.BTreeMap.new() } }
+pub fn Constants.none() -> Constants {
+    Constants { told: std.BTreeMap.new(), meant: std.BTreeMap.new(), held: std.BTreeMap.new(), only_inlined: false }
+}
 
 /// `declarations` are the elements that the declarations of the file became.
 pub fn Constants.of(
@@ -40,6 +47,27 @@ pub fn Constants.of(
         out.meant.insert(r, link.target)
     }
     for r in several { let _ = out.meant.remove(r) }
+    out
+}
+
+/// Those of a path: the constants of the file, and of other files those whose texts are `held`. `meant` is
+/// what the platform said of the names of the file before the second reading, each of the name of its
+/// reference. A path names what an annotation may: a value that the compiler puts in place.
+pub fn Constants.bound(
+    facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred], held: aleph.core.HeldTexts,
+) -> Constants {
+    let out = Constants.none()
+    out.only_inlined = true
+    for i in 0..facts.constants.len() {
+        let at = facts.constants[i].declaration
+        if at < declarations.len() { out.told.insert(declarations[at], i) }
+    }
+    for i in 0..meant.len() {
+        let r = meant[i].reference
+        if r >= facts.references.len() || facts.references[r].use_as != .Value { continue }
+        out.meant.insert(r, meant[i].element)
+        if held.text(meant[i].element) is .Some(text) { out.held.insert(r, text) }
+    }
     out
 }
 
@@ -94,9 +122,15 @@ pub fn Constants.read(c: Constants, facts: aleph.core.FileFacts, given: aleph.co
                 out.push(text)
             },
             .Named(reference) => {
-                let .Some(at) = c.named(facts, reference) else { return .Unread }
+                let .Some(at) = c.named(facts, reference) else {
+                    // A constant of another file is one text, put together where it is declared.
+                    let .Some(text) = c.held.get_cloned(reference) else { return .Unread }
+                    if out.len() + text.len() > aleph.core.MAX_ASKED_TEXT { return .Unread }
+                    out.push(text)
+                    continue
+                }
                 // Inside a constant, the order of initialisers would decide what another is.
-                if frame.of is .Some(_) && !facts.constants[at].inlined { return .Unread }
+                if (frame.of is .Some(_) || c.only_inlined) && !facts.constants[at].inlined { return .Unread }
                 if frame.depth >= aleph.core.MAX_CONSTANT_DEPTH { return .Unread }
                 stack.push(Frame { of: .Some(at), next: 0, depth: frame.depth + 1 })
             },

@@ -977,3 +977,67 @@ test "calls that name what is no constant of the file spend none of its texts" {
         assert facts.constants.len() == 1 && told_joined(facts) == 1
     }
 }
+
+/// What a framework that follows the values of its mappings asks, with no constant named.
+priv fn path_asks(move constants: Vec<aleph.core.WantedConstants>) -> aleph.core.TextAsks {
+    let followed: Vec<aleph.core.FollowedAnnotation> = []
+    for name in ["GetMapping", "PostMapping", "RequestMapping"] {
+        followed.push(aleph.core.FollowedAnnotation {
+            annotation: "org.springframework.web.bind.annotation.$name", values: ["value", "path"],
+        })
+    }
+    let out = aleph.core.TextAsks { calls: [], annotations: [], followed }
+    for one in constants { out.constants.insert(one.path.clone(), one.names.clone()) }
+    out
+}
+
+test "a value that is followed is told by its references, whether the file declares the names or not" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("paths_constants", path_asks([]))?
+        let rows = value_rows(facts)
+        for expected in [
+            "OrderController @RequestMapping value=<#API>", "own @GetMapping value=<#OWN>",
+            "imported @GetMapping value=<#ORDERS>", "wildcard @GetMapping value=<#STOCK>",
+            "put @GetMapping value=<#API '/count'>", "late @GetMapping value=<#LATE>",
+            "half @PostMapping value=<#OWN>,<#PATH>", "plain @GetMapping value='/plain'",
+        ] {
+            assert rows.contains(expected.clone())
+        }
+        // Its own constants that they name, and what those name, and no other: `LATE` is not final.
+        assert constant_rows(facts) == [
+            "OWN '/own' inlined", "JOINED <#OWN '/{id}'> inlined", "AROUND '/around' inlined",
+        ]
+    }
+}
+
+test "a value that is not followed stays as the first reading tells it" {
+    provide { std.sys.SystemFs } {
+        let rows = value_rows(asked_sample("paths_constants", path_asks([]))?)
+        assert rows.contains("produced @RequestMapping method=RequestMethod.GET; path=<#OWN>; produces=Media.JSON")
+        // An annotation that is not followed at all.
+        assert rows.contains("stock @Path value=ORDERS")
+    }
+}
+
+test "of a file that is asked for constants those of the names are told, and no other" {
+    provide { std.sys.SystemFs } {
+        let wanted: Vec<aleph.core.WantedConstants> = [aleph.core.WantedConstants { path: "paths_constants_holder.java", names: ["ORDERS"] }]
+        let facts = asked_sample("paths_constants_holder", path_asks(wanted))?
+        assert constant_rows(facts) == ["ORDERS '/orders' inlined"]
+        let elsewhere: Vec<aleph.core.WantedConstants> = [aleph.core.WantedConstants { path: "other.java", names: ["ORDERS"] }]
+        assert asked_sample("paths_constants_holder", path_asks(elsewhere))?.constants.len() == 0
+    }
+}
+
+test "nothing is told of a followed value in the first reading, nor in the second" {
+    provide { std.sys.SystemFs } {
+        for asks in [aleph.core.TextAsks.none(), test_asks()] {
+            let facts = asked_sample("paths_constants", asks.clone())?
+            assert constant_rows(facts).len() == 0
+            let rows = value_rows(facts)
+            assert rows.contains("own @GetMapping value=OWN")
+            assert rows.contains("put @GetMapping value=?")
+            assert asked_sample("paths_constants_holder", asks.clone())?.constants.len() == 0
+        }
+    }
+}

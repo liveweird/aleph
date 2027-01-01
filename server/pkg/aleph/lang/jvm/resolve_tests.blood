@@ -561,3 +561,261 @@ test "an argument that costs too much is left out, and the file stays bounded" {
     assert rows == ["save shop.Order false true"]
     assert resolved.passed_types.len() == 1 && resolved.outcomes.len() == 3
 }
+
+/// A value read by its name alone, from the scope.
+priv fn bare_value_read(mut facts: aleph.core.FileFacts, name: str, scope: u64) {
+    let term = toy_term(mut facts, .Name, name, .None, scope)
+    toy_reference(mut facts, .Value, "toy.reads", name, .Some(term), .None, .None)
+}
+
+/// A value read as a member of what a name is.
+priv fn named_of(mut facts: aleph.core.FileFacts, owner: str, name: str, scope: u64) {
+    let of = toy_term(mut facts, .Name, owner, .None, scope)
+    let term = toy_term(mut facts, .Member, name, .Some(of), scope)
+    toy_reference(mut facts, .Value, "toy.reads", name, .Some(term), .None, .None)
+}
+
+/// A type of constants, one of the package beside the user's, and two files that declare one name.
+priv fn constant_holders() -> Vec<aleph.core.FileFacts> {
+    let paths = toy_file("paths.toy", "shop.paths", [("toy.type", .None, "Paths"), ("toy.value", .Some(0), "API"),
+        ("toy.value", .Some(0), "BASE")])
+    let near = toy_file("near.toy", "shop", [("toy.value", .None, "NEAR")])
+    let twice = toy_file("twice.toy", "shop.two", [("toy.type", .None, "Twice"), ("toy.value", .Some(0), "X")])
+    let again = toy_file("again.toy", "shop.two", [("toy.type", .None, "Twice"), ("toy.value", .Some(0), "X")])
+    [paths, near, twice, again]
+}
+
+/// `Door` with `run`, and `OWN` beside it; with `below`, `Door` takes over a type from outside.
+priv fn constant_user(below: bool) -> aleph.core.FileFacts {
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.callable", .Some(0), "run"),
+        ("toy.value", .Some(0), "OWN")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["shop", "paths", "Paths", "BASE"], false)
+    toy_import(mut user, ["shop", "two", "Twice"], false)
+    toy_import(mut user, ["out", "lib", "Base"], false)
+    toy_import(mut user, ["out", "lib", "FAR"], false)
+    if below { user.shapes[0].supertypes = [toy_type(mut user, "Base", 0)] }
+    named_of(mut user, "Paths", "API", 2)
+    bare_value_read(mut user, "BASE", 2)
+    bare_value_read(mut user, "NEAR", 2)
+    bare_value_read(mut user, "OWN", 2)
+    bare_value_read(mut user, "MISSING", 2)
+    bare_value_read(mut user, "FAR", 2)
+    named_of(mut user, "Twice", "X", 2)
+    toy_call(mut user, "run", .None, 2)
+    user
+}
+
+/// The resolver of the files, with what it was built over.
+priv fn built_resolver(files: Vec<aleph.core.FileFacts>) -> (Resolver, Vec<aleph.core.Element>) {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let done = assemble(toy_plugins(), [], [], outlines)
+    let elements = done.elements.clone()
+    let resolver = Resolver.build([aleph.core.Library.empty("toy.file")], toy_plugins(), elements, done.files, outlines)
+    (resolver, elements)
+}
+
+/// For each value that the last file reads: its name, what `exactly` tells, and what `resolve` of another
+/// resolver of the same files links it to exactly and alone.
+priv fn told_against_linked(files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let at = files.len() - 1
+    let (asking, elements) = built_resolver(files)
+    let (reading, _) = built_resolver(files)
+    let every: Vec<u64> = []
+    for i in 0..files[at].references.len() { every.push(i) }
+    let told = asking.exactly(files[at], at, every.view_of())
+    let resolved = reading.resolve(files[at], at)
+    let out: Vec<str> = []
+    for i in 0..files[at].references.len() {
+        if files[at].references[i].use_as != .Value {
+            assert told[i] is .None
+            continue
+        }
+        let linked: Vec<u64> = []
+        let exact = resolved.outcomes[i].bucket == .Exact
+        for link in resolved.links {
+            if link.reference != i { continue }
+            linked.push(link.target)
+            if link.certainty != .Exact { exact = false }
+        }
+        let read = if exact && linked.len() == 1 { elements[linked[0]].qualified_name.clone() } else { "-" }
+        let said = if told[i] is .Some(e) { elements[e].qualified_name.clone() } else { "-" }
+        out.push("${files[at].references[i].name} $said $read")
+    }
+    out
+}
+
+test "a name that is asked about before the second reading means what that reading links it to" {
+    let files = constant_holders()
+    files.push(constant_user(false))
+    assert told_against_linked(files) == [
+        "API shop.paths.Paths.API shop.paths.Paths.API", "BASE shop.paths.Paths.BASE shop.paths.Paths.BASE",
+        "NEAR shop.NEAR shop.NEAR", "OWN shop.Door.OWN shop.Door.OWN", "MISSING - -", "FAR - -", "X - -",
+    ]
+}
+
+test "a name that two declarations may be is told of neither" {
+    // Two files of one package declare one name at their top.
+    let one = toy_file("one.toy", "shop", [("toy.value", .None, "DUP")])
+    let two = toy_file("two.toy", "shop", [("toy.value", .None, "DUP")])
+    let user = toy_file("user.toy", "shop", [("toy.callable", .None, "run")])
+    bare_value_read(mut user, "DUP", 1)
+    let files: Vec<aleph.core.FileFacts> = [one, two, user]
+    // The second reading has both as candidates.
+    let (reading, _) = built_resolver(files)
+    assert reading.resolve(files[2], 2).outcomes[0].bucket == .Candidate
+    let (asking, _) = built_resolver(files)
+    assert asking.exactly(files[2], 2, [0]) == [.None]
+}
+
+test "asking what a name means makes no element from outside and no link" {
+    let files = constant_holders()
+    files.push(constant_user(false))
+    let at = files.len() - 1
+    let (asking, _) = built_resolver(files)
+    let (untouched, _) = built_resolver(files)
+    let every: Vec<u64> = []
+    for i in 0..files[at].references.len() { every.push(i) }
+    let _ = asking.exactly(files[at], at, every.view_of())
+    assert asking.take_external_elements().len() == 0
+    // And what comes after is numbered and linked as if nothing had been asked.
+    let after = asking.resolve(files[at], at)
+    let alone = untouched.resolve(files[at], at)
+    assert after.outcomes == alone.outcomes && after.links == alone.links
+    assert asking.take_external_elements() == untouched.take_external_elements()
+}
+
+test "a bare name inside a class that takes over a type from outside is not told" {
+    let files = constant_holders()
+    files.push(constant_user(true))
+    // The second reading links the four to the repository's all the same; a member of the type from
+    // outside may come first, also one that a qualified name starts with.
+    assert told_against_linked(files) == [
+        "API - shop.paths.Paths.API", "BASE - shop.paths.Paths.BASE",
+        "NEAR - shop.NEAR", "OWN shop.Door.OWN shop.Door.OWN", "MISSING - -", "FAR - -", "X - -",
+    ]
+    // Nor is one of a class around, where the one inside takes over from outside.
+    let nested = toy_file("outer.toy", "shop", [("toy.type", .None, "Outer"), ("toy.value", .Some(0), "O"),
+        ("toy.type", .Some(0), "Inner"), ("toy.callable", .Some(2), "run"), ("toy.type", .Some(0), "Plain"),
+        ("toy.callable", .Some(4), "go")])
+    toy_import(mut nested, ["out", "lib", "Base"], false)
+    nested.shapes[2].supertypes = [toy_type(mut nested, "Base", 0)]
+    marked(mut nested, 1, .Public, true)
+    bare_value_read(mut nested, "O", 4)
+    bare_value_read(mut nested, "O", 6)
+    assert told_against_linked([nested]) == ["O - shop.Outer.O", "O shop.Outer.O shop.Outer.O"]
+}
+
+test "a qualified name is told below a type from outside only where what it starts with is written nearer" {
+    // `Door` takes over from outside and holds a type `Own` with a constant, as `Plain` around nothing does.
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Own"),
+        ("toy.value", .Some(1), "X"), ("toy.callable", .Some(0), "run"), ("toy.type", .None, "Plain"),
+        ("toy.callable", .Some(4), "go")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["out", "lib", "Base"], false)
+    user.shapes[0].supertypes = [toy_type(mut user, "Base", 0)]
+    named_of(mut user, "Own", "X", 4)
+    named_of(mut user, "Paths", "API", 4)
+    named_of(mut user, "Paths", "API", 6)
+    // A name before the member: `shop.paths.Paths.API`.
+    let package = toy_term(mut user, .Name, "shop", .None, 4)
+    let within = toy_term(mut user, .Member, "paths", .Some(package), 4)
+    let holder = toy_term(mut user, .Member, "Paths", .Some(within), 4)
+    let read = toy_term(mut user, .Member, "API", .Some(holder), 4)
+    toy_reference(mut user, .Value, "toy.reads", "API", .Some(read), .None, .None)
+    let files = constant_holders()
+    files.push(user)
+    assert told_against_linked(files) == [
+        "X shop.Door.Own.X shop.Door.Own.X", "API - shop.paths.Paths.API", "API shop.paths.Paths.API shop.paths.Paths.API",
+        "API - shop.paths.Paths.API",
+    ]
+}
+
+/// `Door` with `run` and a companion that holds `OWN`; with `below`, the companion takes over a type from
+/// outside, and `Door` itself takes over none.
+priv fn companion_user(below: bool) -> aleph.core.FileFacts {
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Companion"),
+        ("toy.value", .Some(1), "OWN"), ("toy.callable", .Some(0), "run")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["shop", "paths", "Paths", "BASE"], false)
+    toy_import(mut user, ["out", "lib", "Base"], false)
+    user.shapes[1].is_companion = true
+    if below { user.shapes[1].supertypes = [toy_type(mut user, "Base", 0)] }
+    named_of(mut user, "Paths", "API", 4)
+    bare_value_read(mut user, "BASE", 4)
+    bare_value_read(mut user, "OWN", 4)
+    user
+}
+
+test "a name is not told where a companion takes over a type from outside" {
+    let files = constant_holders()
+    files.push(companion_user(false))
+    assert told_against_linked(files) == [
+        "API shop.paths.Paths.API shop.paths.Paths.API", "BASE shop.paths.Paths.BASE shop.paths.Paths.BASE",
+        "OWN shop.Door.Companion.OWN shop.Door.Companion.OWN",
+    ]
+    // What the companion declares itself is also behind what it takes over.
+    let below = constant_holders()
+    below.push(companion_user(true))
+    assert told_against_linked(below) == [
+        "API - shop.paths.Paths.API", "BASE - shop.paths.Paths.BASE", "OWN - shop.Door.Companion.OWN",
+    ]
+}
+
+/// Two files of the package that each declare a type `Base`, so that which of them is taken over cannot be told.
+priv fn two_bases() -> Vec<aleph.core.FileFacts> {
+    let files = constant_holders()
+    files.push(toy_file("base.toy", "shop", [("toy.type", .None, "Base")]))
+    files.push(toy_file("other.toy", "shop", [("toy.type", .None, "Base")]))
+    files
+}
+
+/// `Door` with `run`, which reads `BASE` by its name, or `Paths.API`. `Door`, or its companion, takes over `Base`.
+priv fn below_one_of_two(qualified: bool, companion: bool) -> aleph.core.FileFacts {
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Companion"),
+        ("toy.callable", .Some(0), "run")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["shop", "paths", "Paths", "BASE"], false)
+    user.shapes[1].is_companion = true
+    let taking: u64 = if companion { 1 } else { 0 }
+    user.shapes[taking].supertypes = [toy_type(mut user, "Base", 0)]
+    if qualified { named_of(mut user, "Paths", "API", 3) } else { bare_value_read(mut user, "BASE", 3) }
+    user
+}
+
+test "a bare name is not told where what a type takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(false, false))
+    assert told_against_linked(files) == ["BASE - shop.paths.Paths.BASE"]
+}
+
+test "a qualified name is not told where what a type takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(true, false))
+    assert told_against_linked(files) == ["API - shop.paths.Paths.API"]
+}
+
+test "a name is not told where what a companion takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(false, true))
+    assert told_against_linked(files) == ["BASE - shop.paths.Paths.BASE"]
+    let qualified = two_bases()
+    qualified.push(below_one_of_two(true, true))
+    assert told_against_linked(qualified) == ["API - shop.paths.Paths.API"]
+}
+
+test "a file whose declarations are not those of the table is told nothing" {
+    let files = constant_holders()
+    files.push(constant_user(false))
+    let at = files.len() - 1
+    let (resolver, _) = built_resolver(files)
+    let every: Vec<u64> = []
+    for i in 0..files[at].references.len() { every.push(i) }
+    let other = constant_user(false)
+    other.declarations.truncate(2)
+    let none: Vec<Option<u64>> = []
+    for _ in 0..every.len() { none.push(.None) }
+    assert resolver.exactly(other, at, every.view_of()) == none
+    assert resolver.exactly(files[at], 99, every.view_of()) == none
+}

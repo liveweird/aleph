@@ -4,7 +4,18 @@ namespace aleph.framework.jakarta
 
 priv const PACKAGES: [str; 2] = ["jakarta.ws.rs", "javax.ws.rs"]
 
-pub fn endpoint_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, mut out: Vec<aleph.core.Lead>) {
+/// The value of `@Path`: a name in it is followed.
+fn followed_paths() -> Vec<aleph.core.FollowedAnnotation> {
+    let out: Vec<aleph.core.FollowedAnnotation> = []
+    for package in PACKAGES { out.push(aleph.core.FollowedAnnotation { annotation: "$package.Path", values: ["value"] }) }
+    out
+}
+
+/// What the file shows of its endpoints, with the names in paths that `constants` knows.
+pub fn endpoint_leads(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, constants: aleph.framework.facts.Constants,
+    mut out: Vec<aleph.core.Lead>,
+) {
     for i in 0..facts.declarations.len() {
         if !aleph.framework.facts.is_handler_kind(facts.declarations[i].kind) { continue }
         let .Some(method) = marks.first(i, ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]) else { continue }
@@ -12,13 +23,18 @@ pub fn endpoint_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.
         if holder >= i || !aleph.framework.facts.is_concrete_class(facts.declarations[holder]) { continue }
         let .Some(around) = marks.first(holder, ["Path"]) else { continue }
         let needs: Vec<aleph.core.Need> = [method.needed(PACKAGES), around.needed(PACKAGES)]
-        let base = aleph.framework.routes.paths(facts.annotations[around.annotation], ["value"])
+        let base = aleph.framework.routes.paths(facts, constants, facts.annotations[around.annotation], ["value"])
         let paths: Vec<str> = [""]
+        let open = base.open
         if marks.first(i, ["Path"]) is .Some(own) {
             needs.push(own.needed(PACKAGES))
-            paths = aleph.framework.routes.paths(facts.annotations[own.annotation], ["value"])
+            let of_method = aleph.framework.routes.paths(facts, constants, facts.annotations[own.annotation], ["value"])
+            paths = of_method.paths.clone()
+            if of_method.open { open = true }
         }
         let evidence = "@Path, @${method.name}"
-        aleph.framework.routes.leads_of(i, ENDPOINT, method.line, [method.name.clone()], base, paths, evidence, needs, mut out)
+        aleph.framework.routes.leads_of(
+            i, ENDPOINT, method.line, [method.name.clone()], base.paths, paths, evidence, needs, open, mut out,
+        )
     }
 }
