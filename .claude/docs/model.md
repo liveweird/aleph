@@ -136,6 +136,20 @@ the 321 calls that should give a row Aleph has 319, each to the entity that `jav
 beside them. The two missed are `em.remove(em.find(..))`. No other dependency, element or unresolved name of the ten
 projects changed, but for the use counts of the tables and of the classes around.
 
+**What a Kotlin type takes over from outside, measured** on the same ten projects (2027-01-01): 597 more dependencies
+of `kotlin` and two of `quarkus`, in Flow 350, Toadie 194, Lettuce 48 and five in three others; nothing else changed
+but the unresolved names that became them and the use counts. Nearly all are columns (`varchar(..)`, `long(..)`) in a
+table class of Exposed; the rest are calls of an exception's or a repository's inherited function. Every type they lead
+to in Flow, Toadie and Lettuce was looked up in the source, and takes over a class of a library. The first try had two
+wrong ones, calls of functions that gRPC generates, which are refused since. In the made programs Aleph now finds 1,048
+of 1,067 rows of Spring Data (897 before) and 730 of 758 of Panache (659 before), and invents none.
+
+**Queries held in constants, measured** on the same ten projects (2027-01-01): 36 more dependencies and 22 more names
+without a table, all in GeoPulse. `javac` was asked for the text that it makes of each constant, and a parser of SQL for
+the tables in it: 47 texts, of which 38 are put together within one file, and Aleph names the same tables for each of
+those, and no other. Of the rest six are `EXPLAIN` with a constant of another file, and three name no table. Nothing else
+changed in the ten projects but the use counts that follow.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 

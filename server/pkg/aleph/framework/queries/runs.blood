@@ -54,10 +54,11 @@ priv fn Runs.notice(mut r: Runs, added: [aleph.core.Element], first: u64) {
 priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Vec<Query> {
     let out: Vec<Query> = []
     if r.at.len() == 0 { return out }
-    // The calls that are given a text, by the reference that names each.
+    // The calls that are given a text, or one with constants in it, by the reference that names each.
     let given: std.BTreeSet<u64> = std.BTreeSet.new()
     for one in facts.passed {
-        if one.text is .Text(_) && one.reference < facts.references.len() { let _ = given.insert(one.reference) }
+        if !(one.text is .Text(_) | .Joined(_)) || one.reference >= facts.references.len() { continue }
+        let _ = given.insert(one.reference)
     }
     if given.len() == 0 { return out }
     let meant: std.BTreeMap<u64, (Language, aleph.core.Certainty)> = std.BTreeMap.new()
@@ -86,11 +87,13 @@ priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.F
 /// Adds the rows of the queries of one file: those of its calls, and `annotated`, which the plugin read
 /// from annotations. `file` and `declarations` are the elements that the file and its declarations
 /// became, `added` the elements from outside that it was the first to name, numbered from `first`. It is
-/// given every file that is resolved, so that no element from outside is missed.
+/// given every file that is resolved, so that no element from outside is missed. A text that names a
+/// constant is put together from `constants` when its query is added, one at a time, so that no more than
+/// one is held however many queries name it.
 pub fn Runs.derive(
     mut r: Runs, catalog: Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
     resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, annotated: [Query],
-    mut out: aleph.core.Derived,
+    constants: aleph.framework.facts.Constants, mut out: aleph.core.Derived,
 ) {
     r.notice(added, first)
     let called = r.called(facts, resolved)
@@ -100,17 +103,24 @@ pub fn Runs.derive(
     let untold: u64 = 0
     for i in 0..(called.len() + annotated.len()) {
         if !reads.step(1) { break }
-        if i < called.len() {
-            add_query(catalog, facts, file, declarations, called[i], mut reads, mut writes, mut untold)
+        let query = if i < called.len() {
+            put_together(constants, facts, called[i])
         } else {
-            add_query(
-                catalog, facts, file, declarations, annotated[i - called.len()], mut reads, mut writes, mut untold,
-            )
+            put_together(constants, facts, annotated[i - called.len()])
         }
+        add_query(catalog, facts, file, declarations, query, mut reads, mut writes, mut untold)
     }
     out.untold_names = out.untold_names.saturating_add(untold)
     out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
     out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
+
+/// The query with the constants that its text names put in.
+priv fn put_together(constants: aleph.framework.facts.Constants, facts: aleph.core.FileFacts, query: Query) -> Query {
+    Query {
+        reference: query.reference, language: query.language, certainty: query.certainty,
+        text: constants.read(facts, query.text), by: query.by.clone(),
+    }
 }
 
 /// Adds the rows of one query, from the declaration that writes the reference to the tables that the text

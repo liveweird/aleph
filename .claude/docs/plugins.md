@@ -462,15 +462,38 @@ file, or a pair that both the code and the framework join is counted twice.
     which is then the one that is meant and which the file does not show. Lost with that are the callbacks written
     as such classes that pass a local of the method around, and in Kotlin also what such a class gives its supertype
     (Java's `new T(x) {}` reads `x` outside the class). A local and a call that are both in the class are read.
+    In a Kotlin script, an object written with nothing declared around it cannot be told apart, so from there on no
+    local and no constant is read.
+  - **A constant of the same file** that the argument or the value names, alone or among texts joined by `+`, is told too
+    (`FileFacts.constants`), and the argument is then `Given.Joined`: texts, and the references that read the names. The
+    reader copies the text of a constant only where an asked call or annotation of that file writes its name, or a
+    constant that is read so does, and decides nothing by it. Which declaration a name means is what the platform links:
+    `framework/facts/constants.blood` puts the text together only where the link is exact and to one constant of this file.
+    - In Java a constant is a field that is final, or of an interface, of type `String`, with its text where it is
+      declared. In Kotlin it is a `val` with its text there and no getter, delegate, receiver, `open`, `override` or
+      `lateinit`. A name inside the text of a constant is followed in Kotlin only to a `const val`, since another `val`
+      may not have its value yet. In Java one that is reached through `this` inside such a text is not followed: that is
+      no constant to the language, and may be `null` still.
+    - At most four constants deep, 8,192 bytes and 1,024 parts. Each constant that is read spends one of the 512 texts
+      below, once however many calls name it. A call that only names constants spends none; one that joins a name with a
+      text spends one, as does every further call that passes the same local.
+    - What the calls and values of one file may put together from constants is bounded as well: 4,194,304 bytes and parts
+      (`MAX_PUT_TOGETHER`, 512 x 8,192). Each is charged with the largest constant of each name that it writes, before it
+      is told. One that no longer fits is not told and is counted into `QUERY_TEXTS_CUT`; a smaller one after it is.
+    - Not read: a constant of another file, a link that is not exact, a name that in Kotlin is a parameter of the
+      constructor where it stands, `.formatted(..)`, `String.format`, a number among
+      the parts, a template of Kotlin, `NAME.trimIndent()` at the call, and every constant of a file that the parser did
+      not take whole.
+    - In Kotlin a name inside a class that takes over a type from outside, or under a receiver that nothing shows, is
+      linked to the file's own declaration, as every name is. Where that type has a member of the name, the text read is
+      the wrong one.
   - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
     `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
     Where every name that the call may mean is such a member, the platform types the argument as it types a receiver,
     after all references of the file are settled, so that no link depends on it (`FileResolution.passed_types`).
-    In a Kotlin script, an object written with nothing declared around it cannot be told apart, so from there on no
-    local is read.
-  - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a field, a
-    parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
+  - Not read: a text with a `$` template; a call or a number among the parts, or a name of anything but such a
+    constant; a field that is none, a parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
     text over 8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
   - Not read either, so that no shorter or other text is taken for the one the program has: what stands where the
     parser could not take something beside it (an `ERROR` among the arguments of the call, the values of the
@@ -713,7 +736,8 @@ exactly one of them may answer and every other is known not to. It is left unres
   and is not `inner`;
 - where a declaration around has context receivers, or a type around declares an extension of the name;
 - where the file's package has code that is not read, as a generator's: the file writes a type by a single name that
-  nothing explains. So is a call that is given nothing but a function after it (`helloReply { .. }`);
+  nothing explains, which also holds for a type of Java or Kotlin that the platform does not list (`StringBuffer`). So is
+  a call that is given nothing but a function after it (`helloReply { .. }`);
 - for a name in capitals, one that every value has, and one the language writes into the type.
 
 *A call on the name of a class* (`Hero.findById(1)`) is inside its companion where that takes something over from outside.
@@ -1666,8 +1690,8 @@ is not told as of a framework that the code does not use. It declares no element
 
 **What is not told**, each without a word but where the lines above say otherwise:
 
-- a text that is a constant, a local that is assigned again, `String.format`, a builder or a Kotlin template; one that the reader or the
-  tokenizer refuses (below);
+- a constant of another file, a local that is assigned again, `String.format`, a builder or a Kotlin template; a text that
+  the reader or the tokenizer refuses (below);
 - a receiver whose type is not written and not followed: `conn.createStatement().executeQuery(..)`, `var st =
   conn.createStatement()`, `getJdbcTemplate()`, and in Kotlin `getEntityManager()` of a Panache repository;
 - a call through a type of the repository that takes one of the types over (`interface Em extends EntityManager`, `class
@@ -1866,7 +1890,7 @@ Which code reads and writes a table through Panache. The rules of "Repositories:
 | starts with `from` in `delete` | the same, behind the `delete` that Panache writes before it |
 | starts with `from` in `update`, or with `#`, a named query | nothing |
 | any other: `status = ?1`, `order by name`, `fromDate > ?1` | the entity's table |
-| not read: a constant, a text that is put together, an entity handed to `delete` | the entity's table, possible |
+| not read: a constant of another file, a text that the program puts together, an entity handed to `delete` | the entity's table, possible |
 
 The first word counts only as a whole word with white space behind it, in any case. A table that a subquery inside a
 fragment names is not told.

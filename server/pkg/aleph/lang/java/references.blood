@@ -99,6 +99,15 @@ priv struct Declared {
     is_type: bool,
 }
 
+/// What is asked for at one place of the facts.
+@derive(Copy)
+priv enum Place {
+    /// What the call at this place of `passed` is given.
+    Passed(u64)
+    /// An item of an annotation: its place among those told, the value and the item.
+    Item(u64, u64, u64)
+}
+
 priv struct Build {
     types: Vec<aleph.core.TypeRef>,
     terms: Vec<aleph.core.Term>,
@@ -161,10 +170,21 @@ priv struct Build {
     /// spent on what was asked (`MAX_ASKED_PER_FILE`).
     passed: Vec<aleph.core.Passed>,
     asked: u64,
+    /// The places that name a constant and are told nothing, what they would have putting together being
+    /// past its bound.
+    refused: u64,
     /// Those of `passed` that pass a local, each as its place there and the declarator of the local, and the
     /// declarators whose local something assigns.
     by_local: Vec<(u64, u64)>,
     assigned: std.BTreeSet<u64>,
+    /// By the node of a name or of a field access that reads a value by a reference: that reference, one
+    /// more than its place.
+    reference_of: Vec<u64>,
+    /// Where something is asked for and was not read as a text, each with its node: a constant may stand
+    /// there.
+    named_places: Vec<(Place, u64)>,
+    /// The declarator of every field, with its declaration.
+    fields: Vec<(u64, u64)>,
     parameters: std.BTreeMap<u64, str>,
     /// The simple names imported from Lombok, those imported from elsewhere, and whether all of
     /// one of its packages is imported.
@@ -185,17 +205,20 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
         flows: std.BTreeMap.new(),
         lost: std.BTreeSet.new(), subjects: [], group_patterns: [], group_marks: [], superclasses: std.BTreeMap.new(),
         writes: std.BTreeMap.new(), annotations: [], given: [], told: std.BTreeMap.new(), passed: [], asked: 0,
-        by_local: [], assigned: std.BTreeSet.new(),
+        refused: 0,
+        by_local: [], assigned: std.BTreeSet.new(), reference_of: [], named_places: [], fields: [],
         parameters: std.BTreeMap.new(), lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
         type_nodes: [],
     }
     b.term_of.reserve(nodes)
     b.type_of.reserve(nodes)
     b.taken.reserve(nodes)
+    b.reference_of.reserve(nodes)
     for _ in 0..nodes {
         b.term_of.push(0)
         b.type_of.push(0)
         b.taken.push(false)
+        b.reference_of.push(0)
     }
     for i in 0..facts.declarations.len() {
         b.shapes.push(aleph.core.Shape.none())
@@ -484,7 +507,14 @@ priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, na
     }
     let term = add_named_term(mut b, .Name, name, .None, ctx)
     hold(mut b, node, term)
+    let next = b.references.len()
     refer_read(unit, mut b, node, ctx, name, term)
+    note_reference(mut b, node, next)
+}
+
+/// Notes that the node reads a value by the reference made last, where one was made at `next`.
+priv fn note_reference(mut b: Build, node: u64, next: u64) {
+    if b.references.len() > next && node < b.reference_of.len() { b.reference_of[node] = next + 1 }
 }
 
 // --- written types
@@ -813,7 +843,9 @@ priv fn tell_given(unit: Unit, mut b: Build, node: u64, reference: u64, owner: O
     let so_far = b.told.get_cloned(holder) ?? 0
     if so_far >= aleph.core.MAX_ANNOTATIONS { return }
     b.told.insert(holder, so_far + 1)
-    let (values, cut) = given_values(unit, node, wanted, mut b.asked)
+    let named: Vec<(u64, u64, u64)> = []
+    let (values, cut) = given_values(unit, node, wanted, mut b.asked, mut named)
+    for one in named { b.named_places.push((.Item(b.given.len(), one.0, one.1), one.2)) }
     let parameter = b.parameters.get_cloned(node) ?? ""
     b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
 }
@@ -910,6 +942,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     if facts.status == .Parsed {
         fill_made(unit, nodes, mut b)
         fill_local_texts(unit, mut b)
+        facts.constants = fill_constants(unit, mut b, facts.declarations.view_of())
     }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
@@ -919,7 +952,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     facts.annotations = std.mem.take(mut b.given)
     facts.passed = std.mem.take(mut b.passed)
     // What is asked past the bound is counted on, and is that much over it.
-    facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE)
+    facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE) + b.refused
 }
 
 priv fn enter_node(
@@ -1446,6 +1479,7 @@ priv fn enter_field(
         let value = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
         b.shapes[declared].scope = .Some(scope)
         b.shapes[declared].result = dimensioned(unit, mut b, written, c, own)
+        b.fields.push((c, declared))
         jobs.push(job(c, value, .Enter))
     }
     push_jobs_of(jobs, mut stack)
@@ -2151,6 +2185,7 @@ priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u
     // no other call walks, so all of them together cost what the file is long.
     // A call asked only for its type has no text read.
     let text: aleph.core.Given = if texted && !broken { asked_item(unit, arguments[0]) } else { .Unread }
+    if texted && !broken && !(text is .Text(_)) { b.named_places.push((.Passed(b.passed.len()), arguments[0])) }
     if text is .Text(_) {
         b.asked += 1
         if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
@@ -2212,11 +2247,222 @@ priv fn fill_local_texts(unit: Unit, mut b: Build) {
             if item is .Text(_) { let _ = texts.insert(declarator) }
             read.insert(declarator, item)
         }
-        if !texts.contains(declarator) { continue }
+        if !texts.contains(declarator) {
+            if given_value(unit, declarator) is .Some(value) { b.named_places.push((.Passed(at), value)) }
+            continue
+        }
         b.asked += 1
         if b.asked > aleph.core.MAX_ASKED_PER_FILE { continue }
         if read.get_cloned(declarator) is .Some(.Text(text)) { b.passed[at].text = .Text(text) }
     }
+}
+
+/// The names of the values that a text at `node` reads, where it is literals and names that `+` puts
+/// together and each name is read by a reference: a local, a parameter and a name that nothing may be
+/// said of make none.
+priv fn names_read(unit: Unit, b: Build, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(names) = names_in(unit, node) else { return out }
+    for name in names {
+        let held = b.reference_of.get_cloned(name) ?? 0
+        if held == 0 || held > b.references.len() { return [] }
+        out.push(b.references[held - 1].name.clone())
+    }
+    out
+}
+
+/// The text at `node` with the references that read its names.
+priv fn joined_of(unit: Unit, b: Build, node: u64) -> Option<aleph.core.Given> {
+    let .Some(parts) = named_parts(unit, node) else { return .None }
+    let out: Vec<aleph.core.TextPiece> = []
+    for part in parts {
+        match part {
+            .Text(text) => out.push(.Text(text.clone())),
+            .Name(name) => {
+                let held = b.reference_of.get_cloned(name) ?? 0
+                if held == 0 { return .None }
+                out.push(.Named(held - 1))
+            },
+        }
+    }
+    .Some(.Joined(out))
+}
+
+/// Whether the field can be a constant: final, or of an interface, of a type written as `String`, with
+/// its value at the declaration and nothing there that the parser could not take.
+priv fn is_constant_field(unit: Unit, declarator: u64, declaration: aleph.core.Declaration) -> bool {
+    let written = declaration.signature.result.clone()
+    declaration.properties.is_mutable == .Some(false) && (written == "String" || written == "java.lang.String")
+        && given_value(unit, declarator) is .Some(_) && !has_error(unit, declarator)
+}
+
+/// Those of `fields` that can be a constant: the place of each name in `places`, and there the places in
+/// `fields` of those of the name, in their order.
+priv struct Constables {
+    names: std.BTreeMap<str, u64>,
+    places: Vec<Vec<u64>>,
+}
+
+/// The places in `fields` of those that can be a constant, by their names. Of two of one name in one
+/// declaration neither is taken.
+priv fn constant_fields(unit: Unit, b: Build, declarations: [aleph.core.Declaration]) -> Constables {
+    let held: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let keys: Vec<str> = []
+    for field in b.fields {
+        let key = ""
+        if field.1 < declarations.len() {
+            let parent = if declarations[field.1].parent is .Some(p) { "$p" } else { "" }
+            key = "$parent ${declarations[field.1].name}"
+        }
+        held.insert(key.clone(), (held.get_cloned(key) ?? 0) + 1)
+        keys.push(key)
+    }
+    let out = Constables { names: std.BTreeMap.new(), places: [] }
+    for i in 0..b.fields.len() {
+        let (declarator, declared) = b.fields[i]
+        if declared >= declarations.len() || (held.get_cloned(keys[i]) ?? 0) != 1 { continue }
+        if !is_constant_field(unit, declarator, declarations[declared]) { continue }
+        let name = declarations[declared].name.clone()
+        if out.names.get_cloned(name) is .Some(at) {
+            out.places[at].push(i)
+        } else {
+            out.names.insert(name, out.places.len())
+            out.places.push([i])
+        }
+    }
+    out
+}
+
+/// Whether one of the names goes through `this` or `super`, which no name of a constant expression does
+/// (JLS 15.29): a value that is put together with one is not that of its parts.
+priv fn through_instance(unit: Unit, names: [u64]) -> bool {
+    for name in names {
+        for part in unit.text(name).split(".") {
+            if part == "this" || part == "super" { return true }
+        }
+    }
+    false
+}
+
+/// Reads the constants of the file that what is asked for names, and those that these name in turn, and
+/// tells each place that names one by the references that read its names. Which constant a name means is
+/// not settled here: the name only decides what is copied. No text is copied of any other constant.
+///
+/// Each constant that is told spends one text of the file, and so does each place that is given a text or a
+/// further copy of what another place is given. Each value is walked once, each name sought once. The first
+/// place of a value of names alone spends nothing and holds no more pieces than the value is written with,
+/// so all of them together hold no more than the file is long. What a framework would put together for the
+/// places is bounded apart from that, at `MAX_PUT_TOGETHER`, which each place is charged to.
+priv fn fill_constants(
+    unit: Unit, mut b: Build, declarations: [aleph.core.Declaration],
+) -> Vec<aleph.core.Constant> {
+    if b.named_places.len() == 0 { return [] }
+    // By node: the names that a place reads. Many calls may pass one local, and its value is walked once.
+    let at_node: std.BTreeMap<u64, Vec<str>> = std.BTreeMap.new()
+    let sought: std.BTreeSet<str> = std.BTreeSet.new()
+    let next: Vec<str> = []
+    for i in 0..b.named_places.len() {
+        let node = b.named_places[i].1
+        if at_node.contains(node) { continue }
+        let names = names_read(unit, b, node)
+        for name in names {
+            if sought.insert(name.clone()) { next.push(name.clone()) }
+        }
+        at_node.insert(node, names)
+    }
+    if next.len() == 0 { return [] }
+    let fields = constant_fields(unit, b, declarations)
+    // By declaration, so that they are told in the order of the declarations.
+    let told: std.BTreeMap<u64, aleph.core.Given> = std.BTreeMap.new()
+    let told_names: std.BTreeSet<str> = std.BTreeSet.new()
+    for _ in 0..aleph.core.MAX_CONSTANT_DEPTH {
+        let round = std.mem.take(mut next)
+        for wanted in round {
+            let .Some(named) = fields.names.get_cloned(wanted) else { continue }
+            for k in 0..fields.places[named].len() {
+                let i = fields.places[named][k]
+                let (declarator, declared) = b.fields[i]
+                let .Some(value) = given_value(unit, declarator) else { continue }
+                // Nothing is copied unless each part is a literal or a name that a reference reads.
+                let .Some(found) = names_in(unit, value) else { continue }
+                let names = names_read(unit, b, value)
+                if names.len() != found.len() || through_instance(unit, found.view_of()) { continue }
+                if b.asked >= aleph.core.MAX_ASKED_PER_FILE {
+                    b.asked += 1
+                    continue
+                }
+                let item = asked_item(unit, value)
+                let text: aleph.core.Given = if item is .Text(_) {
+                    item
+                } else {
+                    let .Some(joined) = joined_of(unit, b, value) else { continue }
+                    joined
+                }
+                b.asked += 1
+                told.insert(declared, text)
+                let _ = told_names.insert(wanted.clone())
+                for name in names {
+                    if sought.insert(name.clone()) { next.push(name.clone()) }
+                }
+            }
+        }
+    }
+    if told.len() == 0 { return [] }
+    let out: Vec<aleph.core.Constant> = []
+    for at in 0..declarations.len() {
+        if told.get_cloned(at) is .Some(text) { out.push(aleph.core.Constant { declaration: at, text, inlined: true }) }
+    }
+    // By node: one more than the place in `joins` of what its places are told, and 0 where they are told
+    // nothing. Many places may pass one local, whose value is walked once, also where it comes to nothing.
+    let made: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let joins: Vec<aleph.core.Given> = []
+    // With each of `joins`, what putting it together comes to, and what was put together so far.
+    let sizes = aleph.core.Sizes.of(out.view_of(), declarations, b.references.view_of())
+    let charges: Vec<u64> = []
+    let charged: u64 = 0
+    for i in 0..b.named_places.len() {
+        let (place, node) = b.named_places[i]
+        let again = made.contains(node)
+        if !again {
+            let at: u64 = 0
+            let names = at_node.get_cloned(node) ?? []
+            if (for n in 0..names.len() { if told_names.contains(names[n]) { break true } } else { false }) {
+                if joined_of(unit, b, node) is .Some(joined) {
+                    charges.push(sizes.charge(joined, b.references.view_of()))
+                    joins.push(joined)
+                    at = joins.len()
+                }
+            }
+            made.insert(node, at)
+        }
+        let at = made.get_cloned(node) ?? 0
+        if at == 0 { continue }
+        // A framework puts the text together again for each place, so each is charged for it, and one that
+        // is past the bound costs no more than this look.
+        if charged + charges[at - 1] > aleph.core.MAX_PUT_TOGETHER {
+            b.refused += 1
+            continue
+        }
+        // Names alone are places of references and no text: the first place of a value of them spends
+        // nothing. A text, and a further copy of either, is kept once more for its place.
+        if again || joins[at - 1].holds_text() {
+            let full = b.asked >= aleph.core.MAX_ASKED_PER_FILE
+            b.asked += 1
+            if full { continue }
+        }
+        charged += charges[at - 1]
+        let joined = joins[at - 1].clone()
+        match place {
+            .Passed(at) => if at < b.passed.len() { b.passed[at].text = joined },
+            .Item(at, value, item) => {
+                if at < b.given.len() && value < b.given[at].values.len()
+                    && item < b.given[at].values[value].items.len() {
+                    b.given[at].values[value].items[item] = joined
+                }
+            },
+        }
+    }
+    out
 }
 
 /// The term of a name made of several parts, which no reference is made for but the last.
@@ -2515,7 +2761,9 @@ priv fn leave_access(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build)
     if b.writes.get_cloned(node) is .Some(update) {
         refer_assigned(unit, mut b, field, ctx, name, term, update)
     } else {
+        let next = b.references.len()
         refer_read(unit, mut b, field, ctx, name, term)
+        note_reference(mut b, node, next)
     }
 }
 

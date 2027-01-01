@@ -1,0 +1,139 @@
+namespace aleph.framework.facts
+
+/// A file with a constant for each entry, its name, its text and whether it is inlined, and a reference
+/// that reads each of `read`. Declaration `i` is element `100 + i`.
+priv fn file_of(constants: Vec<(str, aleph.core.Given, bool)>, read: [str]) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for i in 0..constants.len() {
+        let (name, text, inlined) = constants[i].clone()
+        facts.declarations.push(aleph.core.Declaration {
+            kind: "java.field", parent: .None, name, signature: aleph.core.Signature.none(), modifiers: [],
+            properties: aleph.core.Properties {}, origin: .Written, line_start: 1, line_end: 1,
+        })
+        facts.constants.push(aleph.core.Constant { declaration: i, text, inlined })
+    }
+    for i in 0..read.len() {
+        facts.references.push(aleph.core.Reference {
+            kind: "java.reads", type_kind: "", value_kind: "", source: .None, name: read[i].clone(), use_as: .Value,
+            term: .None, type_ref: .None, scope: .None, import: .None, line: 1,
+        })
+    }
+    facts
+}
+
+/// Each reference linked to the element beside it, in a bucket and as sure as said.
+priv fn linked(
+    facts: aleph.core.FileFacts, links: [(u64, u64, aleph.core.Certainty)], bucket: aleph.core.Bucket,
+) -> aleph.core.FileResolution {
+    let out = aleph.core.FileResolution { outcomes: [], links: [] }
+    for _ in 0..facts.references.len() { out.outcomes.push(aleph.core.Outcome { bucket, reason: .None }) }
+    for i in 0..links.len() {
+        let (reference, target, certainty) = links[i]
+        out.links.push(aleph.core.Link { reference, target, kind: "java.reads", certainty })
+    }
+    out
+}
+
+/// What is read of a text that names the references, each with as many constants as the file has.
+priv fn read_of(
+    facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution, move pieces: Vec<aleph.core.TextPiece>,
+) -> str {
+    let elements: Vec<u64> = []
+    for i in 0..facts.declarations.len() { elements.push(100 + i) }
+    match Constants.of(facts, elements.view_of(), resolved).read(facts, .Joined(pieces)) {
+        .Text(text) => "'$text'",
+        .Unread => "?",
+        _ => "other",
+    }
+}
+
+priv fn one_constant() -> aleph.core.FileFacts { file_of([("A", .Text("a"), true)], ["A"]) }
+
+test "a name is followed to the constant of the file that the platform links it to, and to no other" {
+    let facts = one_constant()
+    let exact = linked(facts, [(0, 100, .Exact)], .Exact)
+    assert read_of(facts, exact, [.Named(0)]) == "'a'"
+    // A target that is no constant of the file.
+    assert read_of(facts, linked(facts, [(0, 7, .Exact)], .Exact), [.Named(0)]) == "?"
+    for bucket in [
+        aleph.core.Bucket.Candidate, aleph.core.Bucket.Container, aleph.core.Bucket.External,
+        aleph.core.Bucket.Unresolved,
+    ] {
+        assert read_of(facts, linked(facts, [(0, 100, .Exact)], bucket), [.Named(0)]) == "?"
+    }
+    assert read_of(facts, linked(facts, [(0, 100, .Exact), (0, 101, .Exact)], .Exact), [.Named(0)]) == "?"
+    assert read_of(facts, linked(facts, [(0, 100, .Candidate)], .Exact), [.Named(0)]) == "?"
+    assert read_of(facts, linked(facts, [], .Exact), [.Named(0)]) == "?"
+    // No reference, no outcome and no element of the declaration.
+    assert read_of(facts, exact, [.Named(5)]) == "?"
+    assert read_of(facts, aleph.core.FileResolution { outcomes: [], links: exact.links.clone() }, [.Named(0)]) == "?"
+    assert Constants.of(facts, [], exact).read(facts, .Joined([.Named(0)])) == .Unread
+    let called = one_constant()
+    called.references[0].use_as = .Call
+    assert read_of(called, exact, [.Named(0)]) == "?"
+    let other = one_constant()
+    other.references[0].name = "B"
+    assert read_of(other, exact, [.Named(0)]) == "?"
+    // What is not put together stays as it is.
+    assert Constants.none().read(facts, .Name("A")) == .Name("A")
+    assert Constants.none().read(facts, .Text("t")) == .Text("t")
+}
+
+test "texts and names are put together in their order, a constant inside a constant too" {
+    let facts = file_of(
+        [("A", .Joined([.Text("<"), .Named(1), .Text(">")]), true), ("B", .Text("b"), true)], ["A", "B"],
+    )
+    let resolved = linked(facts, [(0, 100, .Exact), (1, 101, .Exact)], .Exact)
+    assert read_of(facts, resolved, [.Text("x "), .Named(0), .Named(1), .Text(" y")]) == "'x <b>b y'"
+}
+
+/// So many constants, each a text and the next one, and the last a text.
+priv fn chain(count: u64) -> (aleph.core.FileFacts, aleph.core.FileResolution) {
+    let constants: Vec<(str, aleph.core.Given, bool)> = []
+    let names: Vec<str> = []
+    let links: Vec<(u64, u64, aleph.core.Certainty)> = []
+    for i in 0..count {
+        let text: aleph.core.Given = if i + 1 < count { .Joined([.Text("$i"), .Named(i + 1)]) } else { .Text("$i") }
+        constants.push(("A$i", text, true))
+        names.push("A$i")
+        links.push((i, 100 + i, .Exact))
+    }
+    let facts = file_of(constants, names.view_of())
+    let resolved = linked(facts, links.view_of(), .Exact)
+    (facts, resolved)
+}
+
+test "a constant that names itself, five inside one another, too many bytes or parts are not read" {
+    let (four, of_four) = chain(aleph.core.MAX_CONSTANT_DEPTH)
+    assert read_of(four, of_four, [.Named(0)]) == "'0123'"
+    let (five, of_five) = chain(aleph.core.MAX_CONSTANT_DEPTH + 1)
+    assert read_of(five, of_five, [.Named(0)]) == "?"
+    let itself = file_of([("A", .Joined([.Named(0)]), true)], ["A"])
+    assert read_of(itself, linked(itself, [(0, 100, .Exact)], .Exact), [.Named(0)]) == "?"
+
+    let long = aleph.core.MAX_ASKED_TEXT
+    let big = file_of([("A", .Text("a".repeat(long / 2)), true)], ["A"])
+    let of_big = linked(big, [(0, 100, .Exact)], .Exact)
+    assert read_of(big, of_big, [.Named(0), .Named(0)]) == "'${"a".repeat(long)}'"
+    assert read_of(big, of_big, [.Named(0), .Named(0), .Text("a")]) == "?"
+
+    let empty = file_of([("A", .Text(""), true)], ["A"])
+    let of_empty = linked(empty, [(0, 100, .Exact)], .Exact)
+    let pieces: Vec<aleph.core.TextPiece> = []
+    // Each name is a piece and what it names one more.
+    for _ in 0..512 { pieces.push(.Named(0)) }
+    assert read_of(empty, of_empty, pieces) == "''"
+    let more: Vec<aleph.core.TextPiece> = []
+    for _ in 0..513 { more.push(.Named(0)) }
+    assert read_of(empty, of_empty, more) == "?"
+}
+
+test "a constant that the program gives its value is followed from a call, not from another constant" {
+    let facts = file_of([("A", .Joined([.Named(1)]), true), ("B", .Text("b"), false)], ["A", "B"])
+    let resolved = linked(facts, [(0, 100, .Exact), (1, 101, .Exact)], .Exact)
+    assert read_of(facts, resolved, [.Named(1)]) == "'b'"
+    assert read_of(facts, resolved, [.Named(0)]) == "?"
+}

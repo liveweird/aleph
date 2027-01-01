@@ -95,6 +95,8 @@ pub struct Shipped {
     priv catalog: aleph.framework.queries.Catalog,
     /// What the frameworks ask the readers to tell.
     priv asks: aleph.core.TextAsks,
+    /// Whether the languages opened from here on are asked nothing of it.
+    priv unasked: bool,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -105,6 +107,7 @@ pub fn Shipped.new() -> Shipped {
     Shipped {
         java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
         unsettled: [], spring: aleph.framework.spring.Spring.new(), asks: aleph.core.TextAsks.of(all().view_of()),
+        unasked: false,
         microprofile: aleph.framework.microprofile.MicroProfile.new(),
         spring_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.spring.INJECTS, aleph.framework.spring.injection()),
         jakarta_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.jakarta.INJECTS, aleph.framework.jakarta.injection()),
@@ -180,6 +183,11 @@ priv fn mismatch(language: str, parsed: u64, given: u64) -> ToolboxError {
     ToolboxError { plugin: language.clone(), problem: "a tree of $parsed bytes came with a text of $given" }
 }
 
+/// What a language that is opened now is asked to tell.
+priv fn Shipped.asked_now(t: Shipped) -> aleph.core.TextAsks {
+    if t.unasked { aleph.core.TextAsks.none() } else { t.asks.clone() }
+}
+
 impl Toolbox for Shipped {
     fn plugins(t: Self) -> Vec<aleph.core.Plugin> { all() }
 
@@ -206,7 +214,7 @@ impl Toolbox for Shipped {
                     },
                 }
                 t.java.clear()
-                t.java.push(symbols.asking(t.asks.clone()))
+                t.java.push(symbols.asking(t.asked_now()))
             },
             .Kotlin => {
                 let symbols = try { aleph.lang.kotlin.Symbols.new(grammar)? } catch {
@@ -215,7 +223,7 @@ impl Toolbox for Shipped {
                     },
                 }
                 t.kotlin.clear()
-                t.kotlin.push(symbols.asking(t.asks.clone()))
+                t.kotlin.push(symbols.asking(t.asked_now()))
             },
             .TypeScript => {
                 let symbols = try { aleph.lang.typescript.Symbols.new(grammar)? } catch {
@@ -237,6 +245,8 @@ impl Toolbox for Shipped {
             },
         }
     }
+
+    fn asking(mut t: Self, asked: bool) { t.unasked = !asked }
 
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
@@ -461,28 +471,36 @@ impl Toolbox for Shipped {
         resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
     ) -> aleph.core.Derived {
         let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+        // The constants of the file, which the texts of its queries may name.
+        let constants = aleph.framework.facts.Constants.of(facts, declarations, resolved)
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
                 .Spring => {
                     t.spring.derive(facts, file, declarations, resolved, added, first, mut out)
                     t.spring_wiring.derive(facts, declarations, resolved, added, first, mut out)
-                    t.spring_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, mut out)
+                    t.spring_queries.derive(
+                        t.catalog, facts, file, declarations, resolved, added, first, constants, mut out,
+                    )
                     t.spring_repositories.derive(facts, file, declarations, resolved, mut out)
                 },
                 .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
                 .Jakarta => {
                     t.jakarta_wiring.derive(facts, declarations, resolved, added, first, mut out)
                     t.jakarta_tables.derive(facts, declarations, resolved, added, first, mut out)
-                    t.jakarta_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, [], mut out)
+                    t.jakarta_queries.derive(
+                        t.catalog, facts, file, declarations, resolved, added, first, [], constants, mut out,
+                    )
                     t.jakarta_managers.derive(t.catalog, facts, file, declarations, resolved, added, first, mut out)
                 },
                 .Exposed => {
                     t.exposed.derive(facts, file, declarations, resolved, added, first, mut out)
                     t.exposed_statements.derive(t.exposed, facts, file, declarations, resolved, added, first, mut out)
                 },
-                .Jdbc => t.jdbc_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, [], mut out),
-                .Quarkus => t.panache.derive(t.catalog, facts, file, declarations, resolved, mut out),
+                .Jdbc => t.jdbc_queries.derive(
+                    t.catalog, facts, file, declarations, resolved, added, first, [], constants, mut out,
+                ),
+                .Quarkus => t.panache.derive(t.catalog, facts, file, declarations, resolved, constants, mut out),
             }
         }
         out

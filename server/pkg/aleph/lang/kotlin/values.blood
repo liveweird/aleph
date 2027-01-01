@@ -6,8 +6,11 @@ namespace aleph.lang.kotlin
 /// The values that the `constructor_invocation` at `node` gives, of an annotation or of a supertype,
 /// each with its name, and whether some were left out. With `wanted`, a framework asked for the
 /// annotation: each value is read as [[one_item]] reads it, which counts in `texts`, and one that the
-/// parser may have cut short is not read.
-fn given_values(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
+/// parser may have cut short is not read. `places` gets the value, the item and the node of each item of
+/// such an annotation in which a constant may stand.
+fn given_values(
+    unit: Unit, node: u64, wanted: bool, mut texts: u64, mut places: Vec<(u64, u64, u64)>,
+) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     let .Some(list) = unit.child(node, .ValueArguments) else { return (out, false) }
     let broken = wanted && has_error(unit, list)
@@ -26,16 +29,30 @@ fn given_values(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> (Vec<ale
         let items: Vec<aleph.core.Given> = if spread || broken || (wanted && has_error(unit, argument)) {
             [aleph.core.Given.Unread]
         } else {
-            items_of(unit, parts[parts.len() - 1], wanted, mut texts)
+            items_of(unit, parts[parts.len() - 1], wanted, mut texts, out.len(), mut places)
         }
         out.push(aleph.core.AnnotationValue { name, items })
     }
     (out, false)
 }
 
-/// The items of one value. Those past the most that are kept are one that is not read.
-priv fn items_of(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> Vec<aleph.core.Given> {
-    if unit.node(node) != .CollectionLiteral { return [one_item(unit, node, wanted, mut texts)] }
+/// Notes an item that is asked for and came out as a name or not at all: a constant may stand in it.
+priv fn note_named(
+    item: aleph.core.Given, wanted: bool, value: u64, at: u64, node: u64, mut named: Vec<(u64, u64, u64)>,
+) {
+    if wanted && (item is .Name(_) || item == .Unread) { named.push((value, at, node)) }
+}
+
+/// The items of one value, that at `value` among those of the annotation. Those past the most that are
+/// kept are one that is not read.
+priv fn items_of(
+    unit: Unit, node: u64, wanted: bool, mut texts: u64, value: u64, mut named: Vec<(u64, u64, u64)>,
+) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .CollectionLiteral {
+        let item = one_item(unit, node, wanted, mut texts)
+        note_named(item, wanted, value, 0, node, mut named)
+        return [item]
+    }
     if wanted && has_error(unit, node) { return [aleph.core.Given.Unread] }
     let out: Vec<aleph.core.Given> = []
     for c in unit.children(node) {
@@ -45,7 +62,9 @@ priv fn items_of(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> Vec<ale
             out.push(.Unread)
             break
         }
-        out.push(one_item(unit, c, wanted, mut texts))
+        let item = one_item(unit, c, wanted, mut texts)
+        note_named(item, wanted, value, out.len(), c, mut named)
+        out.push(item)
     }
     out
 }
@@ -194,6 +213,91 @@ priv fn joined_text(unit: Unit, root: u64) -> aleph.core.Given {
         }
     }
     .Text(out)
+}
+
+/// A part of a text in which names stand, as the reader finds it: a node never leaves the reader.
+priv enum Part {
+    Text(str)
+    /// The node of a name.
+    Name(u64)
+}
+
+/// The literals and names that `+` and parentheses put together, each by its node and whether it is a
+/// name, in the order they stand in. A raw text with its indent or margin cut is a literal. None where
+/// anything else is among the parts, and past `MAX_TEXT_JOINS` signs, parentheses and names. No text is
+/// copied.
+priv fn leaves_of(unit: Unit, root: u64) -> Option<Vec<(u64, bool)>> {
+    let out: Vec<(u64, bool)> = []
+    let stack: Vec<u64> = [root]
+    let joins: u64 = 0
+    while stack.len() > 0 {
+        let at = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let sort = unit.node(at)
+        if sort == .Text || cut_of(unit, at) is .Some(_) {
+            out.push((at, false))
+            continue
+        }
+        joins += 1
+        if joins > aleph.core.MAX_TEXT_JOINS { return .None }
+        if sort is .SimpleIdentifier | .Navigation {
+            if unit.size(at) > aleph.core.MAX_ANNOTATION_TEXT || !is_dotted_name(unit.text(at)) { return .None }
+            out.push((at, true))
+            continue
+        }
+        let parts = parts_of(unit, at)
+        if sort == .Parenthesized && parts.len() == 1 {
+            stack.push(parts[0])
+        } else if is_joined(unit, at) && parts.len() == 2 {
+            stack.push(parts[1])
+            stack.push(parts[0])
+        } else {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+/// The nodes of the names in what [[leaves_of]] takes apart.
+priv fn names_in(unit: Unit, root: u64) -> Option<Vec<u64>> {
+    let .Some(leaves) = leaves_of(unit, root) else { return .None }
+    let out: Vec<u64> = []
+    for leaf in leaves {
+        if leaf.1 { out.push(leaf.0) }
+    }
+    .Some(out)
+}
+
+/// The text of a literal, or of a raw one with its indent or margin cut.
+priv fn part_text(unit: Unit, node: u64) -> Option<str> {
+    if cut_of(unit, node) is .Some((raw, cut)) {
+        let .Some(text) = written_text(unit, raw) else { return .None }
+        return trimmed(text, cut)
+    }
+    written_text(unit, node)
+}
+
+/// The texts and names of what [[leaves_of]] takes apart, with texts that are side by side as one. None
+/// for a literal that is not read and past `MAX_ASKED_TEXT` bytes.
+priv fn named_parts(unit: Unit, root: u64) -> Option<Vec<Part>> {
+    let .Some(leaves) = leaves_of(unit, root) else { return .None }
+    let out: Vec<Part> = []
+    let text = ""
+    let size: u64 = 0
+    for leaf in leaves {
+        let (at, is_name) = leaf
+        if is_name {
+            if text != "" { out.push(.Text(std.mem.take(mut text))) }
+            out.push(.Name(at))
+            continue
+        }
+        let .Some(part) = part_text(unit, at) else { return .None }
+        size += part.len()
+        if size > aleph.core.MAX_ASKED_TEXT { return .None }
+        text.push(part)
+    }
+    if text != "" { out.push(.Text(text)) }
+    .Some(out)
 }
 
 /// Whether the byte is one of the blanks of a line that Kotlin trims.

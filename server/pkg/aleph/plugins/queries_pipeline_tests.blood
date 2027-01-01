@@ -270,3 +270,64 @@ test "with no table at all, every name of a query is listed where no table has i
         assert found.missing.contains("prepare stock jdbc.writes_table")
     }
 }
+
+/// The mapped classes, the file whose constants are another's and the sample `queries_constants` of one
+/// language, which stands before them or after.
+priv fn constant_files(
+    mut tools: Shipped, kotlin: bool, sample_first: bool,
+) -> Vec<Outlined> needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError } {
+    let out: Vec<Outlined> = []
+    for at in 0..3 {
+        if (at == 0 && sample_first) || (at == 2 && !sample_first) {
+            let file = "queries_constants"
+            out.push(if kotlin { kotlin_query(mut tools, file)? } else { java_query(mut tools, file)? })
+        } else {
+            let first = (at == 1) == sample_first
+            out.push(java_query(mut tools, if first { "queries_entities" } else { "queries_constants_elsewhere" })?)
+        }
+    }
+    out
+}
+
+test "a query that is a constant of its file, or is put together with one, reads and writes the tables it names" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for sample_first in [false, true] {
+            let found = queries_of(constant_files(mut tools, false, sample_first)?)
+            // No row is of a constant of another file, and none of `Trap.Q`, `Around.Q` or another that the
+            // name does not mean.
+            assert found.rows == sorted([
+                "block -> orders jakarta.reads_table Exact createNativeQuery()",
+                "boxed -> orders jakarta.reads_table Exact createNativeQuery()",
+                "boxed -> order_lines jakarta.reads_table Exact createNativeQuery()",
+                "prepare -> stock jdbc.writes_table Exact prepareStatement()",
+                "template -> animals spring.reads_table Exact query()",
+                "own -> animals jakarta.reads_table Exact createNativeQuery()",
+                "local -> stock jakarta.reads_table Exact createNativeQuery()",
+                "inherited -> order_lines jakarta.reads_table Exact createNativeQuery()",
+                "find -> orders spring.reads_table Exact @Query",
+            ])
+            assert found.missing == ["truncate staging_orders jakarta.writes_table"]
+            assert found.untold == 0
+        }
+    }
+}
+
+test "the constants of Kotlin are read as those of Java are, and a name of a receiver is no name of the file" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for sample_first in [false, true] {
+            let found = queries_of(constant_files(mut tools, true, sample_first)?)
+            assert found.rows == sorted([
+                "block -> orders jakarta.reads_table Exact createNativeQuery()",
+                "boxed -> orders jakarta.reads_table Exact createNativeQuery()",
+                "boxed -> order_lines jakarta.reads_table Exact createNativeQuery()",
+                "prepare -> stock jdbc.writes_table Exact prepareStatement()",
+                "own -> animals jakarta.reads_table Exact createNativeQuery()",
+                "find -> orders spring.reads_table Exact @Query",
+            ])
+            assert found.missing == ["truncate staging_orders jakarta.writes_table"]
+            assert found.untold == 0
+        }
+    }
+}

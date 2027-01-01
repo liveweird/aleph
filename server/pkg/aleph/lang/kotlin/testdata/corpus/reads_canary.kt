@@ -55,3 +55,55 @@ class KotlinQuerying(private val em: EntityManager) {
         em.remove("CANARY-typed")
     }
 }
+
+private const val BY_TOKEN = "select * from users where token = 'CANARY-kotlin-constant'"
+private const val PART = " or pass = 'CANARY-kotlin-part' /* CANARY-kotlin-part-comment */"
+private val WHOLE = """
+    |select * from users -- CANARY-kotlin-whole
+    """.trimMargin()
+private const val KEY = "CANARY-kotlin-constant-no-query"
+// A text that must not be read is a whole statement with the marker where a table stands.
+private const val UNNAMED = "select * from CANARY_kotlin_never_named"
+private var changing = "select * from CANARY_kotlin_not_final"
+private const val SECRET = "CANARY-kotlin-in-secret"
+private const val FOR_LOCAL = "select * from users where token = 'CANARY-kotlin-in-local-constant'"
+private const val OUTER = "select * from users where a = 1" + PART
+// Read where the file of Panache names it, which is another file.
+const val READS_FAR = "select p from CANARY_kotlin_reads_far p"
+
+class KotlinConstantsMarked(private val em: EntityManager) {
+    fun kotlinConstant(cache: org.example.Cache) {
+        em.createNativeQuery(BY_TOKEN)
+        em.createNativeQuery(WHOLE)
+        em.createNativeQuery("select * from users where b = 2" + PART)
+        cache.find(KEY)
+        em.createNativeQuery(KEY)
+        em.createNativeQuery(changing)
+        em.createNativeQuery(marked.panache.PANACHE_FAR)
+        em.createNativeQuery("select * from users where k = '" + SECRET + "'")
+        em.createNativeQuery(OUTER)
+        val local = FOR_LOCAL
+        em.createNativeQuery(local)
+    }
+}
+
+// An annotation of the program of the name is not Spring Data's.
+interface KotlinOwnQueried {
+    annotation class Query(val value: String)
+
+    @Query(OWN)
+    fun kotlinOwnQuery(): Any
+
+    companion object {
+        const val OWN = "select p from CANARY_kotlin_own_annotation p"
+    }
+}
+
+interface KotlinConstantsQueried {
+    @Query(FIND)
+    fun kotlinConstantQuery(): Any
+
+    companion object {
+        const val FIND = "select u from User u where u.token = 'CANARY-kotlin-query-constant'"
+    }
+}

@@ -15,6 +15,7 @@ priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
                     .Name(written) => written.clone(),
                     .Truth(value) => "$value",
                     .Unread => "?",
+                    .Joined(_) => "+",
                 })
             }
             values.push("${v.name}=${std.text.join(items, ",")}")
@@ -88,12 +89,26 @@ priv fn asked_sample(name: str, move asks: aleph.core.TextAsks) -> aleph.core.Fi
     extract(symbols, "${name}.java", move source, move done.pop()?)?
 }
 
-priv fn shown(item: aleph.core.Given) -> str {
+/// A name in a text is shown by the name that its reference reads, with `!` where that is no read.
+priv fn shown(facts: aleph.core.FileFacts, item: aleph.core.Given) -> str {
     match item {
         .Text(text) => "'${text.replace("\n", "\\n").replace("\t", "\\t")}'",
         .Name(written) => written.clone(),
         .Truth(value) => "$value",
         .Unread => "?",
+        .Joined(pieces) => {
+            let out: Vec<str> = []
+            for piece in pieces {
+                out.push(match piece {
+                    .Text(text) => "'${text.replace("\n", "\\n").replace("\t", "\\t")}'",
+                    .Named(r) => {
+                        let read = facts.references[r].use_as == .Value
+                        "${if read { "#" } else { "!" }}${facts.references[r].name}"
+                    },
+                })
+            }
+            "<${std.text.join(out, " ")}>"
+        },
     }
 }
 
@@ -103,7 +118,7 @@ priv fn passed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
     for p in facts.passed {
         let r = facts.references[p.reference].clone()
         let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
-        out.push("$from ${r.name} ${shown(p.text)}")
+        out.push("$from ${r.name} ${shown(facts, p.text)}")
     }
     out
 }
@@ -117,7 +132,7 @@ priv fn value_rows(facts: aleph.core.FileFacts) -> Vec<str> {
         let values: Vec<str> = []
         for v in a.values {
             let items: Vec<str> = []
-            for item in v.items { items.push(shown(item)) }
+            for item in v.items { items.push(shown(facts, item)) }
             values.push("${v.name}=${std.text.join(items, ",")}")
         }
         out.push("$from @${r.name} ${std.text.join(values, "; ")}")
@@ -432,7 +447,7 @@ priv fn texts_of(facts: aleph.core.FileFacts) -> Vec<str> {
     for p in facts.passed {
         let r = facts.references[p.reference].clone()
         let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
-        out.push("$from ${shown(p.text)}")
+        out.push("$from ${shown(facts, p.text)}")
     }
     out
 }
@@ -455,7 +470,7 @@ test "a local that is declared with a text and never assigned is read where a ca
         assert rows_of(rows.view_of(), "joined") == ["'select three parts'", "'select other'", "'select three parts'", "'select other'"]
         assert rows_of(rows.view_of(), "inferred") == ["'select inferred'", "'select final'", "'select final inferred'"]
         // A field, a constant and a parameter are no local, and what is no text stays as it is written.
-        assert rows_of(rows.view_of(), "notALocal") == ["q", "CONSTANT", "parameter", "this.q", "Locals.CONSTANT"]
+        assert rows_of(rows.view_of(), "notALocal") == ["q", "<#CONSTANT>", "parameter", "this.q", "<#CONSTANT>"]
         assert rows_of(rows.view_of(), "notAText") == ["computed", "named", "chained", "nothing"]
         assert rows_of(rows.view_of(), "notAlone") == ["?", "?", "?"]
         assert !"${facts.passed}".contains("select")
@@ -617,7 +632,7 @@ priv fn typed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
         } else {
             "none"
         }
-        out.push("$from ${r.name} ${shown(p.text)} $what")
+        out.push("$from ${r.name} ${shown(facts, p.text)} $what")
     }
     out
 }
@@ -676,5 +691,289 @@ test "without the ask no call is told a type" {
     provide { std.sys.SystemFs } {
         let facts = asked_sample("asked_types", test_asks())?
         assert facts.passed.len() == 0
+    }
+}
+
+/// `name text inlined`, one row for each constant that is told, in their order.
+priv fn constant_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in facts.constants {
+        let name = facts.declarations[c.declaration].name.clone()
+        out.push("$name ${shown(facts, c.text)}${if c.inlined { " inlined" } else { "" }}")
+    }
+    out
+}
+
+test "a constant that a call or an annotation names is told, with the reference that reads each name" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants", test_asks())?
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "bare") == ["<#QUERY>", "<#QUERY>", "<#BLOCK>", "<#SPELLED>"]
+        assert rows_of(rows.view_of(), "joined") == ["<'select ' #COLUMNS ' from t'>", "<#SUM>"]
+        assert rows_of(rows.view_of(), "qualified") == ["<#own>", "<#QUERY>", "<#ALL>", "<#FIND>"]
+        assert rows_of(rows.view_of(), "declared") == ["<'select * from ' #TABLE>"]
+        let values = value_rows(facts)
+        for expected in [
+            "find @Query value=<#FIND>", "value @Query value=<#VALUE>; nativeQuery=true",
+            "tail @Query value=<'select head' #TAIL>",
+        ] {
+            assert values.contains(expected.clone())
+        }
+        assert !"${facts.constants} ${facts.passed} ${facts.annotations}".contains("select")
+    }
+}
+
+test "only a constant that the file's asked calls name is read, and what it names in turn, four deep" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants", test_asks())?
+        assert constant_rows(facts) == [
+            "QUERY 'select plain' inlined", "BLOCK 'select *\\nfrom block\\n' inlined", "COLUMNS 'id, name' inlined",
+            "own 'select own' inlined", "SPELLED 'select spelled' inlined", "PART 'part' inlined",
+            "SUM <'select ' #PART ' from ' #COLUMNS> inlined", "TABLE 'orders' inlined",
+            "ALL 'select nested' inlined", "FIND 'select find' inlined", "VALUE 'select value' inlined",
+            "TAIL ' where x' inlined", "FOURTH <'4 ' #FIFTH> inlined", "THIRD <'3 ' #FOURTH> inlined",
+            "SECOND <'2 ' #THIRD> inlined", "FIRST <'1 ' #SECOND> inlined",
+        ]
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "run").contains("<#FIRST>")
+        // Where nothing is asked for, no constant is read.
+        assert asked_sample("asked_constants", aleph.core.TextAsks.none())?.constants.len() == 0
+    }
+}
+
+test "what is no constant is not told" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants", test_asks())?
+        let rows = texts_of(facts)
+        let at = for i in 0..rows.len() { if rows[i] == "run changing" { break i } } else { rows.len() }
+        let expected = [
+            "run changing", "run late", "run object", "run formatted", "run made", "run numbered", "run array",
+            "run twice", "run nothing", "run elsewhere", "run ?",
+        ]
+        for i in 0..11 { assert rows[at + i] == expected[i] }
+        for row in constant_rows(facts) { assert !row.contains("CANARY") }
+    }
+}
+
+test "a local or a parameter of the name is what the name means, and its constant is not read" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants", test_asks())?
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "local") == ["'select local'"]
+        assert rows_of(rows.view_of(), "parameter") == ["HIDDEN", "?"]
+        assert rows_of(rows.view_of(), "lambda") == ["HIDDEN"]
+        assert rows_of(rows.view_of(), "computed") == ["HIDDEN"]
+    }
+}
+
+test "no constant is read of a file that the parser could not take as a whole" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants_broken", test_asks())?
+        assert facts.status != .Parsed && facts.constants.len() == 0
+        assert texts_of(facts) == ["run QUERY"]
+    }
+}
+
+/// A class with this many constants `final String A0="a";`, and a method that makes `others` calls
+/// `q(K.X)`, `repeats` calls `q(A0)`, then passes each constant to `q` once, and then makes `literals` calls `q("x")`.
+/// Each constant is `size` bytes long.
+priv fn with_constants(
+    fields: u64, others: u64, literals: u64, repeats: u64, size: u64,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = "class C{"
+    let nodes: Vec<(u64, str, u64, u64)> = [(2, "class", 0, 5), (2, "identifier", 6, 7)]
+    let body: Vec<(u64, str, u64, u64)> = []
+    let text = ""
+    for _ in 0..size { text.push("a") }
+    for i in 0..fields {
+        let name = "A$i"
+        let s = source.len()
+        source.push("final String $name=\"$text\";")
+        let at = s + 13
+        let value = at + name.len() + 1
+        body.push((3, "field_declaration", s, source.len()))
+        body.push((4, "modifiers", s, s + 5))
+        body.push((5, "final", s, s + 5))
+        body.push((4, "type_identifier", s + 6, s + 12))
+        body.push((4, "variable_declarator", at, value + size + 2))
+        body.push((5, "identifier", at, value - 1))
+        body.push((5, "=", value - 1, value))
+        body.push((5, "string_literal", value, value + size + 2))
+    }
+    let method = source.len()
+    source.push("void m(){")
+    let calls: Vec<(u64, str, u64, u64)> = []
+    for _ in 0..others {
+        let s = source.len()
+        source.push("q(K.X);")
+        calls.push((5, "method_invocation", s, s + 6))
+        calls.push((6, "identifier", s, s + 1))
+        calls.push((6, "argument_list", s + 1, s + 6))
+        calls.push((7, "field_access", s + 2, s + 5))
+        calls.push((8, "identifier", s + 2, s + 3))
+        calls.push((8, ".", s + 3, s + 4))
+        calls.push((8, "identifier", s + 4, s + 5))
+    }
+    for i in 0..(repeats + fields) {
+        let name = if i < repeats { "A0" } else { "A${i - repeats}" }
+        let s = source.len()
+        source.push("q($name);")
+        calls.push((5, "method_invocation", s, s + 3 + name.len()))
+        calls.push((6, "identifier", s, s + 1))
+        calls.push((6, "argument_list", s + 1, s + 3 + name.len()))
+        calls.push((7, "identifier", s + 2, s + 2 + name.len()))
+    }
+    for _ in 0..literals {
+        let s = source.len()
+        source.push("q(\"x\");")
+        calls.push((5, "method_invocation", s, s + 6))
+        calls.push((6, "identifier", s, s + 1))
+        calls.push((6, "argument_list", s + 1, s + 6))
+        calls.push((7, "string_literal", s + 2, s + 5))
+    }
+    source.push("}}")
+    let end = source.len()
+    nodes.push((2, "class_body", 7, end))
+    for node in body { nodes.push(node.clone()) }
+    nodes.push((3, "method_declaration", method, end - 1))
+    nodes.push((4, "void_type", method, method + 4))
+    nodes.push((4, "identifier", method + 5, method + 6))
+    nodes.push((4, "formal_parameters", method + 6, method + 8))
+    nodes.push((4, "block", method + 8, end - 1))
+    for node in calls { nodes.push(node.clone()) }
+    let all: Vec<(u64, str, u64, u64)> = [(1, "class_declaration", 0, end)]
+    for node in nodes { all.push(node.clone()) }
+    written_in_a_row("program", [(source, all)], aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+priv fn told_joined(facts: aleph.core.FileFacts) -> u64 {
+    let count: u64 = 0
+    for one in facts.passed {
+        if one.text is .Joined(_) { count += 1 }
+    }
+    count
+}
+
+test "each constant that is read spends a text of the file, and a call that names one spends none" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let some = with_constants(300, 0, 0, 0, 1)?
+        assert some.constants.len() == 300 && told_joined(some) == 300 && some.untold_texts == 0
+        let many = with_constants(most + 88, 0, 0, 0, 1)?
+        assert many.constants.len() == most && told_joined(many) == most && many.untold_texts == 88
+        // As many `delete(KEY)` as these take nothing of what a query after them is given.
+        let often = with_constants(2, 0, 0, 600, 1)?
+        assert often.constants.len() == 2 && told_joined(often) == 602 && often.untold_texts == 0
+    }
+}
+
+test "the texts that a file gives where they stand are spent before its constants" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = with_constants(1, 0, most, 0, 1)?
+        assert facts.constants.len() == 0 && told_joined(facts) == 0 && facts.untold_texts == 1
+        for i in 1..(most + 1) { assert facts.passed[i].text == .Text("x") }
+    }
+}
+
+test "what constants put together is bounded, the calls past the bound are counted, and a literal is told" {
+    provide { std.sys.SystemFs } {
+        // 600 calls of a constant of 100 bytes, which are more than real code has, are all told.
+        let small = with_constants(1, 0, 0, 600, 100)?
+        assert told_joined(small) == 601 && small.untold_texts == 0
+        // A call of one of 8,000 bytes is charged 8,000 and its two pieces: 524 of them are within the bound.
+        let large = with_constants(1, 0, 3, 600, 8_000)?
+        let within = aleph.core.MAX_PUT_TOGETHER / 8_002
+        assert within == 524 && told_joined(large) == within && large.untold_texts == 601 - within
+        assert large.passed[within - 1].text is .Joined(_) && large.passed[within].text is .Name(_)
+        // The literals behind the calls that were refused are told, and charged nothing.
+        for i in 601..604 { assert large.passed[i].text == .Text("x") }
+    }
+}
+
+/// A class with the constant `final String A0="a";` and a method that declares `String s=A0;`, with
+/// `+"x.."` of `tail` bytes after the name where that is not 0, and passes the local to `q` this many times.
+priv fn passing_a_local(tail: u64, uses: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = "class C{final String A0=\"a\";void m(){"
+    let method: u64 = 28
+    let all: Vec<(u64, str, u64, u64)> = []
+    let at = source.len()
+    let value = "A0"
+    if tail > 0 {
+        value.push("+\"")
+        for _ in 0..tail { value.push("x") }
+        value.push("\"")
+    }
+    source.push("String s=$value;")
+    let end = source.len()
+    let calls: Vec<(u64, str, u64, u64)> = []
+    for _ in 0..uses {
+        let s = source.len()
+        source.push("q(s);")
+        calls.push((5, "method_invocation", s, s + 4))
+        calls.push((6, "identifier", s, s + 1))
+        calls.push((6, "argument_list", s + 1, s + 4))
+        calls.push((7, "identifier", s + 2, s + 3))
+    }
+    source.push("}}")
+    let size = source.len()
+    let around: Vec<(u64, str, u64, u64)> = [
+        (1, "class_declaration", 0, size), (2, "class", 0, 5), (2, "identifier", 6, 7), (2, "class_body", 7, size),
+        (3, "field_declaration", 8, 28), (4, "modifiers", 8, 13), (5, "final", 8, 13), (4, "type_identifier", 14, 20),
+        (4, "variable_declarator", 21, 27), (5, "identifier", 21, 23), (5, "=", 23, 24), (5, "string_literal", 24, 27),
+        (3, "method_declaration", method, size - 1), (4, "void_type", method, method + 4),
+        (4, "identifier", method + 5, method + 6), (4, "formal_parameters", method + 6, method + 8),
+        (4, "block", method + 8, size - 1), (5, "local_variable_declaration", at, end),
+        (6, "type_identifier", at, at + 6), (6, "variable_declarator", at + 7, end - 1),
+        (7, "identifier", at + 7, at + 8), (7, "=", at + 8, at + 9),
+    ]
+    for node in around { all.push(node.clone()) }
+    if tail > 0 {
+        all.push((7, "binary_expression", at + 9, end - 1))
+        all.push((8, "identifier", at + 9, at + 11))
+        all.push((8, "+", at + 11, at + 12))
+        all.push((8, "string_literal", at + 12, end - 1))
+    } else {
+        all.push((7, "identifier", at + 9, at + 11))
+    }
+    for node in calls { all.push(node.clone()) }
+    written_in_a_row("program", [(source, all)], aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+test "the value of a local that many calls pass is read once, and each further copy spends a text" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        // Over the bound of one text the value comes to nothing: no call is told, and none spends.
+        let failing = passing_a_local(aleph.core.MAX_ASKED_TEXT + 1, 2_000)?
+        assert failing.passed.len() == 2_000 && failing.constants.len() == 1
+        assert told_joined(failing) == 0 && failing.untold_texts == 0
+        // A text is kept for each call that is told, as the constant's is.
+        let texted = passing_a_local(1, 2_000)?
+        assert told_joined(texted) == most - 1 && texted.untold_texts == 2_001 - most
+        // Names alone: the first call spends nothing, and each further one a text.
+        let named = passing_a_local(0, 2_000)?
+        assert told_joined(named) == most && named.untold_texts == 2_000 - most
+    }
+}
+
+test "a constant that goes through this or super is none, and a call that is given a name through this is told" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_constants_this", test_asks())?
+        assert constant_rows(facts) == ["BODY 'select body' inlined"]
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "inside") == ["HEAD", "BELOW", "OUTER"]
+        assert rows_of(rows.view_of(), "called") == ["<#BODY>", "<'select ' #BODY>"]
+    }
+}
+
+test "calls that name what is no constant of the file spend none of its texts" {
+    provide { std.sys.SystemFs } {
+        let facts = with_constants(1, 1_000, 0, 0, 1)?
+        assert facts.passed.len() == 1_001 && facts.untold_texts == 0
+        assert facts.constants.len() == 1 && told_joined(facts) == 1
     }
 }
