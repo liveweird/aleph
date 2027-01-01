@@ -77,6 +77,8 @@ class Querying {
     void first(EntityManager em) {
         String query = "select * from users where token = 'CANARY-in-local'";
         em.createNativeQuery(query);
+        // Asked only for its type: the text is not read.
+        em.remove("CANARY-typed");
     }
 }
 

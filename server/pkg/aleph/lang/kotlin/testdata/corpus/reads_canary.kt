@@ -51,5 +51,7 @@ class KotlinQuerying(private val em: EntityManager) {
     fun first() {
         val query = "select * from users where token = 'CANARY-kotlin-local'"
         em.createNativeQuery(query)
+        // Asked only for its type: the text is not read.
+        em.remove("CANARY-typed")
     }
 }

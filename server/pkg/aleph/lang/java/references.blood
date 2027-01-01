@@ -2135,10 +2135,12 @@ priv fn leave_invocation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bu
     if b.references.len() > next { tell_passed(unit, mut b, node, name, next, ctx) }
 }
 
-/// Puts on the facts what the call at `node` is given first, where a framework asked for its name;
-/// `reference` is the one that names it.
+/// Puts on the facts what the call at `node` is given first, where a framework asked for its name: its
+/// text, the term or the class that tells its type, or both; `reference` is the one that names it.
 priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u64, ctx: ReferenceContext) {
-    if !unit.asks.calls.contains(name) { return }
+    let texted = unit.asks.calls.contains(name)
+    let typed = unit.asks.typed.contains(name)
+    if !texted && !typed { return }
     let arguments = arguments_in(unit, node)
     if arguments.len() == 0 { return }
     // Where the parser could not take something among the arguments, the one that stands first may be
@@ -2147,13 +2149,36 @@ priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u
     // A call with no text spends nothing and is told however many there are: many names that are asked
     // for are ordinary ones. Reading it walks only the parentheses, `+` and literals of its argument, which
     // no other call walks, so all of them together cost what the file is long.
-    let text: aleph.core.Given = if broken { .Unread } else { asked_item(unit, arguments[0]) }
+    // A call asked only for its type has no text read.
+    let text: aleph.core.Given = if texted && !broken { asked_item(unit, arguments[0]) } else { .Unread }
     if text is .Text(_) {
         b.asked += 1
         if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
     }
-    b.passed.push(aleph.core.Passed { reference, text })
-    if !broken { note_local(unit, mut b, arguments[0], ctx) }
+    let class: Option<u64> = if typed && !broken { class_named(unit, b, arguments[0]) } else { .None }
+    let value: Option<u64> = if typed && !broken && class is .None { value_passed(unit, b, arguments[0]) } else { .None }
+    b.passed.push(aleph.core.Passed { reference, text, value, class })
+    if texted && !broken { note_local(unit, mut b, arguments[0], ctx) }
+}
+
+/// The term of the argument, as that of the first of a call's shape.
+priv fn value_passed(unit: Unit, b: Build, argument: u64) -> Option<u64> {
+    if term_at(b, argument) is .Some(found) { return .Some(found) }
+    term_at(b, in_parentheses(unit, argument))
+}
+
+/// The written type that the argument names as a class, `X.class` and nothing else. The type was read when
+/// the literal was entered, and is only looked up here.
+priv fn class_named(unit: Unit, b: Build, argument: u64) -> Option<u64> {
+    let at = in_parentheses(unit, argument)
+    if unit.node(at) != .ClassLiteral { return .None }
+    for c in unit.children(at) {
+        if !is_written_type(unit.node(c)) || unit.node(c) is .ArrayType | .PlainType { continue }
+        let .Some(found) = type_at(b, c) else { continue }
+        if found >= b.types.len() { continue }
+        if b.types[found].sort == .Named && b.types[found].arguments.len() == 0 { return .Some(found) }
+    }
+    .None
 }
 
 /// Notes that the call told last passes a local, where its argument is the name of one and nothing else. The

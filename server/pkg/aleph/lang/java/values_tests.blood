@@ -597,3 +597,84 @@ test "calls with no text spend none of the texts of a file, however many they ar
         assert past.passed[most].text == .Name("s")
     }
 }
+
+/// What the tests ask for of the types of arguments, beside one text.
+priv fn typed_asks() -> aleph.core.TextAsks {
+    aleph.core.TextAsks { calls: ["find"], annotations: [], typed: ["find", "persist", "remove", "merge"] }
+}
+
+/// `holder call text what`, one row for each call that is told of: the class that it names, or the term of
+/// what it is given.
+priv fn typed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let what = if p.class is .Some(at) {
+            "class ${std.text.join(facts.types[at].name, ".")}"
+        } else if p.value is .Some(at) {
+            "value ${facts.terms[at].sort} ${facts.terms[at].name}"
+        } else {
+            "none"
+        }
+        out.push("$from ${r.name} ${shown(p.text)} $what")
+    }
+    out
+}
+
+test "a call whose type is asked for is told the term of what it is given first, or the class that this names" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_types", typed_asks())?
+        let rows = typed_rows(facts)
+        assert rows_of(rows, "classes") == [
+            "find ? class Order",
+            "find ? class Order",
+            "find ? class shop.asked.Order",
+            // A variable of `Class<Order>` is a value, and names no class where it stands.
+            "find type value TermSort.Typed ",
+            "find ? value TermSort.Literal java.lang.Class",
+            "find ? value TermSort.Literal java.lang.Class",
+        ]
+        // A call that is given nothing, and one whose name nobody asked for, are not told.
+        assert rows_of(rows, "values") == [
+            "persist ? value TermSort.Typed ",
+            "persist ? value TermSort.Typed ",
+            "persist ? value TermSort.Call Order",
+        ]
+    }
+}
+
+test "a text that is given to a call asked only for its type is not read and spends none of the file's texts" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_types", typed_asks())?
+        assert rows_of(typed_rows(facts), "texts") == [
+            "remove ? value TermSort.Literal java.lang.String",
+            "remove ? value TermSort.Typed ",
+        ]
+        assert !"${facts.passed}".contains("CANARY")
+        let nodes: Vec<(u64, str, u64, u64)> = [
+            (1, "method_invocation", 0, 6), (2, "identifier", 0, 1), (2, "argument_list", 1, 6),
+            (3, "string_literal", 2, 5),
+        ]
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let asks = aleph.core.TextAsks { calls: [], annotations: [], typed: ["q"] }
+        let many = repeated("program", "q(\"a\")", nodes, most + 3, move asks)?
+        assert many.passed.len() == most + 3 && many.untold_texts == 0
+        for i in 0..many.passed.len() { assert many.passed[i].text == .Unread }
+    }
+}
+
+test "a first argument beside what the parser could not take tells no type" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_types_broken", typed_asks())?
+        assert facts.passed.len() > 0
+        for p in facts.passed { assert p.value is .None && p.class is .None }
+    }
+}
+
+test "without the ask no call is told a type" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_types", test_asks())?
+        assert facts.passed.len() == 0
+    }
+}

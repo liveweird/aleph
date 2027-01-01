@@ -1,0 +1,123 @@
+namespace aleph.framework.repositories
+
+/// An element of a sample, of which only the kind and the names matter here.
+priv fn made_element(kind: str, name: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: name.clone(), detail: "",
+        modifiers: [], parent: .None, file: .None, line_start: 1, line_end: 1, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+/// A file with one call of each name, on the lines that follow one another.
+priv fn managed_file(names: [str]) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for i in 0..names.len() {
+        facts.references.push(aleph.core.Reference {
+            kind: "java.calls", type_kind: "java.instantiates", value_kind: "java.reads", source: .None,
+            name: names[i].clone(), use_as: .Call, term: .None, type_ref: .None, scope: .None, import: .None, line: i + 1,
+        })
+    }
+    facts
+}
+
+/// The type of what one call is given.
+priv fn given_type(reference: u64, target: u64, names_class: bool, sure: bool) -> aleph.core.PassedType {
+    aleph.core.PassedType { reference, target, names_class, sure }
+}
+
+/// The rows, `source target kind certainty note lines`, and the count of what has no table of its own, of one
+/// file whose first element from outside is numbered 10. `Order` (0) has the table 2, `Dog` (1) is mapped and
+/// has none of its own, and `Note` (3) is not mapped.
+priv fn rows_managed(
+    facts: aleph.core.FileFacts, to: [(u64, u64, aleph.core.Certainty)], types: [aleph.core.PassedType],
+) -> (Vec<str>, u64) {
+    let managers = Managers.new("x.reads_table", "x.writes_table", [
+        ("lib.Db.find", .ReadsNamed), ("lib.Old.find", .ReadsNamed), ("lib.Db.persist", .WritesGiven),
+        ("lib.Db.refresh", .ReadsGiven),
+    ])
+    let elements: Vec<aleph.core.Element> = [
+        made_element("java.class", "Order"), made_element("java.class", "Dog"), made_element("x.table", "orders"),
+        made_element("java.class", "Note"),
+    ]
+    let catalog = aleph.framework.queries.Catalog.new(elements.view_of(), [
+        aleph.framework.queries.Entity { element: 0, name: .Some("Order"), class: "p.Order", table: .Some(2) },
+        aleph.framework.queries.Entity { element: 1, name: .Some("Dog"), class: "p.Dog", table: .None },
+    ])
+    // From 10: the four members, and one of the same name on another type.
+    let added: Vec<aleph.core.Element> = []
+    for name in ["lib.Db.find", "lib.Old.find", "lib.Db.persist", "lib.Db.refresh", "lib.Other.find"] {
+        added.push(made_element("jvm.external_callable", name))
+    }
+    let resolved = aleph.core.FileResolution { outcomes: [], links: [] }
+    for i in 0..to.len() {
+        let (reference, target, certainty) = to[i]
+        resolved.links.push(aleph.core.Link { reference, target, kind: "java.calls", certainty })
+    }
+    for i in 0..types.len() { resolved.passed_types.push(types[i]) }
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    managers.prepare()
+    managers.derive(catalog, facts, 7, [], resolved, added.view_of(), 10, mut out)
+    let rows: Vec<str> = []
+    for d in out.dependencies {
+        let certainty = "${d.certainty}".replace("Certainty.", "")
+        rows.push("${d.source} ${d.target} ${d.kind} $certainty ${d.note} ${d.lines}")
+    }
+    (rows, out.untold_names)
+}
+
+test "a member that reads by the class reads the table of the class named, and one that writes writes that of the value" {
+    let (rows, untold) = rows_managed(
+        managed_file(["find", "persist", "refresh"]), [(0, 10, .Exact), (1, 12, .Exact), (2, 13, .Exact)],
+        [given_type(0, 0, true, true), given_type(1, 0, false, true), given_type(2, 0, false, true)],
+    )
+    assert rows == ["7 2 x.reads_table Exact find(), refresh() [1, 3]", "7 2 x.writes_table Exact persist() [2]"]
+    assert untold == 0
+}
+
+test "one likely link or an unsure type makes the row likely, and a link elsewhere leaves none" {
+    let (rows, _) = rows_managed(
+        managed_file(["find", "find", "find", "find", "find"]),
+        [
+            (0, 10, .Exact),
+            (1, 10, .Candidate),
+            (2, 10, .Exact),
+            // Something else may be meant.
+            (3, 10, .Candidate), (3, 14, .Candidate),
+            // Two members, of which each may be meant.
+            (4, 10, .Candidate), (4, 11, .Candidate),
+        ],
+        [
+            given_type(0, 0, true, true), given_type(1, 0, true, true), given_type(2, 0, true, false),
+            given_type(3, 0, true, true), given_type(4, 0, true, true),
+        ],
+    )
+    assert rows == ["7 2 x.reads_table Exact find() [1]", "7 2 x.reads_table Candidate find() [2, 3, 5]"]
+}
+
+test "a class where a value is due, or a value where a class is, says nothing" {
+    let (rows, untold) = rows_managed(
+        managed_file(["find", "persist", "refresh"]), [(0, 10, .Exact), (1, 12, .Exact), (2, 13, .Exact)],
+        [given_type(0, 0, false, true), given_type(1, 0, true, true), given_type(2, 0, true, true)],
+    )
+    assert rows == [] && untold == 0
+}
+
+test "a mapped class with no table of its own is counted, and a type that is not mapped says nothing" {
+    let (rows, untold) = rows_managed(
+        managed_file(["persist", "persist"]), [(0, 12, .Exact), (1, 12, .Exact)],
+        [given_type(0, 1, false, true), given_type(1, 3, false, true)],
+    )
+    assert rows == [] && untold == 1
+}
+
+test "the calls of one declaration on one table are one row for each certainty" {
+    let (rows, _) = rows_managed(
+        managed_file(["persist", "persist", "persist"]), [(0, 12, .Exact), (1, 12, .Exact), (2, 12, .Exact)],
+        [given_type(0, 0, false, true), given_type(1, 0, false, false), given_type(2, 0, false, true)],
+    )
+    assert rows == ["7 2 x.writes_table Exact persist() [1, 3]", "7 2 x.writes_table Candidate persist() [2]"]
+}

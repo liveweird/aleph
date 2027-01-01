@@ -130,6 +130,12 @@ programs 659 of 758 true rows were found and none was invented; 88 of the missed
 statements through a repository whose entity has no table. No other row of the ten projects changed. Time and memory of
 indexing are the same within what two runs differ by.
 
+**What an `EntityManager` is handed, measured** on the same ten projects (2027-01-01): only GeoPulse has such calls, and
+269 dependencies came of them, all exact. `javac` was given the same sources and asked for the type of each argument: of
+the 321 calls that should give a row Aleph has 319, each to the entity that `javac` names where it names one, and no row
+beside them. The two missed are `em.remove(em.find(..))`. No other dependency, element or unresolved name of the ten
+projects changed, but for the use counts of the tables and of the classes around.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 

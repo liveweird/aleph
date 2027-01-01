@@ -638,3 +638,88 @@ test "calls with no text spend none of the texts of a file, however many they ar
         assert past.passed[most].text == .Name("s")
     }
 }
+
+/// What the tests ask for of the types of arguments, beside one text.
+priv fn typed_asks() -> aleph.core.TextAsks {
+    aleph.core.TextAsks {
+        calls: ["find"], annotations: [], typed: ["find", "getReference", "persist", "remove", "merge"],
+    }
+}
+
+/// `holder call text what`, one row for each call that is told of: the class that it names, or the term of
+/// what it is given.
+priv fn typed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let what = if p.class is .Some(at) {
+            "class ${std.text.join(facts.types[at].name, ".")}"
+        } else if p.value is .Some(at) {
+            "value ${facts.terms[at].sort} ${facts.terms[at].name}"
+        } else {
+            "none"
+        }
+        out.push("$from ${r.name} ${shown(p.text)} $what")
+    }
+    out
+}
+
+test "a call whose type is asked for is told its first argument, or the class that X::class.java names" {
+    provide { std.sys.SystemFs } {
+        let rows = typed_rows(asked_sample("asked_types", typed_asks())?)
+        assert rows_of(rows, "classes") == [
+            "find ? class Order",
+            "find ? class Order",
+            // A name written with its package before `::class` is not taken apart.
+            "find ? value TermSort.Member java",
+            "getReference ? class Order",
+        ]
+        assert rows_of(rows, "values") == [
+            "persist ? value TermSort.Typed ",
+            "persist ? value TermSort.Typed ",
+            "persist ? value TermSort.Call Order",
+        ]
+    }
+}
+
+test "a first argument passed by name or spread, the class of a value and that of a type parameter tell no type" {
+    provide { std.sys.SystemFs } {
+        let rows = typed_rows(asked_sample("asked_types", typed_asks())?)
+        assert rows_of(rows, "none") == [
+            // Passed by name, and spread.
+            "persist ? none",
+            "persist ? none",
+            // The class of a value is a member of what is no class named here.
+            "find ? value TermSort.Member java",
+            // Without `.java` nothing is handed that is a value or a class of Java.
+            "find ? none",
+            "find type value TermSort.Typed ",
+        ]
+        assert rows_of(rows, "generic") == ["find ? value TermSort.Member java"]
+    }
+}
+
+test "a first argument beside what the parser could not take tells no type" {
+    provide { std.sys.SystemFs } {
+        let rows = typed_rows(asked_sample("asked_types_broken", typed_asks())?)
+        assert rows_of(rows, "run") == [
+            "persist ? none",
+            // `(order x)` is read as an infix call of `x` that lacks its other side, and no type is that of `order`.
+            "persist ? value TermSort.Call x",
+            "find ? value TermSort.Call x",
+        ]
+    }
+}
+
+test "a text given to a call asked only for its type is not read" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_types", typed_asks())?
+        assert rows_of(typed_rows(facts), "texts") == [
+            "remove ? value TermSort.Literal kotlin.String",
+            "remove ? value TermSort.Literal kotlin.String",
+        ]
+        assert !"${facts.passed}".contains("CANARY")
+        assert asked_sample("asked_types", test_asks())?.passed.len() == 0
+    }
+}

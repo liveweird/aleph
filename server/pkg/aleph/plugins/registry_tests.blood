@@ -74,14 +74,25 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
         assert tools.asks == aleph.core.TextAsks.of(all().view_of())
         assert tools.asks.calls.contains("createNativeQuery") && tools.asks.calls.contains("prepareStatement")
         assert tools.asks.annotations == ["org.springframework.data.jpa.repository.Query"]
+        assert tools.asks.typed == ["find", "getReference", "refresh", "persist", "merge", "remove"]
         let java = jvm_file(mut tools, "java", "reads_canary.java", "app/src/main/java/shop/Markers.java")?
         let kotlin = jvm_file(mut tools, "kotlin", "reads_canary.kt", "app/src/main/kotlin/shop/reads_marked.kt")?
         // What Panache is given, and what the same names are given on what is no Panache.
         let panache = jvm_file(mut tools, "java", "panache_canary.java", "app/src/main/java/shop/Panache.java")?
         let marked_kotlin = jvm_file(mut tools, "kotlin", "panache_canary.kt", "app/src/main/kotlin/shop/panache_marked.kt")?
         // Of the calls of Java, a text put together with a name and one over the bound are not read. The last
-        // call of each file passes a local, whose text is read where it is passed.
-        assert java.facts.passed.len() == 20 && kotlin.facts.passed.len() == 10
+        // query of each file passes a local, whose text is read where it is passed; the `remove` after it is
+        // asked only for its type.
+        assert java.facts.passed.len() == 21 && kotlin.facts.passed.len() == 11
+        for one in [java.facts.clone(), kotlin.facts.clone()] {
+            let removed: u64 = 0
+            for p in one.passed {
+                if one.references[p.reference].name != "remove" { continue }
+                assert p.text == .Unread
+                removed += 1
+            }
+            assert removed == 1
+        }
         assert marked_texts(java.facts) == (18, 3)
         assert marked_texts(kotlin.facts) == (8, 1)
         assert marked_texts(panache.facts) == (22, 0)

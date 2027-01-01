@@ -25,8 +25,8 @@ The frameworks `spring` and `microprofile` (which Quarkus reads its settings wit
 `appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
 the code serves, and `jakarta` which tables its classes are mapped to and which relations join them. `exposed`, on
 `kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
-queries that are written as text read and write. `spring` and `quarkus` tell the same of repositories, Spring Data's and
-Panache's.
+queries that are written as text read and write. `jakarta` tells the same of what an `EntityManager` is handed, and
+`spring` and `quarkus` of repositories, Spring Data's and Panache's.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -52,6 +52,7 @@ vocabulary is not fitted to the languages shipped.
 | `lock_files` | The names of files that a package manager writes, or what their names end in when it starts with a dot |
 | `asked_calls` | For a framework: names of calls, as written, whose first argument it needs ("What is asked for") |
 | `asked_annotations` | For a framework: full names of annotation types whose long texts it needs |
+| `typed_calls` | For a framework: full names of members from outside, of which it needs the type of the first argument |
 
 **Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
 `syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
@@ -461,6 +462,11 @@ file, or a pair that both the code and the framework join is counted twice.
     which is then the one that is meant and which the file does not show. Lost with that are the callbacks written
     as such classes that pass a local of the method around, and in Kotlin also what such a class gives its supertype
     (Java's `new T(x) {}` reads `x` outside the class). A local and a call that are both in the class are read.
+  - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
+    `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
+    argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
+    Where every name that the call may mean is such a member, the platform types the argument as it types a receiver,
+    after all references of the file are settled, so that no link depends on it (`FileResolution.passed_types`).
     In a Kotlin script, an object written with nothing declared around it cannot be told apart, so from there on no
     local is read.
   - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a field, a
@@ -1729,6 +1735,41 @@ is not read, such as a constant, the name is not known.
 A SQL name that only another schema tells from a table's is possible too: which schema a name without one means is the
 database's search path, which is not read, so two written schemas that differ are not told apart either.
 
+### What an `EntityManager` is handed: `jakarta`, shipped, on `java` and `kotlin`
+
+The same kinds as of queries written as text, `jakarta.reads_table` and `jakarta.writes_table`, from the declaration that
+writes the call to the table of the entity. `framework/jakarta/manager.blood` holds the members,
+`framework/repositories/managers.blood` makes the rows. The type is `EntityManager` of `jakarta.persistence` or
+`javax.persistence`, and its calls are found as those of `createQuery` are.
+
+| Member | First argument | Row |
+|---|---|---|
+| `find`, `getReference` | a class that is named there: `X.class`, `X::class.java` | reads the table of `X` |
+| `refresh` | a value whose type is a mapped class | reads its table |
+| `persist`, `merge`, `remove` | the same | writes its table |
+| `lock`, `contains`, `detach` | | none: what `lock` runs depends on its mode, and the others run nothing |
+
+- **The type of a value** is what the platform finds for the receiver of a call ("What is asked for"): a parameter, a
+  local, a field, `new X()`, a call's result, a cast, `this`, a builder that Lombok makes. Where it is guessed the row is
+  possible. Of `flag ? order : invoice`, with nothing of the repository above both, it is the first, possible.
+- **An entity with no table of its own** is counted (`QUERY_NAMES_UNTOLD`). `Object`, a type parameter, a collection, an
+  interface and a class that is not mapped give nothing.
+- **A query and a call** of one declaration on one table are one row, with both names in its evidence.
+
+**What is not told**, each without a word:
+
+- a class that is not named where it is handed over (`find(type, id)`, `x.getClass()`, `T::class.java`, in Kotlin also one
+  with its package or the class around it before it), `find` with an entity graph first;
+- what `find` and `getReference` give: `em.remove(em.find(X.class, id))` reads the table, and that it writes it is missed;
+- a method reference (`forEach(em::persist)`), a matcher of a mock (`eq(X.class)`), in Kotlin an argument that is passed by
+  name or spread;
+- Hibernate's `Session`, Spring's `TestEntityManager`, and a type of the program that takes `EntityManager` over.
+
+**Where it may be wrong:** a row goes by the type that is written, so of an entity whose subclasses have tables of their
+own (`TABLE_PER_CLASS`) `persist` may write one of those. In an anonymous or local class a name is taken for the local
+outside it, though the class may inherit a field of that name, as for any receiver. A stub of a mock that names a class
+(`when(em.find(X.class, 1L))`) is told as any call is.
+
 ### Repositories: `spring`, shipped, on `java` and `kotlin`
 
 Which code reads and writes a table through a repository of Spring Data, where no query is written. The rows have the
@@ -1767,8 +1808,7 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 - **in Kotlin** a call of a name that another interface of the program declares as well (`save` of a port): the platform
   does not link it, since a value may turn out to be more than it is written as (see "What fits badly"). An inherited
   member that is called with no receiver inside the repository gives no row either;
-- the calls of `EntityManager` itself (`find`, `persist`, `merge`, `remove`), and the repositories of other modules of
-  Spring Data, whose entities have no table.
+- the repositories of other modules of Spring Data, whose entities have no table.
 
 ### Repositories and entities of Panache: `quarkus`, shipped, on `java` and `kotlin`
 

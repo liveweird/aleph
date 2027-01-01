@@ -1,0 +1,138 @@
+/// What the calls of an `EntityManager` that are handed an entity or its class give, in samples of Java and
+/// Kotlin, from the parsers' streams to the rows: the shipped readers, the JVM platform and Jakarta.
+namespace aleph.plugins
+
+/// The mapped classes and samples that use an `EntityManager`.
+priv fn managed(mut tools: Shipped, samples: [str]) -> Vec<Outlined> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out: Vec<Outlined> = [
+        java_query(mut tools, "queries_entities")?, java_query(mut tools, "queries_twins")?,
+    ]
+    for i in 0..samples.len() { out.push(java_query(mut tools, samples[i])?) }
+    out
+}
+
+/// The rows of one sample, whose names of elements that changed fan numbers are those given.
+priv fn managed_rows(mut tools: Shipped, sample: str) -> Queried needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    queries_of(managed(mut tools, [sample.clone()])?)
+}
+
+test "find and getReference read the table of the class they name; persist, merge and remove write that of what they are handed; refresh reads it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_jakarta")?
+        assert found.rows == sorted([
+            "found -> orders jakarta.reads_table Exact find()",
+            "referred -> sales.clients jakarta.reads_table Exact getReference()",
+            "saved -> orders jakarta.writes_table Exact persist()",
+            "merged -> sales.clients jakarta.writes_table Exact merge()",
+            "removed -> Invoice jakarta.writes_table Exact remove()",
+            "refreshed -> stock jakarta.reads_table Exact refresh()",
+            // A query and a call of one method on one table are one row.
+            "queried -> orders jakarta.reads_table Exact createQuery(), find()",
+        ])
+        assert found.missing == [] && found.untold == 0
+        assert found.moved == sorted([])
+    }
+}
+
+test "what is handed over is typed as a receiver is: a parameter, a local, a field, a new object, a call's result, a cast, this, a lambda's parameter" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_forms")?
+        assert found.rows == sorted([
+            "save -> notes jakarta.writes_table Exact persist()",
+            "parameter -> orders jakarta.writes_table Exact persist()",
+            "local -> orders jakarta.writes_table Exact persist()",
+            "local -> Invoice jakarta.writes_table Exact merge()",
+            "field -> order_lines jakarta.writes_table Exact remove()",
+            "created -> stock jakarta.writes_table Exact persist()",
+            "result -> parcels jakarta.writes_table Exact persist()",
+            "cast -> animals jakarta.writes_table Exact remove()",
+            "lambda -> orders jakarta.writes_table Exact remove()",
+            "twin -> server_config jakarta.writes_table Exact persist()",
+            // A type that may be another one.
+            "guessed -> orders jakarta.writes_table Candidate persist()",
+            // Of a choice between two classes the first, as a guess, as for a call on it.
+            "either -> orders jakarta.writes_table Candidate persist()",
+            // The object that `find` gives is not typed, so only the read is told.
+            "found -> Invoice jakarta.reads_table Exact find()",
+        ])
+        assert found.missing == [] && found.moved == []
+    }
+}
+
+test "an entity without a table of its own is counted; Object, an interface, a type parameter, a collection and a class that is not mapped give no row" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_forms")?
+        // `Dog` twice: it is kept in the table of the class above it.
+        assert found.untold == 2
+        for row in found.rows {
+            for holder in ["dog", "object", "shaped", "generic", "many", "plain", "crossed"] {
+                assert !row.starts_with("$holder ")
+            }
+        }
+    }
+}
+
+test "lock, contains and detach give no row, nor does a member of these names on what is no EntityManager" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for row in managed_rows(mut tools, "manager_forms")?.rows {
+            assert !row.starts_with("context ") && !row.starts_with("others ")
+        }
+    }
+}
+
+test "a matcher names no class, and a stub that names one is told as any call" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_mocks")?
+        assert found.rows == ["stubbed -> orders jakarta.reads_table Exact find()"]
+        assert found.untold == 0 && found.missing == [] && found.moved == []
+    }
+}
+
+test "a builder that Lombok makes gives the class it builds" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_built")?
+        assert found.rows == ["built -> receipts jakarta.writes_table Exact persist()"]
+        assert found.moved == []
+    }
+}
+
+test "getEntityManager() of a Panache repository and javax.persistence are told alike" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = managed_rows(mut tools, "manager_javax")?
+        assert found.rows == sorted([
+            // The member is Panache's by its name alone, so what it gives is likely the EntityManager.
+            "kept -> orders jakarta.writes_table Candidate persist()",
+            "old -> orders jakarta.reads_table Exact find()",
+            "old -> orders jakarta.writes_table Exact persist()",
+        ])
+        assert found.moved == []
+    }
+}
+
+test "the calls of Kotlin are told as those of Java" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([kotlin_query(mut tools, "manager")?])
+        assert found.rows == sorted([
+            "found -> k_books jakarta.reads_table Exact find()",
+            "referred -> k_books jakarta.reads_table Exact getReference()",
+            "saved -> k_books jakarta.writes_table Exact persist()",
+            "made -> k_books jakarta.writes_table Exact persist()",
+            "merged -> k_books jakarta.writes_table Exact merge()",
+            "removed -> k_books jakarta.writes_table Exact remove()",
+            "refreshed -> k_books jakarta.reads_table Exact refresh()",
+        ])
+        assert found.untold == 0 && found.missing == [] && found.moved == []
+    }
+}

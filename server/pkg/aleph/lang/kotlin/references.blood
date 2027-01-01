@@ -197,6 +197,11 @@ priv fn type_at(b: Build, node: u64) -> Option<u64> {
 
 priv fn hold(mut b: Build, node: u64, term: u64) { if node < b.term_of.len() { b.term_of[node] = term + 1 } }
 
+/// For a node that is no written type, and that only who knows of it asks for (`class_named`).
+priv fn hold_type(mut b: Build, node: u64, type_ref: u64) {
+    if node < b.type_of.len() { b.type_of[node] = type_ref + 1 }
+}
+
 priv fn take(mut b: Build, node: u64) { if node < b.taken.len() { b.taken[node] = true } }
 
 priv fn is_taken(b: Build, node: u64) -> bool { b.taken.get_cloned(node) ?? false }
@@ -1717,14 +1722,17 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
 }
 
 /// `refer_call` for the call at `node`, and where a framework asked for the name, what the call is given
-/// first. A first argument that is passed by name or spread may be another parameter's, and is not read.
+/// first: its text, the term or the class that tells its type, or both. A first argument that is passed by name
+/// or spread may be another parameter's, and is not read.
 priv fn refer_invocation(
     unit: Unit, mut b: Build, node: u64, callee: u64, ctx: ReferenceContext, name: str, term: u64,
 ) {
     let reference = b.references.len()
     refer_call(unit, mut b, callee, ctx, name, term)
     if b.references.len() == reference { return }
-    if !unit.asks.calls.contains(name) { return }
+    let texted = unit.asks.calls.contains(name)
+    let typed = unit.asks.typed.contains(name)
+    if !texted && !typed { return }
     let arguments = arguments_of(unit, node)
     if arguments.len() == 0 { return }
     let parts: Vec<u64> = []
@@ -1738,13 +1746,34 @@ priv fn refer_invocation(
     // A call with no text spends nothing and is told however many there are: many names that are asked
     // for are ordinary ones. Reading it walks its arguments once and, of the first, only the parentheses, `+`
     // and literals, which no other call walks, so all of them together cost what the file is long.
-    let text: aleph.core.Given = if parts.len() == 1 && !broken { asked_item(unit, parts[0]) } else { .Unread }
+    // A call asked only for its type has no text read.
+    let text: aleph.core.Given = if texted && parts.len() == 1 && !broken { asked_item(unit, parts[0]) } else { .Unread }
     if text is .Text(_) {
         b.asked += 1
         if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
     }
-    b.passed.push(aleph.core.Passed { reference, text })
-    if parts.len() == 1 && !broken { note_local(unit, mut b, parts[0], ctx) }
+    let alone = typed && parts.len() == 1 && !broken
+    let class: Option<u64> = if alone { class_named(unit, b, parts[0]) } else { .None }
+    // Parentheses that hold more than one thing hold what the parser could not take, and their term is that
+    // of a part.
+    let whole = alone && class is .None && unit.node(in_parentheses(unit, parts[0])) != .Parenthesized
+    let value: Option<u64> = if whole { term_at(b, parts[0]) } else { .None }
+    b.passed.push(aleph.core.Passed { reference, text, value, class })
+    if texted && parts.len() == 1 && !broken { note_local(unit, mut b, parts[0], ctx) }
+}
+
+/// The written type that the argument names as a class, `X::class.java` and nothing else. The type is held on
+/// the `X::class` when that is left.
+priv fn class_named(unit: Unit, b: Build, argument: u64) -> Option<u64> {
+    let at = in_parentheses(unit, argument)
+    if unit.node(at) != .Navigation { return .None }
+    let .Some(found) = navigated(unit, at) else { return .None }
+    if found.is_reference || unit.name(found.name) != "java" { return .None }
+    let .Some(receiver) = found.receiver else { return .None }
+    if unit.node(receiver) != .CallableReference { return .None }
+    let .Some(named) = type_at(b, receiver) else { return .None }
+    if named >= b.types.len() { return .None }
+    if b.types[named].sort == .Named && b.types[named].arguments.len() == 0 { .Some(named) } else { .None }
 }
 
 /// Notes that the call told last passes a local, where its argument is the name of one and nothing else. The
@@ -1821,7 +1850,9 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: ReferenceContext, m
     let receiver: Option<u64> = .None
     if left is .Some(l) {
         if is_written_type(unit.node(l)) {
-            receiver = .Some(typed_term(mut b, type_at(b, l), ctx))
+            let written = type_at(b, l)
+            if is_class && written is .Some(at) { hold_type(mut b, node, at) }
+            receiver = .Some(typed_term(mut b, written, ctx))
         } else {
             let text = unit.name(l)
             if local_named(b, text, ctx) is .Some(i) {
@@ -1830,6 +1861,8 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: ReferenceContext, m
                 // The class of a type: the name is a type here.
                 let at = make_type(mut b, .Named, ctx)
                 b.types[at].name = [text.clone()]
+                // `T::class` of a type parameter names no class of its own.
+                if !b.type_bound.contains(text) { hold_type(mut b, node, at) }
                 b.references.push(aleph.core.Reference {
                     source: ctx.owner, scope: .Some(ctx.scope), use_as: .Type, kind: "kotlin.uses_type", type_kind: "",
                     value_kind: "", name: text, term: .None, type_ref: .Some(at), import: .None, line: unit.first_line(l),
