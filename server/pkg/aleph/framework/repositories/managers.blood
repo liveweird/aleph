@@ -1,0 +1,102 @@
+/// What is handed to a member that stores and reads objects by their mapped class, and the rows that this
+/// gives: from the declaration that writes the call to the table of the class that is named there, or of the
+/// value that is handed over. The platform tells the type of that argument (`aleph.core.PassedType`).
+namespace aleph.framework.repositories
+
+/// What such a member does, and what it is handed to say on which table.
+@derive(Eq, Show, Copy)
+pub enum Does {
+    /// It is given the class, and reads its table.
+    ReadsNamed,
+    /// It is given an object, and reads the table of its class.
+    ReadsGiven,
+    /// It is given an object, and changes the table of its class.
+    WritesGiven,
+}
+
+/// The members of one plugin.
+pub struct Managers {
+    /// The dependency kinds of the rows.
+    priv reads: str,
+    priv writes: str,
+    /// The members, by their full names.
+    priv members: std.BTreeMap<str, Does>,
+    /// The elements from outside that are one of them.
+    priv at: std.BTreeMap<u64, Does>,
+}
+
+/// `members` are full names, a type's and after a dot the member's.
+pub fn Managers.new(reads: str, writes: str, members: [(str, Does)]) -> Managers {
+    let m = Managers { reads: reads.clone(), writes: writes.clone(), members: std.BTreeMap.new(), at: std.BTreeMap.new() }
+    for i in 0..members.len() {
+        let (name, does) = members[i]
+        m.members.insert(name.clone(), does)
+    }
+    m
+}
+
+/// Forgets the elements of the revision before.
+pub fn Managers.prepare(mut m: Managers) { m.at = std.BTreeMap.new() }
+
+/// Takes the elements from outside that a file was the first to name, numbered from `first`.
+priv fn Managers.notice(mut m: Managers, added: [aleph.core.Element], first: u64) {
+    for i in 0..added.len() {
+        if added[i].kind != "jvm.external_callable" { continue }
+        if m.members.get_cloned(added[i].qualified_name) is .Some(does) { m.at.insert(first + i, does) }
+    }
+}
+
+/// Adds the rows of one file: those of each call whose every link leads to one of the members. One link that
+/// is not exact, or a type that is not sure, makes the row likely. `file` and `declarations` are the elements
+/// that the file and its declarations became, `added` the elements from outside that it was the first to
+/// name, numbered from `first`. It is given every file that is resolved, so that no element from outside is
+/// missed.
+pub fn Managers.derive(
+    mut m: Managers, catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64,
+    declarations: [u64], resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
+    mut out: aleph.core.Derived,
+) {
+    m.notice(added, first)
+    if m.at.len() == 0 || resolved.passed_types.len() == 0 { return }
+    // The calls whose argument has a type, by the reference that names each.
+    let typed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in resolved.passed_types { let _ = typed.insert(one.reference) }
+    let meant: std.BTreeMap<u64, (Does, aleph.core.Certainty)> = std.BTreeMap.new()
+    let elsewhere: std.BTreeSet<u64> = std.BTreeSet.new()
+    for link in resolved.links {
+        if !typed.contains(link.reference) { continue }
+        let .Some(does) = m.at.get_cloned(link.target) else {
+            let _ = elsewhere.insert(link.reference)
+            continue
+        }
+        let certainty: aleph.core.Certainty = if link.certainty == .Exact { .Exact } else { .Candidate }
+        if meant.get_cloned(link.reference) is .Some(held) { certainty = aleph.framework.facts.weakest(held.1, certainty) }
+        meant.insert(link.reference, (does, certainty))
+    }
+    let reads = aleph.framework.facts.Rows.new(m.reads)
+    let writes = aleph.framework.facts.Rows.new(m.writes)
+    let untold: u64 = 0
+    for one in resolved.passed_types {
+        if !reads.step(1) { break }
+        if elsewhere.contains(one.reference) || one.reference >= facts.references.len() { continue }
+        let .Some((does, linked)) = meant.get_cloned(one.reference) else { continue }
+        // A class where an object is due, or an object where a class is, is no such call.
+        if (does == .ReadsNamed) != one.names_class { continue }
+        let table: Option<u64> = match catalog.table_of(one.target) {
+            .Exact(found) => .Some(found),
+            .Tableless => .None,
+            _ => continue,
+        }
+        let certainty: aleph.core.Certainty = if one.sure { linked } else { .Candidate }
+        let at = facts.references[one.reference].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        let call = Call {
+            reference: one.reference, source, line: facts.references[one.reference].line,
+            name: facts.references[one.reference].name.clone(), changes: does == .WritesGiven, table, certainty,
+        }
+        call.add(certainty, mut reads, mut writes, mut untold)
+    }
+    out.untold_names = out.untold_names.saturating_add(untold)
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
