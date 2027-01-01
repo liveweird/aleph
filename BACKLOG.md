@@ -34,14 +34,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow Java's inference further.** What a method's own type parameter becomes (`run(order, x -> ..)`),
   `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
-- [new] **Tell the platform what Panache's types answer to,** so that a bare `find(..)` in the companion of an entity is
-  linked. It is the form that Quarkus documents for Kotlin. It needs the library data of Panache, so more downloads.
 - [new] **List all types of the packages that Kotlin imports by itself.** A file that writes one which is not listed
   (`StringBuffer`, `@Target`) counts as one with unread code beside it, and loses its bare calls of inherited members.
 - [new] **Link bare reads of inherited values in Kotlin** (`entityManager` in a class that takes it over).
 - [new] **Link what a companion takes over from a type of the program** (`Hero.helper()`).
 - [new] **Read the contracts of more functions** (`shouldBeInstanceOf<Port>()` of Kotest) as that of `assertIs` is.
-- [todo] **Know the types of Panache where their whole package is imported** (`import io.quarkus.hibernate.orm.panache.*`).
 - [new] **Follow a repository through an interface of the program** between it and Spring's (`BaseRepository<T>`), and
   tables that a method's name reaches by a property (`findByOwner_Name`).
 - [new] **Follow what an `EntityManager` gives:** `em.remove(em.find(X.class, id))` tells the read and not the write, since
@@ -50,8 +47,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Mark a row as possible where a class below the entity has a table of its own** (`TABLE_PER_CLASS`), for
   repositories and `EntityManager` alike.
 - [new] **Tell calls on a mock from real ones:** `when(em.find(X.class, 1L))` is told as a read by the test.
-- [todo] **Follow Kotlin's `findByIdOrNull`** on a repository of Spring Data. It is a function of the library, so it needs the
-  library data of Spring Data for Kotlin, a download. None of the ten test projects uses it.
+- [new] **Follow more forms of Kotlin's `findByIdOrNull`:** with nothing before it (`with(repo) { findByIdOrNull(1) }`),
+  as a method reference (`repo::findByIdOrNull`), and under `import org.springframework.data.repository.*`.
+- [new] **Tell which names of a type from outside are static,** so that a bare `persist(..)` or `delete(..)` in the
+  companion of a Panache entity is told, as `find(..)` is.
 - [new] **Follow more method references of Kotlin to a repository:** with nothing before it (`forEach(::delete)`), and on the
   name of an entity (`Hero::persist`).
 - [new] **Read a query that is a constant of another file** (`@Query(Queries.FIND)`). Constants of the same file are read.

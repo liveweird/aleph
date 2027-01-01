@@ -7,7 +7,7 @@ import jakarta.persistence.Entity;
 class Star {
 }
 
-// Which type the name means is not told under an import of all, so this is no repository.
+// The types of the package are listed, so an import of all of it names them too.
 class StarRepository implements PanacheRepository<Star> {
     void use() {
         findAll();

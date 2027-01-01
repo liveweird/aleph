@@ -40,6 +40,8 @@ test "a call of what a repository of Panache takes over reads or writes the tabl
                 "twice -> heroes quarkus.reads_table Exact listAll(), findAll()",
                 // `persist` is declared, so no call of it is told.
                 "both -> villains quarkus.reads_table Exact findAll()",
+                // The repository and its type are imported with their whole package.
+                "use -> Star quarkus.reads_table Exact findAll()",
                 "declared -> villains quarkus.reads_table Exact findById()",
                 // `listAll` is declared, so no call of it is told.
                 "use -> fights quarkus.writes_table Exact deleteById()",
@@ -198,8 +200,9 @@ test "a companion of Panache is the repository of its entity" {
                 // On the name of the entity. `persist` may be handed another entity.
                 "add -> c_heroes quarkus.writes_table Candidate persist()",
                 "wipe -> c_heroes quarkus.writes_table Exact deleteAll()",
-                // `strong` calls with nothing before it, where the companion and the entity could both have
-                // the name, and `one` calls what the companion declares itself: neither has a row.
+                // `strong` calls with nothing before it, and the entity takes over nothing of the name. `one`
+                // calls what the companion declares itself, and has no row.
+                "strong -> c_heroes quarkus.reads_table Exact find()",
                 "all -> c_sidekicks quarkus.reads_table Exact listAll()",
             ])
             assert found.untold == 0 && found.missing == []
@@ -225,13 +228,14 @@ test "forms of a call that are less plain: inner classes, imports, many argument
                 "many -> epics quarkus.writes_table Candidate persist()",
                 // `byBelow` has none: the class below the repository declares the name.
                 "byWritten -> sagas quarkus.writes_table Exact deleteAll()",
-                // Its neighbour `imported` calls a name that the file imports.
+                // `imported` calls a name that the file imports too, which the member comes before.
+                "imported -> sagas quarkus.reads_table Exact find()",
                 "notImported -> sagas quarkus.reads_table Exact findById()",
                 // Kotlin. The text that is passed by name, `from Epic`, is not read.
                 "byName -> k_sagas quarkus.reads_table Candidate find()",
                 "byPlace -> epics quarkus.reads_table Exact list()",
-                // None for `anonymousBare`, whose class is below one from outside, for `imported`, which the
-                // platform takes for the import, or for the two overrides of `persist`.
+                // None for `anonymousBare`, whose class is below one from outside, or for the two overrides of
+                // `persist`.
             ])
             assert found.untold == 0 && found.missing == []
         }
@@ -330,5 +334,196 @@ test "in Kotlin a method reference to what Panache takes over is a row, and one 
             "companions -> r_riders quarkus.writes_table Candidate persist()",
         ])
         assert found.untold == 0 && found.missing == []
+    }
+}
+
+test "a whole-package import of Panache gives the rows that imports by name give" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let shared: Vec<str> = [
+            "purge -> w_towers quarkus.writes_table Exact deleteAll()",
+            "run -> w_moats quarkus.reads_table Exact listAll()",
+            "run -> w_towers quarkus.reads_table Exact count(), findById()",
+            "use -> w_moats quarkus.reads_table Exact findAll()",
+            "use -> w_moats quarkus.writes_table Exact deleteById()",
+        ]
+        // The two files of a language differ in their imports alone. `keep` of the Kotlin entity has no row:
+        // it and its companion may both have `persist`.
+        for sample in ["panache_whole", "panache_named"] {
+            let kotlin = queries_of([kotlin_query(mut tools, sample)?])
+            let told = shared.clone()
+            told.push("tall -> w_towers quarkus.reads_table Exact find()")
+            assert "$sample: ${std.text.join(kotlin.rows, "; ")}" == "$sample: ${std.text.join(sorted(told), "; ")}"
+            let java = queries_of([java_query(mut tools, sample)?])
+            let kept = shared.clone()
+            kept.push("keep -> w_towers quarkus.writes_table Exact persist()")
+            assert "$sample: ${std.text.join(java.rows, "; ")}" == "$sample: ${std.text.join(sorted(kept), "; ")}"
+        }
+    }
+}
+
+test "a name that two imported packages declare is none, and one of the file's own package wins" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        // Hibernate ORM and Reactive both declare `PanacheRepository`.
+        assert queries_of([java_query(mut tools, "panache_both")?]).rows == []
+        // In Kotlin both packages declare `PanacheEntity` and `PanacheRepository`, and only one of them
+        // `PanacheCompanion`, so the companion is one, and what is called on the entity's name is its.
+        assert queries_of([kotlin_query(mut tools, "panache_both")?]).rows == [
+            "run -> b_gates quarkus.reads_table Exact count()",
+        ]
+        // A package that no list knows takes nothing of a listed name.
+        assert queries_of([java_query(mut tools, "panache_beside")?]).rows == [
+            "use -> n_springs quarkus.reads_table Exact findAll()",
+        ]
+        assert queries_of([kotlin_query(mut tools, "panache_beside")?]).rows == sorted([
+            "purge -> n_wells quarkus.writes_table Exact deleteAll()",
+            "run -> n_wells quarkus.reads_table Exact listAll(), count()",
+            "use -> n_wells quarkus.reads_table Exact findAll()",
+        ])
+        let shadowed: Vec<Outlined> = [
+            kotlin_query(mut tools, "panache_shadowing")?, kotlin_query(mut tools, "panache_shadowed")?,
+            java_query(mut tools, "panache_shadowed")?,
+        ]
+        assert queries_of(move shadowed).rows == []
+    }
+}
+
+test "a bare call in a companion is the entity's where nothing else may have the name" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                kotlin_query(mut tools, "panache_bare")?, kotlin_query(mut tools, "panache_bare_own")?,
+                kotlin_query(mut tools, "panache_bare_java")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            // None for `save` and `drop`, as the entity has `persist` and `delete` too; for `own`, which calls
+            // what the companion declares; for `unsure`, `deeper` and `within`; for the entity that takes over
+            // the Java type, which has statics of the same names; and for `shadowed`, `extended` and `onThis`.
+            // Kotlin gives those to the members, and they are missed: the program declares a function of the
+            // name, which is linked as likely.
+            assert found.rows == sorted([
+                "byName -> z_heroes quarkus.reads_table Exact find()",
+                // A constant, and a statement that names another entity.
+                "tall -> z_heroes quarkus.reads_table Exact list()",
+                "villains -> z_villains quarkus.reads_table Exact list()",
+                "counted -> z_heroes quarkus.reads_table Exact count()",
+                "one -> z_heroes quarkus.reads_table Exact findById()",
+                "gone -> z_heroes quarkus.writes_table Exact deleteById()",
+                "purge -> z_heroes quarkus.writes_table Exact deleteAll()",
+                "rename -> z_heroes quarkus.writes_table Exact update()",
+                // A class inside the companion sees what the companion has.
+                "helped -> z_heroes quarkus.reads_table Exact listAll()",
+                "others -> z_villains quarkus.reads_table Exact listAll()",
+                // Below a class of the program, and with an id of its own.
+                "spend -> z_coins quarkus.writes_table Exact deleteAll()",
+                "white -> z_pearls quarkus.reads_table Exact find()",
+                // The entity itself lacks the name, so the companion's is what is meant.
+                "ofInstance -> z_heroes quarkus.reads_table Exact find()",
+                "others -> z_drums quarkus.reads_table Exact listAll()",
+            ])
+            assert found.untold == 0 && found.missing == []
+        }
+    }
+}
+
+test "what a type of Panache is listed to have tells the other names inside it apart" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = [
+            java_read(mut tools, "panache_names")?, kotlin_query(mut tools, "panache_names")?.facts.clone(),
+        ]
+        let rows = bound_rows_of(["java", "kotlin"], files, shipped_libraries())
+        for expected in [
+            // `helper` is none of the entity's names, so it is the outer class's. `count` is one, which comes
+            // before a static import.
+            "java | 14 helper Exact calls shop.panache.names.Tools.helper:9 Exact",
+            "java | 15 count Container calls shop.panache.names.Tools.Listed Container",
+            // Something else above the class may have `helper`.
+            "java | 22 helper Candidate calls shop.panache.names.Tools.helper:9 Candidate",
+            // The same in Kotlin, for a top-level function of the program.
+            "kotlin | 13 helper Exact kotlin.calls shop.panache.names.helper Exact",
+            "kotlin | 14 count Candidate kotlin.calls shop.panache.names.count Candidate",
+            "kotlin | 19 helper Exact kotlin.calls shop.panache.names.helper Exact",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+test "Java takes an import over a field of Panache's type, and over a property that Kotlin alone reads" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let rows = bound_rows_of(["java"], [java_read(mut tools, "panache_values")?], shipped_libraries())
+        for expected in [
+            "java | 13 session External calls com.acme.Db.session Exact",
+            "java | 14 entityManager External calls com.acme.Db.entityManager Exact",
+            "java | 21 id External calls com.acme.Db.id Exact",
+            // A method of an outer class comes before it too.
+            "java | 31 id Exact calls shop.panache.values.Outer.id:26 Exact",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+test "a name that nothing declares and no type around is listed to have is not found" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let rows = bound_rows_of(
+            ["kotlin"], [kotlin_query(mut tools, "panache_unknown")?.facts.clone()], shipped_libraries(),
+        )
+        // Bare and after `this.` in a companion, bare in a repository, and on the name of the entity.
+        for expected in [
+            "kotlin | 10 helper Unresolved NotFound", "kotlin | 12 missing Unresolved NotFound",
+            "kotlin | 17 assist Unresolved NotFound", "kotlin | 20 absent Unresolved NotFound",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+test "a call that is given nothing goes to an import where no member of Panache takes nothing" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let rows = bound_rows_of(
+            ["kotlin"], [kotlin_query(mut tools, "panache_given")?.facts.clone()], shipped_libraries(),
+        )
+        let companion = "Container kotlin.calls shop.panache.given.Held.Companion Container"
+        for expected in [
+            "kotlin | 12 list External kotlin.calls shop.dsl.list Candidate",
+            "kotlin | 13 find External kotlin.calls shop.dsl.find Candidate",
+            "kotlin | 14 update External kotlin.calls shop.dsl.update Candidate",
+            // Given something, or a member that takes nothing.
+            "kotlin | 18 list $companion", "kotlin | 19 count $companion", "kotlin | 20 findAll $companion",
+            // A property is no method.
+            "kotlin | 27 entityManager External kotlin.calls shop.dsl.entityManager Candidate",
+            // The same on the name of the entity.
+            "kotlin | 31 list External kotlin.calls shop.dsl.list Candidate", "kotlin | 32 count $companion",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+test "an extension of the program is only likely where a member of Panache has its name" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let rows = bound_rows_of(
+            ["kotlin"], [kotlin_query(mut tools, "panache_bare_own")?.facts.clone()], shipped_libraries(),
+        )
+        let likely = "streamAll Candidate kotlin.calls shop.panache.bare.own.streamAll Candidate"
+        // Bare, after `this.` and on the name of the entity.
+        for line in [24u64, 26, 35] {
+            let expected = "kotlin | $line $likely"
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+        // The same for a property that is read.
+        for line in [30u64, 32] {
+            let expected = "kotlin | $line id Candidate kotlin.reads shop.panache.bare.own.id Candidate"
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
     }
 }

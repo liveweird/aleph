@@ -215,3 +215,52 @@ test "a method is not read by its name where an annotation or a type of the prog
         }
     }
 }
+
+test "Spring's findByIdOrNull reads the table of the repository that receives it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                kotlin_query(mut tools, "added")?, kotlin_query(mut tools, "added_renamed")?,
+                kotlin_query(mut tools, "added_starred")?, kotlin_query(mut tools, "added_own")?,
+                kotlin_query(mut tools, "added_beside")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            // None where no receiver is written (`first`, `withIt`), for a method reference, for a receiver that
+            // is not told or is no repository, where a repository or a type above it declares the name, and
+            // where the program's own extension may be meant. None either under an import of the whole
+            // package, which leaves the call to the members of the repository (`starred`).
+            assert found.rows == sorted([
+                "second -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "eager -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "byProperty -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "onThis -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "safe -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "written -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "inferred -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                "inLambda -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                // One row with a call of a member, in the order of the calls.
+                "both -> k_stubs spring.reads_table Exact findById(), findByIdOrNull()",
+                "cast -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                // As the function is named, not as the file calls it.
+                "renamed -> k_stubs spring.reads_table Exact findByIdOrNull()",
+                // The method that the repository declares reads by its name.
+                "findByIdOrNull -> k_owns spring.reads_table Exact JpaRepository()",
+                "audit -> k_audits spring.reads_table Candidate findByIdOrNull()",
+            ])
+            assert found.untold == 0 && found.missing == []
+        }
+    }
+}
+
+test "Spring's findByIdOrNull on a receiver whose type is not sure makes its row likely" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([kotlin_query(mut tools, "added")?, kotlin_query(mut tools, "added_unsure")?])
+        for holder in ["narrowed", "tested", "guessed", "assigned"] {
+            let expected = "$holder -> k_stubs spring.reads_table Candidate findByIdOrNull()"
+            assert "$expected: ${found.rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}

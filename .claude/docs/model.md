@@ -130,6 +130,15 @@ programs 659 of 758 true rows were found and none was invented; 88 of the missed
 statements through a repository whose entity has no table. No other row of the ten projects changed. Time and memory of
 indexing are the same within what two runs differ by.
 
+**The names of Panache's types, bare calls in its companions, and `findByIdOrNull` (built, 2027-01-01).** A Kotlin
+companion of a Panache entity that calls `find(..)` with nothing before it now reads or writes the entity's table, and
+`repo.findByIdOrNull(id)` on a repository of Spring Data reads it. Measured on the ten projects before the fixes of the
+review: 545 links of GeoPulse went from possible to certain (calls 260, writes 242, reads 34, method references 7,
+types 2) and 8 of Quarkus Super Heroes, nothing certain was lost, and the other eight did not change. GeoPulse has 8 more
+names not found, all `java.util.Map.of` and `java.util.Set.of` written with their whole package (in the backlog). In five
+generated programs nothing was invented. No project uses a companion of Panache or `findByIdOrNull`; those are checked by
+samples only.
+
 **What an `EntityManager` is handed, measured** on the same ten projects (2027-01-01): only GeoPulse has such calls, and
 269 dependencies came of them, all exact. `javac` was given the same sources and asked for the type of each argument: of
 the 321 calls that should give a row Aleph has 319, each to the entity that `javac` names where it names one, and no row

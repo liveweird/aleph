@@ -178,6 +178,24 @@ public class Generate {
             "org.springframework.web.servlet",
             "org.springframework.web.servlet.config.annotation");
 
+    /**
+     * The packages and the types of frameworks that code takes over and whose member names are all told, so
+     * that a name which is not among them is known not to be theirs. A type that no jar has gets no row.
+     */
+    static final List<String> ANSWERING_PACKAGES = List.of(
+            "io.quarkus.hibernate.orm.panache",
+            "io.quarkus.hibernate.orm.panache.kotlin",
+            "io.quarkus.hibernate.reactive.panache",
+            "io.quarkus.hibernate.reactive.panache.kotlin");
+
+    static final List<String> ANSWERING_TYPES = List.of(
+            "PanacheCompanion",
+            "PanacheCompanionBase",
+            "PanacheEntity",
+            "PanacheEntityBase",
+            "PanacheRepository",
+            "PanacheRepositoryBase");
+
     /** The packages of the JDK whose types are told to the Java plugin; not the packages under them. */
     static final List<String> JDK_PACKAGES = List.of(
             "java.lang",
@@ -738,8 +756,47 @@ public class Generate {
     // Reading the jars of the frameworks, whose class files are read here: what may name a type is told
     // by the flags of the class file, and a class that a library of its own declares need not be there.
 
-    /** What a class file says of itself. `outer` is empty for a type at the top. */
-    record ClassFile(String name, String outer, String simple, boolean seen) {}
+    /**
+     * What a class file says of itself. `outer` is empty for a type at the top. `ups` are the types it
+     * extends and implements, `members` the names of what code below it may reach, and `companion` says
+     * that it has a Kotlin companion, whose names are not among them.
+     */
+    record ClassFile(
+            String name, String outer, String simple, boolean seen,
+            List<String> ups, Below members, boolean companion) {}
+
+    /**
+     * The names below a type, by what code may do with them: of methods; of fields and member types; those
+     * that Kotlin reads for getters; and of the methods that a call with nothing in its parentheses can mean,
+     * without parameters or with a vararg alone.
+     */
+    record Below(
+            TreeSet<String> methods, TreeSet<String> values, TreeSet<String> properties, TreeSet<String> bare) {
+
+        static Below none() {
+            return new Below(new TreeSet<>(), new TreeSet<>(), new TreeSet<>(), new TreeSet<>());
+        }
+
+        void add(Below other) {
+            methods.addAll(other.methods);
+            values.addAll(other.values);
+            properties.addAll(other.properties);
+            bare.addAll(other.bare);
+        }
+
+        /** A name that a method has is of a method, and a property only where no field or type has the name. */
+        List<List<String>> apart() {
+            TreeSet<String> only = new TreeSet<>(values);
+            only.removeAll(methods);
+            TreeSet<String> read = new TreeSet<>(properties);
+            read.removeAll(methods);
+            read.removeAll(only);
+            return List.of(List.copyOf(methods), List.copyOf(only), List.copyOf(read), List.copyOf(bare));
+        }
+    }
+
+    /** A parameter list of one array, which a method with a vararg alone has. */
+    static final Pattern ONE_ARRAY = Pattern.compile("\\(\\[+(?:L[^;]*;|[BCDFIJSZ])\\).*");
 
     /** Null for a class that no source can name: one of a body, an anonymous or a written one. */
     static ClassFile classFile(byte[] bytes) throws IOException {
@@ -767,18 +824,32 @@ public class Generate {
         }
         int flags = in.readUnsignedShort();
         String name = texts[classes[in.readUnsignedShort()]];
-        in.readUnsignedShort();
-        in.skipNBytes(2L * in.readUnsignedShort());
+        List<String> ups = new ArrayList<>();
+        int superclass = in.readUnsignedShort();
+        if (superclass != 0) ups.add(texts[classes[superclass]]);
+        for (int left = in.readUnsignedShort(); left > 0; left--) ups.add(texts[classes[in.readUnsignedShort()]]);
+        Below members = Below.none();
         // The fields and then the methods.
         for (int list = 0; list < 2; list++) {
             for (int left = in.readUnsignedShort(); left > 0; left--) {
-                in.skipNBytes(6);
+                int access = in.readUnsignedShort();
+                String member = texts[in.readUnsignedShort()];
+                String descriptor = texts[in.readUnsignedShort()];
+                // A static method of an interface is not taken over.
+                boolean kept = list == 0 || (flags & 0x0200) == 0 || (access & 0x0008) == 0;
+                if (kept && (access & 0x0005) != 0) {
+                    String written = writtenName(member);
+                    if (written != null && list == 0) members.values().add(written);
+                    if (written != null && list == 1) addMethod(members, written, descriptor, (access & 0x0080) != 0);
+                }
                 for (int held = in.readUnsignedShort(); held > 0; held--) {
                     in.skipNBytes(2);
                     in.skipNBytes(in.readInt());
                 }
             }
         }
+        boolean companion = false;
+        ClassFile nested = null;
         for (int held = in.readUnsignedShort(); held > 0; held--) {
             String attribute = texts[in.readUnsignedShort()];
             int length = in.readInt();
@@ -791,15 +862,43 @@ public class Generate {
                 int outer = in.readUnsignedShort();
                 int simple = in.readUnsignedShort();
                 int found = in.readUnsignedShort();
+                if (outer != 0 && simple != 0 && texts[classes[outer]].equals(name)) {
+                    if (texts[simple].equals("Companion")) companion = true;
+                    // A member type that code below sees, not one that a compiler wrote.
+                    if ((found & 0x0005) != 0 && (found & 0x1000) == 0) members.values().add(texts[simple]);
+                }
                 if (!texts[classes[inner]].equals(name)) continue;
                 if (outer == 0 || simple == 0) return null;
                 // Public, and static: the other kind is of a value, and no static import brings it.
                 boolean seen = (found & 0x1009) == 0x0009;
-                return new ClassFile(name, texts[classes[outer]], texts[simple], seen);
+                nested = new ClassFile(name, texts[classes[outer]], texts[simple], seen, ups, members, false);
             }
         }
+        if (nested != null) {
+            return new ClassFile(
+                    name, nested.outer(), nested.simple(), nested.seen(), ups, members, companion);
+        }
         boolean seen = (flags & 0x9001) == 0x0001;
-        return new ClassFile(name, "", name.substring(name.lastIndexOf('/') + 1), seen);
+        return new ClassFile(name, "", name.substring(name.lastIndexOf('/') + 1), seen, ups, members, companion);
+    }
+
+    /**
+     * The name that source writes for a field or a method: none for one that a compiler made for itself,
+     * which has a `$`, and without what Kotlin puts behind a `-`.
+     */
+    static String writtenName(String name) {
+        if (name.contains("$") || name.startsWith("<")) return null;
+        return name.contains("-") ? name.substring(0, name.indexOf('-')) : name;
+    }
+
+    /** A getter is also read as a property in Kotlin, whether Java or Kotlin wrote it. */
+    static void addMethod(Below out, String name, String descriptor, boolean varargs) {
+        out.methods().add(name);
+        if (descriptor.startsWith("()") || varargs && ONE_ARRAY.matcher(descriptor).matches()) out.bare().add(name);
+        Matcher getter = GETTER.matcher(name);
+        if (getter.matches() && descriptor.startsWith("()") && !descriptor.endsWith(")V")) {
+            out.properties().add(uncapitalised(getter.group(1)));
+        }
     }
 
     /**
@@ -808,7 +907,8 @@ public class Generate {
      * of those types has its own set, empty where it has no member types: a version that has the
      * type without one of them must count against that one.
      */
-    static void namedTypes(Path jar, Map<String, TreeSet<String>> out) throws IOException {
+    static void namedTypes(Path jar, Map<String, TreeSet<String>> out, Map<String, ClassFile> all)
+            throws IOException {
         Map<String, ClassFile> classes = new TreeMap<>();
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             for (ZipEntry entry : Collections.list(zip.entries())) {
@@ -820,6 +920,7 @@ public class Generate {
                 if (found != null) classes.put(found.name(), found);
             }
         }
+        all.putAll(classes);
         for (ClassFile type : classes.values()) {
             ClassFile top = type;
             boolean seen = type.seen();
@@ -851,9 +952,13 @@ public class Generate {
     static void writeFrameworks(List<Jar> jars, Path dir, Path file) throws Exception {
         Map<String, Map<String, TreeSet<String>>> versions = new TreeMap<>();
         Map<String, TreeSet<String>> read = new TreeMap<>();
+        // By version, every class that its jars hold.
+        Map<String, Map<String, ClassFile>> held = new TreeMap<>();
         for (Jar jar : jars) {
             if (!jar.kind().equals("types")) continue;
-            namedTypes(checked(jar, dir), versions.computeIfAbsent(jar.version(), key -> new TreeMap<>()));
+            namedTypes(
+                    checked(jar, dir), versions.computeIfAbsent(jar.version(), key -> new TreeMap<>()),
+                    held.computeIfAbsent(jar.version(), key -> new TreeMap<>()));
             read.computeIfAbsent(jar.artifact(), key -> new TreeSet<>()).add(jar.version());
         }
         Map<String, TreeSet<String>> any = new TreeMap<>();
@@ -891,7 +996,65 @@ public class Generate {
                     .append(list(sure, "    ")).append(", ").append(list(some, "    ")).append(")\n");
         });
         out.append("    out\n}\n");
-        Files.writeString(file, between(Files.readString(file), "framework types", out.toString()));
+        String text = between(Files.readString(file), "framework types", out.toString());
+        Files.writeString(file, between(text, "framework answers", answering(held.values())));
+    }
+
+    /**
+     * For each of the types that code takes over, every name that some version declares in it or in what is
+     * above it. A row says that there is no other, so a type of which one version cannot be read in full,
+     * with a supertype whose class file no jar of that version holds or with a companion, has none.
+     */
+    static String answering(Iterable<Map<String, ClassFile>> versions) {
+        // By the member names, the types that have just these.
+        Map<List<List<String>>, List<String>> rows = new LinkedHashMap<>();
+        for (String under : ANSWERING_PACKAGES) {
+            for (String simple : ANSWERING_TYPES) {
+                String name = under.replace('.', '/') + "/" + simple;
+                Below names = Below.none();
+                boolean found = false;
+                boolean whole = true;
+                for (Map<String, ClassFile> classes : versions) {
+                    if (!classes.containsKey(name)) continue;
+                    found = true;
+                    whole &= namesOf(name, classes, new TreeSet<>(), names);
+                }
+                if (!found) continue;
+                if (whole) {
+                    rows.computeIfAbsent(names.apart(), key -> new ArrayList<>()).add(under + "." + simple);
+                } else {
+                    System.out.println("no answers for " + under + "." + simple);
+                }
+            }
+        }
+        StringBuilder body = new StringBuilder();
+        rows.forEach((names, types) -> {
+            body.append("    framework_answering(\n        mut out,\n        kotlin,\n        ")
+                    .append(list(types, "        "));
+            for (List<String> held : names) body.append(",\n        ").append(list(held, "        "));
+            body.append(",\n    )\n");
+        });
+        StringBuilder out = new StringBuilder();
+        out.append("/// For each type of a framework that code takes over, the name of every method, field and member type\n"
+                + "/// that it or a type above it has in some version read, the static ones included, and for Kotlin the\n"
+                + "/// properties it reads for getters. A type that has no row is not known by its names. The lists of a row\n"
+                + "/// are the methods, the fields and member types, those properties and the methods that take nothing.\n");
+        out.append("pub fn framework_answers(kotlin: bool) -> Vec<aleph.core.Answers> {\n");
+        out.append("    let out: Vec<aleph.core.Answers> = []\n");
+        out.append(body);
+        out.append("    out\n}\n");
+        return out.toString();
+    }
+
+    /** Adds the names of a class and of all above it but `Object`; false where one of them cannot be read. */
+    static boolean namesOf(String name, Map<String, ClassFile> classes, Set<String> seen, Below out) {
+        if (name.equals("java/lang/Object") || !seen.add(name)) return true;
+        ClassFile type = classes.get(name);
+        if (type == null || type.companion()) return false;
+        out.add(type.members());
+        boolean whole = true;
+        for (String up : type.ups()) whole &= namesOf(up, classes, seen, out);
+        return whole;
     }
 
     // Reading the JDK this runs on, which is the pinned image's.
