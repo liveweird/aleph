@@ -1,0 +1,135 @@
+namespace aleph_api
+
+/// Two modules with tables. In `app`, the package `shop.data` has a source set of its own in its tests,
+/// and `shop.report` reads from it. `admin` has a package of the same name and a table of the same name.
+///
+/// `users` and `users_extra` share a holder, `orders` has a relation to `users` through the join table
+/// `order_tags`, a holder without a table has a relation too, `archive` is used by nobody and `probe`
+/// is a table of the tests.
+priv fn seed_tables(revision: i64) needs { sql.Db } fails { sql.Error } {
+    for (name, category) in [("jvm.gradle_module", "MODULE"), ("jvm.source_set", "MODULE"), ("jvm.package", "NAMESPACE"), ("kotlin.file", "FILE"), ("kotlin.class", "TYPE"), ("kotlin.function", "CALLABLE"), ("kotlin.property", "VALUE"), ("exposed.table", "VALUE")] {
+        seeded_kind("ELEMENT", name, category)?
+    }
+    for (name, category) in [("exposed.reads_table", "ACCESS"), ("exposed.writes_table", "ACCESS"), ("jakarta.reads_table", "ACCESS"), ("exposed.joins", "WIRING"), ("kotlin.reads", "ACCESS")] {
+        seeded_kind("DEPENDENCY", name, category)?
+    }
+    // Id, parent (-1 for none), kind, name, qualified name, test code.
+    let seeded_elements: [(i64, i64, str, str, str, bool); 35] = [(0, -1, "jvm.gradle_module", "app", "app", false), (1, 0, "jvm.source_set", "main", "app/main", false), (2, 1, "jvm.package", "shop.data", "app/main/shop.data", false), (3, 2, "kotlin.file", "Tables.kt", "Tables.kt", false), (4, 3, "kotlin.class", "Users", "shop.data.Users", false), (5, 4, "exposed.table", "users", "shop.data.Users.users", false), (6, 4, "exposed.table", "users_extra", "shop.data.Users.users_extra", false), (7, 4, "kotlin.property", "parent", "shop.data.Users.parent", false), (8, 3, "kotlin.class", "Orders", "shop.data.Orders", false), (9, 8, "exposed.table", "orders", "shop.data.Orders.orders", false), (10, 8, "kotlin.property", "buyer", "shop.data.Orders.buyer", false), (11, 10, "exposed.table", "order_tags", "shop.data.Orders.buyer.order_tags", false), (12, 3, "kotlin.class", "Base", "shop.data.Base", false), (13, 12, "kotlin.property", "owner", "shop.data.Base.owner", false), (14, 3, "kotlin.class", "Archive", "shop.data.Archive", false), (15, 14, "exposed.table", "archive", "shop.data.Archive.archive", false), (16, 2, "kotlin.file", "Store.kt", "Store.kt", false), (17, 16, "kotlin.function", "list", "shop.data.list", false), (18, 16, "kotlin.function", "add", "shop.data.add", false), (19, 1, "jvm.package", "shop.report", "shop.report", false), (20, 19, "kotlin.file", "Report.kt", "Report.kt", false), (21, 20, "kotlin.function", "totals", "shop.report.totals", false), (22, 0, "jvm.source_set", "test", "app/test", true), (23, 22, "jvm.package", "shop.data", "app/test/shop.data", true), (24, 23, "kotlin.file", "StoreTest.kt", "StoreTest.kt", true), (25, 24, "kotlin.function", "clear", "shop.data.clear", true), (26, 24, "kotlin.class", "Probe", "shop.data.Probe", true), (27, 26, "exposed.table", "probe", "shop.data.Probe.probe", true), (28, -1, "jvm.gradle_module", "admin", "admin", false), (29, 28, "jvm.source_set", "main", "admin/main", false), (30, 29, "jvm.package", "shop.data", "admin/main/shop.data", false), (31, 30, "kotlin.file", "Admin.kt", "Admin.kt", false), (32, 31, "kotlin.function", "purge", "shop.data.purge", false), (33, 31, "kotlin.class", "Users", "shop.data.admin.Users", false), (34, 33, "exposed.table", "users", "shop.data.admin.Users.users", false)]
+    for (id, parent, kind, name, qualified, in_tests) in seeded_elements {
+        sample_element(revision, id, parent, kind, name, qualified, false, in_tests)?
+    }
+    // Source, target, kind, certainty, places, their lines.
+    let seeded_dependencies: [(i64, i64, str, str, i64, str); 13] = [(17, 5, "exposed.reads_table", "EXACT", 1, "{6}"), (17, 5, "jakarta.reads_table", "EXACT", 3, "{3,6,8}"), (17, 5, "exposed.writes_table", "CANDIDATE", 1, "{7}"), (18, 5, "exposed.writes_table", "EXACT", 1, "{12}"), (18, 5, "exposed.reads_table", "CANDIDATE", 1, "{11}"), (21, 5, "exposed.reads_table", "CANDIDATE", 1, "{4}"), (21, 9, "exposed.reads_table", "EXACT", 1, "{5}"), (25, 5, "exposed.writes_table", "EXACT", 1, "{4}"), (25, 27, "exposed.reads_table", "EXACT", 1, "{9}"), (32, 5, "exposed.reads_table", "CONTAINER", 1, "{2}"), (7, 9, "exposed.joins", "CONTAINER", 1, "{14}"), (10, 5, "exposed.joins", "EXACT", 1, "{15}"), (13, 5, "exposed.joins", "CANDIDATE", 1, "{16}")]
+    for (source, target, kind, certainty, places, lines) in seeded_dependencies {
+        sample_dependency(revision, source, target, kind, certainty, places, lines)?
+    }
+    // What is no use of a table, though its target is one.
+    sample_dependency(revision, 17, 5, "kotlin.reads", "EXACT", 1, "{3}")?
+    derive_columns(revision)?
+    // A package's qualified name is the same in every source set and module that has it, unlike its key.
+    let _ = sql"UPDATE elements SET qualified_name = name WHERE revision_id = $revision AND category = 'NAMESPACE'".exec()?
+    let _ = sql"UPDATE elements SET path = 'src/' || name, file_status = 'INDEXED' WHERE revision_id = $revision AND category = 'FILE'".exec()?
+    let _ = sql"UPDATE elements SET line_start = id + 100 WHERE revision_id = $revision AND category = 'VALUE'".exec()?
+    // `users` is used most, then `orders`.
+    let _ = sql"UPDATE elements SET connections = CASE id WHEN 5 THEN 10 WHEN 9 THEN 5 ELSE 0 END WHERE revision_id = $revision".exec()?
+    let _ = sql"UPDATE dependencies SET note = 'SQL()' WHERE revision_id = $revision AND source_id = 21 AND target_id = 5".exec()?
+    let _ = sql"UPDATE dependencies SET note = CASE kind_id WHEN (SELECT id FROM kinds WHERE target = 'DEPENDENCY' AND name = 'jakarta.reads_table') THEN '@Query' ELSE 'exec()' END WHERE revision_id = $revision AND source_id = 17 AND certainty = 'EXACT' AND target_id = 5".exec()?
+}
+
+/// `id:package:holder` of each table, with its line.
+priv fn tables_text(revision: i64, test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for t in most_connected_tables(revision, table_kind_ids()?, test_code, limit)? {
+        out.push("${t.id} ${t.name} in ${t.package_id} of ${t.holder_name} ${t.path}:${t.line}")
+    }
+    std.text.join(out, ", ")
+}
+
+/// `table<package: reading writing possiblyReading possiblyWriting`.
+priv fn counts_text(revision: i64, tables: [i64], test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for c in table_use_counts(revision, table_kind_ids()?, tables, test_code, limit)? {
+        out.push("${c.table_id}<${c.package_id}: ${c.reading} ${c.writing} ${c.possibly_reading} ${c.possibly_writing}")
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn relations_text(revision: i64, tables: [i64], test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in table_relations(revision, table_kind_ids()?, tables, test_code, limit)? {
+        out.push("${r.source_name} ${r.from_id ?? -1}>${r.to_id} through ${r.through_id ?? -1} ${r.certainty}")
+    }
+    std.text.join(out, ", ")
+}
+
+/// `source access certainty places [lines]`.
+priv fn uses_text(revision: i64, table: i64, test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for u in uses_of_table(revision, table_kind_ids()?, table, test_code, limit)? {
+        let access: str = if u.writes { "W" } else { "R" }
+        out.push("${u.source_name} ${access} ${u.certainty} ${u.places} [${u.lines}] in ${u.package_id} of ${u.total}")
+    }
+    std.text.join(out, ", ")
+}
+
+@tag("db")
+test "the tables of a revision are counted by the packages that use them and joined by their relations" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_table_reads") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config) } {
+        fresh_schema("t_table_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        // Nothing is stored yet, so no kind has a number.
+        assert table_kind_ids()?.of_tables == "{}" && count_tables(revision, table_kind_ids()?, .None)? == 0
+        seed_tables(revision)?
+
+        // The two source sets of `shop.data` of `app` are one package, that of `admin` another.
+        let all = "5 users in 2 of Users src/Tables.kt:105, 6 users_extra in 2 of Users src/Tables.kt:106, 9 orders in 2 of Orders src/Tables.kt:109, 11 order_tags in 2 of buyer src/Tables.kt:111, 15 archive in 2 of Archive src/Tables.kt:115, 27 probe in 2 of Probe src/StoreTest.kt:127, 34 users in 30 of Users src/Admin.kt:134"
+        assert tables_text(revision, .None, 100)? == all
+        assert count_tables(revision, table_kind_ids()?, .None)? == 7
+        assert count_tables(revision, table_kind_ids()?, .Some(false))? == 6 && count_tables(revision, table_kind_ids()?, .Some(true))? == 1
+        assert tables_text(revision, .Some(true), 100)? == "27 probe in 2 of Probe src/StoreTest.kt:127"
+        assert tables_text(revision, .None, 2)? == "5 users in 2 of Users src/Tables.kt:105, 9 orders in 2 of Orders src/Tables.kt:109"
+
+        // `list` surely reads and may write, `add` surely writes and may read, `clear` is a test. Each counts once,
+        // though two frameworks tell what `list` reads.
+        let tables: Vec<i64> = [5, 9, 27, 15]
+        assert counts_text(revision, tables, .None, 100)? == "5<2: 1 2 1 1, 5<19: 0 0 1 0, 5<30: 1 0 0 0, 9<19: 1 0 0 0, 27<2: 1 0 0 0"
+        assert counts_text(revision, tables, .Some(false), 100)? == "5<2: 1 1 1 1, 5<19: 0 0 1 0, 5<30: 1 0 0 0, 9<19: 1 0 0 0"
+        assert counts_text(revision, tables, .Some(true), 100)? == "5<2: 0 1 0 0, 27<2: 1 0 0 0"
+        assert counts_text(revision, tables, .None, 1)? == "5<2: 1 2 1 1"
+
+        // The first table of the holder is the one referred from, and a holder without one gives none.
+        let every: Vec<i64> = [5, 6, 9, 11, 15, 27, 34]
+        assert relations_text(revision, every, .None, 100)? == "buyer 9>5 through 11 EXACT, parent 5>9 through -1 CONTAINER, owner -1>5 through -1 CANDIDATE"
+        assert relations_text(revision, every, .Some(true), 100)? == ""
+        assert relations_text(revision, every, .None, 1)? == "buyer 9>5 through 11 EXACT"
+        // A join table that is not in the answer is not named, and a relation from a table that is not is left out.
+        assert relations_text(revision, [5, 9], .None, 100)? == "buyer 9>5 through -1 EXACT, parent 5>9 through -1 CONTAINER, owner -1>5 through -1 CANDIDATE"
+        assert relations_text(revision, [5], .None, 100)? == "owner -1>5 through -1 CANDIDATE"
+        sql.exec_script("DROP SCHEMA t_table_reads CASCADE")?
+    }
+}
+
+@tag("db")
+test "who uses a table is listed with the sure uses first, each declaration once for a use and a certainty" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_table_uses") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config) } {
+        fresh_schema("t_table_uses")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_tables(revision)?
+
+        // By package, file and line: `shop.data` of `app`, then that of `admin`, then the same for the possible.
+        // The lines of two rows that say the same are both there.
+        assert uses_text(revision, 5, .None, 100)? == "list R EXACT 4 [6,3,6,8] in 2 of 7, add W EXACT 1 [12] in 2 of 7, clear W EXACT 1 [4] in 2 of 7, purge R CONTAINER 1 [2] in 30 of 7, list W CANDIDATE 1 [7] in 2 of 7, add R CANDIDATE 1 [11] in 2 of 7, totals R CANDIDATE 1 [4] in 19 of 7"
+        assert uses_text(revision, 5, .Some(true), 100)? == "clear W EXACT 1 [4] in 2 of 1"
+        assert uses_text(revision, 5, .Some(false), 2)? == "list R EXACT 4 [6,3,6,8] in 2 of 6, add W EXACT 1 [12] in 2 of 6"
+        assert uses_text(revision, 15, .None, 100)? == ""
+        sql.exec_script("DROP SCHEMA t_table_uses CASCADE")?
+    }
+}

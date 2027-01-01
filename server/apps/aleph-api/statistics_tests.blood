@@ -21,6 +21,18 @@ priv const SOURCE_SET: i64 = 7503
 
 priv const LIBRARY: i64 = 15005
 
+/// A module after the libraries with `TABLE_PACKAGES` packages of one file each: 5 classes, each with a
+/// table and a relation to the next table, and 20 functions that each use 5 tables, one of them the first.
+priv const TABLE_MODULE: i64 = 23007
+
+priv const TABLE_PACKAGES: i64 = 200
+
+/// Ids from one of those packages to the next.
+priv const TABLE_STRIDE: i64 = 37
+
+/// The table that every function of that module uses.
+priv const BUSY_TABLE: i64 = 23011
+
 /// What the [[yardstick]] takes on the machine the limits of these tests were set on, an idle one of
 /// 18 cores.
 priv const YARDSTICK_MILLIS: i64 = 100
@@ -35,6 +47,12 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
         seeded_kind("ELEMENT", name, category)?
     }
     seeded_kind("DEPENDENCY", "stale.calls", "CALL")?
+    // Tables and what uses them are read by the kinds that the plugins declare.
+    seeded_kind("ELEMENT", "stale.value", "VALUE")?
+    seeded_kind("ELEMENT", "exposed.table", "VALUE")?
+    for (name, category) in [("exposed.reads_table", "ACCESS"), ("exposed.writes_table", "ACCESS"), ("exposed.joins", "WIRING")] {
+        seeded_kind("DEPENDENCY", name, category)?
+    }
     let last = STALE_FILES - 1
     let size = SECOND_MODULE - 1
     let end = SOURCE_SET + size
@@ -53,6 +71,7 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
         sql"SELECT ${LIBRARY} + 1, ${LIBRARY}, NULL, 'stale.package', TRUE, ${LIBRARY}, ${LIBRARY} + 1, NULL, NULL",
         sql"SELECT ${LIBRARY} + 2 + i, ${LIBRARY} + 1, NULL, 'stale.class', TRUE, ${LIBRARY}, ${LIBRARY} + 1, NULL, ${LIBRARY} + 2 + i FROM generate_series(0, 7999) AS i",
     ]
+    for row in table_rows() { rows.push(row.clone()) }
     let elements = sql.join_queries(rows, " UNION ALL ")
     let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, module_id, namespace_id, file_id, declaration_id, connections, name, qualified_name, key) SELECT ${revision}, r.id, r.parent, 0, r.last, k.id, k.category, r.external, FALSE, 'WRITTEN', r.module, r.space, r.file, r.declaration, r.id % 97, 'e' || r.id, 'e' || r.id, 'e' || r.id FROM (${elements}) AS r JOIN kinds AS k ON k.target = 'ELEMENT' AND k.name = r.kind".exec()?
 
@@ -70,8 +89,42 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
     // module, and what its package and files are numbered after.
     let ends = sql"SELECT d.kind_id, d.certainty, d.count, d.source_id AS s, d.target_id AS t, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS sm, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS tm, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS sb, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS tb FROM dependencies AS d WHERE d.revision_id = ${revision}"
     let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, l.level, CASE l.level WHEN 'MODULE' THEN e.sm WHEN 'NAMESPACE' THEN e.sb + 1 ELSE CASE WHEN e.sb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.sb + 2 + (e.s - e.sb - 2) / 3 * 3 END END, CASE l.level WHEN 'MODULE' THEN e.tm WHEN 'NAMESPACE' THEN e.tb + 1 ELSE CASE WHEN e.tb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.tb + 2 + (e.t - e.tb - 2) / 3 * 3 END END, e.kind_id, e.certainty, sum(e.count), 0 FROM (${ends}) AS e CROSS JOIN (VALUES ('MODULE'), ('NAMESPACE'), ('FILE')) AS l(level) GROUP BY 2, 3, 4, 5, 6".exec()?
+    // After the sums, which know nothing of this module.
+    seed_large_tables(revision)?
     seed_large_measures(revision)?
     let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, i, 4 + 3 * (i % ${STALE_FILES}), k.id, 'NOT_FOUND', 1, 1, 'name' || i FROM generate_series(0, 9999) AS i CROSS JOIN kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = 'stale.calls'".exec()?
+}
+
+/// The elements of the module of tables, as the rows of [[seed_large]].
+priv fn table_rows() -> Vec<sql.Query> {
+    let end = TABLE_MODULE + TABLE_PACKAGES * TABLE_STRIDE
+    let last = TABLE_PACKAGES - 1
+    let packages = sql"generate_series(0, ${last}) AS p"
+    let classes = sql"${packages} CROSS JOIN generate_series(0, 4) AS k"
+    let at = sql"${TABLE_MODULE} + ${TABLE_STRIDE} * p"
+    let class = sql"${at} + 3 + 3 * k"
+    [
+        sql"SELECT ${TABLE_MODULE}, NULL, ${end}, 'stale.module', FALSE, ${TABLE_MODULE}, NULL, NULL, NULL",
+        sql"SELECT ${at} + 1, ${TABLE_MODULE}, ${at} + ${TABLE_STRIDE}, 'stale.package', FALSE, ${TABLE_MODULE}, ${at} + 1, NULL, NULL FROM ${packages}",
+        sql"SELECT ${at} + 2, ${at} + 1, ${at} + ${TABLE_STRIDE}, 'stale.file', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, NULL FROM ${packages}",
+        sql"SELECT ${class}, ${at} + 2, ${class} + 2, 'stale.class', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${class} FROM ${classes}",
+        sql"SELECT ${class} + 1, ${class}, ${class} + 1, 'exposed.table', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${class} FROM ${classes}",
+        sql"SELECT ${class} + 2, ${class}, ${class} + 2, 'stale.value', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${class} FROM ${classes}",
+        sql"SELECT ${at} + 18 + f, ${at} + 2, ${at} + 18 + f, 'stale.function', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${at} + 18 + f FROM ${packages} CROSS JOIN generate_series(0, 19) AS f",
+    ]
+}
+
+/// 20,000 uses of 1,000 tables, 4,000 of them of `BUSY_TABLE`, and a relation from each table to the next.
+priv fn seed_large_tables(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let last = TABLE_PACKAGES - 1
+    // Table `t` of 1,000 is the one of class `t % 5` in package `t / 5`.
+    let busy = sql.frag("0")
+    let spread = sql.frag("1 + ((p * 20 + f) * 7 + j * 211) % 999")
+    let table = sql"CASE j WHEN 0 THEN ${busy} ELSE ${spread} END"
+    let uses = sql"SELECT ${TABLE_MODULE} + ${TABLE_STRIDE} * p + 18 + f AS source, ${table} AS t, CASE WHEN j % 2 = 0 THEN 'exposed.reads_table' ELSE 'exposed.writes_table' END AS kind, CASE j WHEN 4 THEN 'CANDIDATE' ELSE 'EXACT' END AS certainty FROM generate_series(0, ${last}) AS p CROSS JOIN generate_series(0, 19) AS f CROSS JOIN generate_series(0, 4) AS j"
+    let relations = sql"SELECT ${TABLE_MODULE} + ${TABLE_STRIDE} * (x / 5) + 5 + 3 * (x % 5), (x + 1) % 1000, 'exposed.joins', 'EXACT' FROM generate_series(0, 999) AS x"
+    let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, d.source, ${TABLE_MODULE} + ${TABLE_STRIDE} * (d.t / 5) + 4 + 3 * (d.t % 5), k.id, d.certainty, 1, CAST('{7}' AS INTEGER[]) FROM (${uses} UNION ALL ${relations}) AS d JOIN kinds AS k ON k.target = 'DEPENDENCY' AND k.name = d.kind".exec()?
+    let _ = sql"UPDATE elements SET line_start = 1 + id % 97, path = CASE WHEN category = 'FILE' THEN 'src/' || name END WHERE revision_id = ${revision} AND id > ${TABLE_MODULE}".exec()?
 }
 
 /// A score and fan numbers on everything inside the repository, and what each function's code adds.
@@ -146,6 +199,11 @@ priv fn read_paths(revision: i64) -> Vec<str> {
         "${base}/elements?sort=fanOut",
         "${base}/elements/3",
         "${base}/elements/4",
+        // The tables, and who uses the busiest of them.
+        "${base}/tables",
+        "${base}/tables?test=false&limit=500",
+        "${base}/elements/${BUSY_TABLE}/table-uses",
+        "${base}/elements/${BUSY_TABLE}/table-uses?test=false&limit=2000",
     ]
 }
 
@@ -192,7 +250,8 @@ priv fn limited(schema: str, millis: i64, more: str) -> Option<sql.pg.PoolConfig
 
 /// A read that lists nothing would agree with itself whatever it left out.
 priv fn lists_nothing(body: str) -> bool {
-    std.text.contains(body, "\"total\":0}") || std.text.contains(body, "\"total\":0,")
+    std.text.contains(body, "\"total\":0}") || std.text.contains(body, "\"total\":0,") || std.text.contains(body, "\"totalTables\":0,")
+        || std.text.contains(body, "\"totalUses\":0,") || std.text.contains(body, "\"uses\":[]")
 }
 
 /// Every read of the revision that joins its tables.

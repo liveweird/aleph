@@ -7,6 +7,7 @@ sources=$(cd "$(dirname "$0")/sources" && pwd)
 shop=$(cd "$(dirname "$0")/shared" && pwd)
 mixed=$(cd "$(dirname "$0")/mixed" && pwd)
 maven=$(cd "$(dirname "$0")/maven" && pwd)
+tables=$(cd "$(dirname "$0")/tables" && pwd)
 
 # It empties the folder, so it takes only one that is empty or that it filled itself.
 marker=.aleph-fixtures
@@ -119,6 +120,12 @@ git init --quiet --initial-branch=main maven
 cp -R "$maven/." maven/
 git -C maven add --all
 git -C maven commit --quiet -m 'feat: a depot'
+
+# `tables` declares tables with Exposed and with Jakarta, and reads, writes and relates them. Read only.
+git init --quiet --initial-branch=main tables
+cp -R "$tables/." tables/
+git -C tables add --all
+git -C tables commit --quiet -m 'feat: a shop with tables'
 
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.
