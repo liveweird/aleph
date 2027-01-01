@@ -1444,8 +1444,6 @@ priv struct Implicit {
     hidden: bool,
     /// Those of the receivers, by place, that are a guess: what they have is one too.
     guesses: Vec<u64>,
-    /// Every frame around was looked at, so that no receiver is left out.
-    whole: bool,
 }
 
 /// A receiver of a known type.
@@ -1465,7 +1463,7 @@ priv fn receiving(t: Table, mut w: Work, mut out: Implicit, ty: u64, frame: u64)
 }
 
 priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
-    let out = Implicit { receivers: [], types: [], hidden: false, guesses: [], whole: false }
+    let out = Implicit { receivers: [], types: [], hidden: false, guesses: [] }
     let at: Option<u64> = .Some(frame)
     // Past a type that has no value of the type around it, only what its name reaches is left.
     let outer_values = true
@@ -1523,7 +1521,6 @@ priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
         }
         at = t.frames[f].parent
     }
-    out.whole = at is .None
     out
 }
 
@@ -1708,23 +1705,43 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
     let given = library_call(t, mut w, file, name)
     if is_empty(given) {
         if g.refused.len() > 0 { return settled(g) }
-        // Nothing declares the name and no import gives it: a value around may have taken it over.
-        if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) { return found_inside(holder) }
+        // Nothing declares the name and no import gives it: a value around may have taken it over. An
+        // extension of the name, which may be for a receiver that cannot be told, is what may be meant.
+        if places.len() == 0 {
+            if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) { return found_inside(holder) }
+        }
         return given
     }
     if g.refused.len() > 0 { given.sure = false }
     given
 }
 
+/// Whether the file writes a type by a single name that nothing explains: code of its package is not
+/// read, as what a tool generates, and a function of it may be what a bare call means. `first` is where
+/// the written types of the file start. Each is looked up on steps of its own, which nothing pays.
+priv fn writes_unread_type(t: Table, mut w: Work, file: u64, first: u64) -> bool {
+    for at in first..t.types.len() {
+        if t.types[at].sort != .Named || t.types[at].name.len() != 1 { continue }
+        // What is imported is meant, also where the import names nothing.
+        if t.files[file].imports.contains(t.types[at].name[0]) { continue }
+        w.start_reference()
+        if is_empty(type_name(t, mut w, t.types[at].name, t.types[at].scope)) { return true }
+    }
+    false
+}
+
 /// The one type around a bare call whose value may have taken the name over from outside, where
 /// every other receiver is known not to have it. The call is then inside that type, as `this.name()`
-/// is. Nothing is claimed where two could have it, or where a receiver cannot be told.
+/// is. Nothing is claimed where two could have it, where a receiver cannot be told, or where the
+/// package has code that is not read.
 priv fn taken_over_bare(
     t: Table, mut w: Work, around: Implicit, name: str, call: Call, frame: u64, file: u64,
 ) -> Option<u64> {
-    if call.is_reference || capitalized(name) || w.doubted || w.guessed || !around.whole { return .None }
+    if call.is_reference || capitalized(name) || w.doubted || w.guessed { return .None }
     // A function that no call is given may receive a value that nothing shows.
     if call.in_loose_function { return .None }
+    // `name { .. }` is how what is generated to build a value is called.
+    if call.has_lambda && call.count == 1 { return .None }
     if from_any(t, file, name) is .Some(_) || is_given_context(t, frame) { return .None }
     let holders: Vec<u64> = []
     for i in 0..around.receivers.len() {
@@ -1740,7 +1757,9 @@ priv fn taken_over_bare(
             return .None
         }
     }
-    if holders.len() == 1 { .Some(holders[0]) } else { .None }
+    // Asked last, so that the steps of a call do not depend on which file is being resolved.
+    if holders.len() != 1 || w.unread == .Some(file) { return .None }
+    .Some(holders[0])
 }
 
 /// Whether some declaration around is given something that its calls do not write.
@@ -1761,6 +1780,8 @@ priv fn is_given_context(t: Table, frame: u64) -> bool {
 /// it over from outside is kept among the holders.
 priv fn may_answer(t: Table, mut w: Work, h: u64, name: str, file: u64, mut holders: Vec<u64>) -> bool {
     if generates(t, h, name) { return false }
+    // A member that is an extension may be what is called, for a receiver further out.
+    if !is_empty(member_hit(t, mut w, h, name, file, .Extensions, any_call())) { return false }
     if t.mixed && (is_made(t, mut w, h) || may_be_unseen(t, mut w, h, name, true, file)) { return false }
     let above = ancestry(t, mut w, h)
     if above.unclear { return false }

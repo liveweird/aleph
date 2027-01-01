@@ -24,7 +24,7 @@ class PanacheKeys : PanacheRepository<PanacheKey> {
         reactive.update("token = 'CANARY-kotlin-reactive'")
     }
 
-    // The same names on what is no Panache: nothing of what they are given is a query.
+    // Nothing given to these on what is no Panache is a query; the bare `list` is the repository's own.
     fun other(cache: org.example.Cache) {
         cache.find("from PanacheKey where token = 'CANARY-kotlin-cache-find'")
         cache.list("from PanacheKey where token = 'CANARY-kotlin-cache-list'")
