@@ -40,6 +40,8 @@ pub struct Exposed {
     /// What elements of the repository declare under a name that refers to a table, as
     /// `<element> <name>`.
     priv declared: std.BTreeSet<str>,
+    /// What each type alias certainly stands for, by the alias: what the join told of those of every file.
+    priv aliased: std.BTreeMap<u64, u64>,
 }
 
 pub fn Exposed.new(kind: str) -> Exposed {
@@ -47,11 +49,13 @@ pub fn Exposed.new(kind: str) -> Exposed {
         kind: kind.clone(), own: 0, functions: std.BTreeSet.new(), types: std.BTreeSet.new(), objects: std.BTreeSet.new(), tables: std.BTreeMap.new(),
         columns: std.BTreeMap.new(),
         declared: std.BTreeSet.new(),
+        aliased: std.BTreeMap.new(),
     }
 }
 
-/// Takes the elements of the repository, in the order of their numbers.
-pub fn Exposed.prepare(mut e: Exposed, elements: [aleph.core.Element]) {
+/// Takes the elements of the repository, in the order of their numbers, and what the join told of the leads
+/// that say what a declaration is called ([[alias_leads]]).
+pub fn Exposed.prepare(mut e: Exposed, elements: [aleph.core.Element], called: [aleph.core.Called]) {
     e.own = elements.len()
     e.functions = std.BTreeSet.new()
     e.types = std.BTreeSet.new()
@@ -59,6 +63,11 @@ pub fn Exposed.prepare(mut e: Exposed, elements: [aleph.core.Element]) {
     e.tables = std.BTreeMap.new()
     e.columns = std.BTreeMap.new()
     e.declared = std.BTreeSet.new()
+    e.aliased = std.BTreeMap.new()
+    for one in called {
+        if one.kind != TYPE_ALIAS { continue }
+        if one.about is .Some(target) { e.aliased.insert(one.element, target) }
+    }
     for i in 0..elements.len() {
         if elements[i].kind == "kotlin.object" { let _ = e.objects.insert(i) }
         if is_referring(elements[i].name) {
@@ -105,10 +114,14 @@ priv struct Resolved {
     links: std.BTreeMap<u64, Vec<aleph.core.Link>>,
     /// The reference that names each term, by the term.
     by_term: std.BTreeMap<u64, u64>,
+    /// What the type aliases of the file stand for ([[aliases_of]]).
+    aliases: std.BTreeMap<u64, Vec<(u64, aleph.core.Certainty)>>,
 }
 
-priv fn resolved_of(facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Resolved {
-    let out = Resolved { links: std.BTreeMap.new(), by_term: std.BTreeMap.new() }
+priv fn resolved_of(
+    facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution,
+) -> Resolved {
+    let out = Resolved { links: std.BTreeMap.new(), by_term: std.BTreeMap.new(), aliases: std.BTreeMap.new() }
     for link in resolved.links {
         let held = out.links.remove(link.reference) ?? []
         held.push(link.clone())
@@ -117,6 +130,7 @@ priv fn resolved_of(facts: aleph.core.FileFacts, resolved: aleph.core.FileResolu
     for r in 0..facts.references.len() {
         if facts.references[r].term is .Some(term) { out.by_term.insert(term, r) }
     }
+    out.aliases = aliases_of(facts, declarations, out.links)
     out
 }
 
@@ -225,7 +239,8 @@ fn Reached.table(mut to: Reached, table: u64, certainty: aleph.core.Certainty) {
 }
 
 /// Adds what the name of `term` leads to: an object, or, unless only objects will do, a property that a
-/// table object declares, which is one of its columns.
+/// table object declares, which is one of its columns. A type alias leads to what it stands for
+/// ([[Exposed.stands_for]]).
 fn Exposed.follow(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64, columns: bool, mut to: Reached) {
     let .Some(r) = by.by_term.get_cloned(term) else { return }
     for link in by.links.get_cloned(r) ?? [] {
@@ -234,12 +249,15 @@ fn Exposed.follow(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u
         if link.certainty == .Container { continue }
         if link.target < e.own { to.inside = true }
         let certainty: aleph.core.Certainty = if link.certainty == .Exact { .Exact } else { .Candidate }
-        if e.tables.get_cloned(link.target) is .Some(table) {
-            to.table(table, certainty)
-        } else if e.objects.contains(link.target) {
-            to.lacking = aleph.core.element_text(facts.references[r].name, aleph.core.MAX_ELEMENT_NAME)
-        } else if columns {
-            if e.columns.get_cloned(link.target) is .Some(table) { to.table(table, certainty) }
+        for entry in e.stands_for(by.aliases, link.target, certainty) {
+            let (target, sure) = entry
+            if e.tables.get_cloned(target) is .Some(table) {
+                to.table(table, sure)
+            } else if e.objects.contains(target) {
+                to.lacking = aleph.core.element_text(facts.references[r].name, aleph.core.MAX_ELEMENT_NAME)
+            } else if columns {
+                if e.columns.get_cloned(target) is .Some(table) { to.table(table, sure) }
+            }
         }
     }
 }
@@ -261,7 +279,7 @@ pub fn Exposed.derive(
     if e.tables.len() == 0 { return }
     let calls = referring_calls(facts)
     if calls.len() == 0 { return }
-    let by = resolved_of(facts, resolved)
+    let by = resolved_of(facts, declarations, resolved)
     let below = e.declared_below(facts, by, declarations)
     let rows = aleph.framework.facts.Rows.new(e.kind)
     for r in calls {

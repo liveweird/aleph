@@ -1,0 +1,111 @@
+namespace aleph.framework.exposed
+
+// What whole files give is in `pkg/aleph/plugins/exposed_pipeline_tests.blood`.
+
+priv fn second_name(mut facts: aleph.core.FileFacts, name: str, target: [str], sort: aleph.core.TypeSort) {
+    let written: Vec<str> = []
+    for part in target { written.push(part.clone()) }
+    let name_written = std.text.join(written, ".")
+    facts.types.push(aleph.core.TypeRef { sort, name: move written, arguments: [], receiver: .None, result: .None, scope: 0 })
+    facts.declarations.push(aleph.core.Declaration {
+        kind: "kotlin.type_alias", parent: .None, name: name.clone(), signature: aleph.core.Signature.none(),
+        modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: 2, line_end: 2,
+    })
+    let shape = aleph.core.Shape.none()
+    shape.is_alias = true
+    shape.result = .Some(facts.types.len() - 1)
+    facts.shapes.push(shape)
+    facts.references.push(aleph.core.Reference {
+        source: .Some(facts.declarations.len() - 1), scope: .None, use_as: .Type, kind: "kotlin.aliases", type_kind: "",
+        value_kind: "", name: name_written, term: .None, type_ref: .Some(facts.types.len() - 1),
+        import: .None, line: 2,
+    })
+}
+
+priv fn empty_file() -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+}
+
+/// What the join tells of the alias `alias`: that it stands for `target`.
+priv fn stands(alias: u64, target: u64) -> aleph.core.Called {
+    aleph.core.Called { element: alias, kind: TYPE_ALIAS.clone(), name: .None, about: .Some(target) }
+}
+
+/// What a name that leads to `element` stands for, as `element certainty`.
+priv fn behind(called: [aleph.core.Called], links: [(u64, u64, aleph.core.Certainty)], element: u64) -> Vec<str> {
+    let exposed = Exposed.new(JOINS)
+    exposed.prepare([], called)
+    let own: std.BTreeMap<u64, Vec<(u64, aleph.core.Certainty)>> = std.BTreeMap.new()
+    for one in links {
+        let (alias, target, certainty) = one
+        let held = own.remove(alias) ?? []
+        held.push((target, certainty))
+        own.insert(alias, held)
+    }
+    let out: Vec<str> = []
+    for entry in exposed.stands_for(own, element, .Exact) {
+        let (target, certainty) = entry
+        out.push("$target $certainty".replace("Certainty.", ""))
+    }
+    out
+}
+
+test "a lead is made for each type alias that may stand for an object, with what it is written with" {
+    let facts = empty_file()
+    second_name(mut facts, "Rows", ["Service", "Table"], .Named)
+    second_name(mut facts, "Build", ["Service"], .Function)
+    second_name(mut facts, "Maybe", ["Table"], .Named)
+    second_name(mut facts, "Listed", ["List"], .Named)
+    second_name(mut facts, "Generic", ["Table"], .Named)
+    second_name(mut facts, "Wrapped", ["Table"], .Named)
+    second_name(mut facts, "Empty", [], .Named)
+    facts.types[2].nullable = true
+    facts.types[3].arguments.push(0)
+    facts.declarations[4].signature.type_parameters.push("T")
+    facts.declarations[5].kind = "typescript.type_alias"
+    let leads: Vec<aleph.core.Lead> = []
+    alias_leads(facts, mut leads)
+    assert leads.len() == 1 && leads[0].declaration == 0 && leads[0].kind == TYPE_ALIAS
+    assert leads[0].called is .Some(_) && leads[0].needs.len() == 0 && leads[0].takes is .None
+    assert leads[0].about is .Some(about) && about.written == ["Service", "Table"] && about.within is .None
+}
+
+test "an alias stands for what it is written with, through at most eight, each as sure as the weakest step" {
+    assert behind([stands(1, 2), stands(2, 3)], [], 1) == ["3 Exact"]
+    // What is no alias of which something is known stands for itself.
+    assert behind([stands(1, 2)], [], 7) == ["7 Exact"]
+    // Eight aliases are followed, and no more.
+    let chain: Vec<aleph.core.Called> = []
+    for i in 0..9 { chain.push(stands(i, i + 1)) }
+    assert behind(chain.view_of(), [], 1) == ["9 Exact"]
+    assert behind(chain.view_of(), [], 0) == []
+    // A circle stands for nothing.
+    assert behind([stands(1, 2), stands(2, 1)], [], 1) == []
+    assert behind([stands(1, 1)], [], 1) == []
+    // What the file itself says comes first, and may be in doubt or be several.
+    assert behind([stands(1, 2)], [(1, 4, .Candidate)], 1) == ["4 Candidate"]
+    assert behind([stands(4, 5)], [(1, 4, .Candidate)], 1) == ["5 Candidate"]
+    assert behind([stands(1, 4)], [(4, 5, .Candidate)], 1) == ["5 Candidate"]
+    assert behind([], [(1, 4, .Candidate), (1, 5, .Candidate)], 1) == ["4 Candidate", "5 Candidate"]
+}
+
+test "an alias of the file leads to where its written name leads, and not to what only holds that" {
+    // The alias is declaration 0 of the file and element 5; `Table` is element 2, and 3 holds what is written.
+    let facts = empty_file()
+    second_name(mut facts, "Rows", ["Service", "Table"], .Named)
+    let links: std.BTreeMap<u64, Vec<aleph.core.Link>> = std.BTreeMap.new()
+    links.insert(0, [
+        aleph.core.Link { reference: 0, target: 3, kind: "kotlin.aliases", certainty: .Container },
+        aleph.core.Link { reference: 0, target: 2, kind: "kotlin.aliases", certainty: .Candidate },
+    ])
+    let found = aliases_of(facts, [5], links)
+    let held = found.get_cloned(5) ?? []
+    assert held.len() == 1
+    let (target, certainty) = held[0]
+    assert target == 2 && certainty == .Candidate
+    // With an element too few for its declarations, nothing is read past the end.
+    assert aliases_of(facts, [], links).len() == 0
+}
