@@ -48,10 +48,23 @@ priv fn Putting.literal(mut p: Putting, unit: Unit, node: u64) {
     }
 }
 
+/// The same of a raw literal whose indent or margin is cut. The blanks of an indent part words as well where
+/// they are left; of a margin the `|` has to go.
+priv fn Putting.cut(mut p: Putting, unit: Unit, node: u64, cut: Cut) {
+    let own = Putting { out: "", open: false }
+    own.literal(unit, node)
+    let text = match cut {
+        .Indent => own.out.clone(),
+        .Margin => trimmed(own.out, .Margin) ?? own.out.clone(),
+    }
+    p.add(text)
+    p.open = text.ends_with(aleph.core.PUT_IN)
+}
+
 /// The text whose outermost `+` or only literal stands at `root`, and the nodes that it takes up: each `+`,
 /// pair of parentheses and literal. None where it has no literal, past `MAX_TEXT_JOINS` of them and where the
 /// parser could not take something. Its literals are then texts of their own. What is neither is put in, and what stands inside that is no part of it.
-priv fn whole_text(unit: Unit, root: u64) -> Option<(str, Vec<u64>)> {
+priv fn whole_text(unit: Unit, root: u64, cuts: std.BTreeMap<u64, Cut>) -> Option<(str, Vec<u64>)> {
     let taken: Vec<u64> = []
     let p = Putting { out: "", open: false }
     let stack: Vec<u64> = [root]
@@ -62,11 +75,11 @@ priv fn whole_text(unit: Unit, root: u64) -> Option<(str, Vec<u64>)> {
         let parts = parts_of(unit, at)
         if unit.node(at) == .Text {
             taken.push(at)
-            p.literal(unit, at)
-        } else if cut_of(unit, at) is .Some((raw, _)) {
-            // The blanks that are cut part words as well where they are left.
+            // A literal that stands alone is met without the call that cuts it.
+            if cuts.get_cloned(at) is .Some(cut) { p.cut(unit, at, cut) } else { p.literal(unit, at) }
+        } else if cut_of(unit, at) is .Some((raw, cut)) {
             taken.push(raw)
-            p.literal(unit, raw)
+            p.cut(unit, raw, cut)
         } else if unit.node(at) == .Parenthesized && parts.len() == 1 {
             taken.push(at)
             stack.push(parts[0])
@@ -111,11 +124,16 @@ priv fn holds_word(text: str, words: [str]) -> bool {
 }
 
 /// The texts that are asked for among the `literals`, each given with the declaration around it. `given` says
-/// which reference is given what stands at a node first. At most `MAX_ASKED_PER_FILE` are told, each of at most
+/// which references are given what stands at a node first. At most `MAX_ASKED_PER_FILE` are told, each of at most
 /// `MAX_ASKED_TEXT` bytes; any other that holds a word is counted in `untold`.
 fn written_texts(
-    unit: Unit, literals: [(u64, Option<u64>)], given: std.BTreeMap<u64, u64>, mut untold: u64,
+    unit: Unit, literals: [(u64, Option<u64>)], given: std.BTreeMap<u64, Vec<u64>>, mut untold: u64,
 ) -> Vec<aleph.core.WrittenText> {
+    let cuts: std.BTreeMap<u64, Cut> = std.BTreeMap.new()
+    for node in 0..unit.len() {
+        if unit.node(node) != .CallExpression { continue }
+        if cut_of(unit, node) is .Some((raw, cut)) { cuts.insert(raw, cut) }
+    }
     // By each `+`, pair of parentheses and literal in it: the outermost node of a text. A node stands before
     // all that it holds, so the outermost `+` is met first.
     let root_of: std.BTreeMap<u64, u64> = std.BTreeMap.new()
@@ -124,7 +142,7 @@ fn written_texts(
     let refused_to: u64 = 0
     for node in 0..unit.len() {
         if node < refused_to || unit.node(node) != .Additive || root_of.contains(node) || !is_joined(unit, node) { continue }
-        let .Some((text, taken)) = whole_text(unit, node) else {
+        let .Some((text, taken)) = whole_text(unit, node, cuts) else {
             refused_to = unit.after(node)
             continue
         }
@@ -141,16 +159,18 @@ fn written_texts(
             let .Some(held) = joined.remove(root) else { continue }
             text = held
         } else {
-            let .Some((held, _)) = whole_text(unit, node) else { continue }
+            let .Some((held, _)) = whole_text(unit, node, cuts) else { continue }
             if !holds_word(held, unit.asks.words.view_of()) { continue }
             text = held
         }
+        let calls = given.get_cloned(root) ?? []
         if out.len() >= aleph.core.MAX_ASKED_PER_FILE || text.len() > aleph.core.MAX_ASKED_TEXT {
-            untold += 1
+            // What a call is given spends a text of its own, which is counted there.
+            if calls.len() == 0 || text.len() > aleph.core.MAX_ASKED_TEXT { untold += 1 }
             continue
         }
         out.push(aleph.core.WrittenText {
-            source, line: unit.first_line(node), text: .Text(text), given_to: given.get_cloned(root),
+            source, line: unit.first_line(node), text: .Text(text), given_to: calls,
         })
     }
     out

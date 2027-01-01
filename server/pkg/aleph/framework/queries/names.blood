@@ -149,6 +149,8 @@ priv struct Frame {
     aliases: std.BTreeMap<str, str>,
     /// `update`: `set` has been read.
     set_seen: bool,
+    /// `insert`: what it inserts has begun, so that no `with` can come before that.
+    body_seen: bool,
     /// The table that an `update` or `delete` of SQL writes, told where the statement ends; empty for none.
     target: str,
     /// The target has an alias of its own, so that it is no alias itself.
@@ -159,7 +161,7 @@ priv fn Frame.new(source: bool, own: str) -> Frame {
     Frame {
         fresh: true, statement: false, grouped: false, source, verb: .Select, slot: .Closed, list: .Over,
         with: .Outside, recursive: false, joined: false, by_join: false, own: own.clone(), declared: [], item: "",
-        aliases: std.BTreeMap.new(), set_seen: false, target: "", target_aliased: false,
+        aliases: std.BTreeMap.new(), set_seen: false, body_seen: false, target: "", target_aliased: false,
     }
 }
 
@@ -177,14 +179,17 @@ priv struct Reading {
     refused: bool,
     /// The text may be a piece of a statement, and the program may put things into it.
     piece: bool,
-    /// What is put in may be a query of a `with`, which then hides a table of its name.
-    hiding: bool,
+    /// One of its words is in capitals, as SQL is often written and a sentence is not.
+    capitals: bool,
+    /// What is put in may be a query of a `with`, which then hides a table of its name, or the text is not whole:
+    /// what it names is not certain.
+    unsure: bool,
 }
 
 priv fn Reading.new(language: Language) -> Reading {
     Reading {
         language, frame: Frame.new(false, ""), around: [], queries: std.BTreeMap.new(), aliases: std.BTreeSet.new(),
-        named: Named { reads: [], writes: [] }, refused: false, piece: false, hiding: false,
+        named: Named { reads: [], writes: [] }, refused: false, piece: false, capitals: false, unsure: false,
     }
 }
 
@@ -231,7 +236,7 @@ priv fn body_of(tokens: [Token], at: u64) -> Option<u64> {
     let next = at + 1
     if is_sign(tokens, next, .Open) {
         next += 1
-        while is_word_at(tokens, next) || is_sign(tokens, next, .Comma) { next += 1 }
+        while is_word_at(tokens, next) || is_sign(tokens, next, .Comma) || is_sign(tokens, next, .Gap) { next += 1 }
         if !is_sign(tokens, next, .Close) { return .None }
         next += 1
     }
@@ -339,6 +344,7 @@ priv fn Reading.begin(mut r: Reading, verb: Verb) {
     r.frame.joined = false
     r.frame.by_join = false
     r.frame.set_seen = false
+    r.frame.body_seen = false
     r.frame.target = ""
     r.frame.target_aliased = false
     r.frame.slot = match verb {
@@ -415,7 +421,12 @@ priv fn Reading.close(mut r: Reading) {
     let own = r.frame.own.clone()
     if r.around.len() == 0 {
         // A piece may close what another opened.
-        if r.piece { r.frame = Frame.new(false, "") } else { r.refused = true }
+        if r.piece {
+            r.frame = Frame.new(false, "")
+            r.unsure = true
+        } else {
+            r.refused = true
+        }
         return
     }
     r.frame = r.around.pop() ?? return
@@ -448,20 +459,30 @@ priv fn Reading.sign(mut r: Reading) {
     r.frame.slot = .Closed
 }
 
-/// Takes what the program puts in. Where a table stands it is one that is not known, and anywhere else it is
-/// taken for a value or for clauses of its own.
-priv fn Reading.gap(mut r: Reading) {
+/// Takes what the program puts in at `at`. Where a table stands it is one that is not known, and anywhere else
+/// it is taken for a value or for clauses of its own. Where a `with` may stand it may be one.
+priv fn Reading.gap(mut r: Reading, tokens: [Token], at: u64) {
+    let inserting = r.frame.statement && r.frame.verb == .Insert && !r.frame.body_seen && r.frame.slot != .Target
+    let opened = is_sign(tokens, at + 1, .Open) && r.frame.fresh
+    if inserting || opened || verb_at(tokens, at + 1, .Sql) is .Some(_) { r.unsure = true }
     // What comes behind it may be how the statement starts.
     if r.frame.fresh || !r.frame.statement { return }
     if r.frame.with != .Outside {
         r.frame.with = .Behind
-        r.hiding = true
+        r.unsure = true
         return
     }
     if r.frame.slot == .Insert || r.frame.slot == .Delete { r.refused = true }
-    if r.frame.verb == .Update && r.frame.slot == .Alias { r.frame.set_seen = true }
+    if r.frame.verb == .Update && r.frame.slot == .Alias && r.capitals { r.frame.set_seen = true }
     let table = r.frame.slot == .Source || r.frame.slot == .Target
-    if table { r.frame.item = "" }
+    if table {
+        r.frame.item = ""
+        // It may end the list itself, so that no table follows the comma.
+        if is_sign(tokens, at + 1, .Comma) { r.unsure = true }
+    } else {
+        // It may be an `order by`, whose columns go on behind a comma.
+        r.frame.list = .Over
+    }
     r.frame.slot = if table { .Alias } else { .Closed }
 }
 
@@ -472,7 +493,10 @@ priv fn Reading.query_name(mut r: Reading, tokens: [Token], at: u64) -> u64 {
         return at + 1
     }
     r.frame.with = .Behind
-    let .Some(body) = body_of(tokens, at) else { return at + 1 }
+    let .Some(body) = body_of(tokens, at) else {
+        r.unsure = true
+        return at + 1
+    }
     let name = folded(aleph.framework.tables.name_of(tokens[at].written) ?? "")
     // A query before it in the list has read the name: PostgreSQL and SQLite may mean this one, others a table.
     if r.frame.declared.len() > 0 {
@@ -625,6 +649,8 @@ priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
         let then = word_at(tokens, at + 2)
         if (next == "portion" && then == "of") || (next == "system_time" && then == "from") { r.refused = true }
         r.frame.list = .Over
+    } else if word == "select" || word == "values" {
+        r.frame.body_seen = true
     } else if word == "with" {
         // `insert into t with x as (..) select`: the query that is inserted has queries of its own.
         if r.frame.verb == .Insert && starts_with_at(tokens, at) {
@@ -755,7 +781,8 @@ priv fn ends_at(tokens: [Token], at: u64) -> bool {
 /// modifier, any `delete` but that of one table, `update (..)` and `insert into (..)`), and a text over one of
 /// the bounds.
 pub fn names_of(text: str, language: Language) -> Option<Named> {
-    let all = tokens_of(text, language)?
+    // The sign of [[names_in_piece]] says nothing here: it is as any other control character.
+    let all = tokens_of(text.replace(aleph.core.PUT_IN, "\u{2}"), language)?
     let tokens = all.view_of()
     // SQL Server's habit of `;with ..`.
     let start: u64 = 0
@@ -777,29 +804,44 @@ pub struct Piece {
     pub whole: bool,
 }
 
-/// Whether the text is more likely SQL than a sentence of some language with its words in it: one of them is
-/// in capitals, or there is a sign of a condition or a parenthesis.
-priv fn looks_like_sql(text: str, tokens: [Token]) -> bool {
-    for one in tokens {
-        if one.sort == .Open || (one.sort == .Word && among(one.written, TELLING)) { return true }
+/// Whether the text has a sign that is SQL's and no sentence's: a comparison, a `*`, a subquery, or a parameter
+/// that stands alone.
+priv fn has_sql_sign(text: str, tokens: [Token]) -> bool {
+    for i in 0..tokens.len() {
+        if tokens[i].sort == .Open && word_at(tokens, i + 1) == "select" { return true }
     }
-    text.contains("=") || text.contains("*") || text.contains("?")
+    if text.contains("=") || text.contains("*") { return true }
+    let bytes: [u8] = text
+    for i in 1..bytes.len() {
+        if bytes[i] == '?' && (bytes[i - 1] == ' ' || bytes[i - 1] == '(' || bytes[i - 1] == ',') { return true }
+    }
+    false
 }
 
 /// The names of SQL that the code puts together from several texts, of which this is one, or the whole with
 /// things put in (`aleph.core.PUT_IN`). Beside the statements of [[names_of]] it may start with the queries of
 /// a `with`, with a join or with a condition, whose subqueries are read; it may close more or less than it
-/// opens. None where it is refused as a query is, or reads as no SQL.
-pub fn names_in_piece(text: str) -> Option<Piece> {
+/// opens. None where it is refused as a query is. Where nothing shows that it is `run` as SQL, it may be a
+/// sentence with the words in it: none then too, without a word in capitals and without a sign of SQL.
+pub fn names_in_piece(text: str, run: bool) -> Option<Piece> {
     let all = tokens_of(text, .Sql)?
     let tokens = all.view_of()
-    if !looks_like_sql(text, tokens) { return .None }
+    let capitals = for one in tokens {
+        if one.sort == .Word && among(one.written, TELLING) { break true }
+    } else {
+        false
+    }
+    if !run && !capitals && !has_sql_sign(text, tokens) { return .None }
     let start: u64 = 0
     while is_sign(tokens, start, .Comma) || is_sign(tokens, start, .Semicolon) { start += 1 }
     let first = start
-    while is_sign(tokens, first, .Open) || is_sign(tokens, first, .Gap) { first += 1 }
     let r = Reading.new(.Sql)
     r.piece = true
+    r.capitals = capitals
+    while is_sign(tokens, first, .Open) || is_sign(tokens, first, .Gap) {
+        if is_sign(tokens, first, .Gap) { r.unsure = true }
+        first += 1
+    }
     let stated = verb_at(tokens, first, .Sql) is .Some(_)
     if !stated && first == start && is_word_at(tokens, first) {
         if body_of(tokens, first) is .Some(_) {
@@ -819,8 +861,7 @@ pub fn names_in_piece(text: str) -> Option<Piece> {
         r.finish()
     }
     if r.refused { return .None }
-    let gap_first = first > 0 && is_sign(tokens, first - 1, .Gap)
-    .Some(Piece { named: r.named, whole: stated && closed && !gap_first && !r.hiding })
+    .Some(Piece { named: r.named, whole: stated && closed && !r.unsure })
 }
 
 /// Takes the words and signs from `start` on. False where a second statement follows; where the text is refused
@@ -847,7 +888,7 @@ priv fn Reading.walk(mut r: Reading, tokens: [Token], start: u64) -> bool {
                 break
             },
             .Gap => {
-                r.gap()
+                r.gap(tokens, at)
                 at += 1
             },
             .Dot | .At | .Other => {

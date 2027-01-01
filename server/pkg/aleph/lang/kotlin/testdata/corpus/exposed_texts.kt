@@ -101,3 +101,47 @@ fun unsure() {
     val client = made()
     client.exec("SELECT * FROM text_members")
 }
+
+private const val ONLY = "SELECT id FROM text_members"
+
+class More {
+    // A block of another receiver, which may have an `exec` of its own.
+    suspend fun applied(client: Client) = suspendTransaction {
+        client.apply { exec("DELETE FROM text_teams") }
+    }
+
+    suspend fun looped() = suspendTransaction {
+        listOf(1).forEach { exec("DELETE FROM text_teams WHERE id = $it") }
+    }
+
+    suspend fun margin() = suspendTransaction {
+        exec(
+            """
+            |SELECT *
+            |FROM text_teams
+            """.trimMargin(),
+        )
+    }
+
+    // Once, though it is read with the constant and without it.
+    suspend fun joinedConstant() = suspendTransaction {
+        exec("SELECT * FROM text_teams WHERE id IN (" + ONLY + ")")
+    }
+
+    suspend fun twice(client: Client) = suspendTransaction {
+        val sql = "SELECT * FROM text_teams"
+        client.exec(sql)
+        exec(sql)
+    }
+
+    suspend fun changed() = suspendTransaction {
+        var sql = "SELECT * FROM text_teams"
+        sql += " WHERE id = 1"
+        exec(sql)
+    }
+
+    suspend fun own() = suspendTransaction {
+        fun exec(text: String) = text
+        exec("SELECT * FROM text_teams")
+    }
+}

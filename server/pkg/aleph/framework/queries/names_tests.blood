@@ -791,7 +791,7 @@ test "the signs that Hibernate wants escaped are read, and a semicolon in front 
 /// The names of a piece as [[drawn]] shows them, `~` for a thing that is put in, and `?` behind them where it
 /// is no whole statement.
 fn piece(text: str, expected: str) needs { std.test.Asserts } {
-    let read = names_in_piece(text.replace("~", aleph.core.PUT_IN))
+    let read = names_in_piece(text.replace("~", aleph.core.PUT_IN), false)
     let shown = "refused"
     if read is .Some(one) {
         let out: Vec<str> = []
@@ -840,5 +840,43 @@ test "a sentence is no SQL" {
     piece("could not update teams", "refused")
     piece("Could not UPDATE teams", "?")
     piece("UPDATE teams", "")
-    piece("imported from teams (see the log)", "?")
+    piece("imported from teams (see the log)", "refused")
+    piece("Select a user from teams?", "refused")
+    piece("Update teams ~ (forced)", "refused")
+    piece("Update teams ~ = forced", "")
+    assert names_in_piece("select name from teams", true) is .Some(_)
+}
+
+test "a value where a with may stand may hide a table" {
+    piece("WITH ranked (~) AS (SELECT a FROM t) SELECT * FROM ranked", "r t")
+    piece("WITH ranked (a, ~) AS (SELECT a FROM t) SELECT * FROM ranked JOIN u ON 1 = 1", "r t, u")
+    piece("WITH ranked AS ~ (SELECT a FROM t) SELECT * FROM ranked", "r t, ranked; ?")
+    piece("~ (SELECT * FROM ranked) UNION (SELECT * FROM t)", "r ranked, t; ?")
+    piece("(~ SELECT * FROM ranked)", "r ranked; ?")
+    piece("SELECT * FROM (~ SELECT * FROM ranked) x", "r ranked; ?")
+    piece("SELECT * FROM (~ (SELECT * FROM ranked)) x", "r ranked; ?")
+    piece("INSERT INTO t ~ SELECT * FROM ranked", "r ranked; w t; ?")
+    piece("INSERT INTO t (a) ~ FROM ranked", "r ranked; w t; ?")
+    // Not where none may stand.
+    piece("INSERT INTO t (a) VALUES (~) ~", "w t")
+    piece("INSERT INTO t (a) SELECT ~, b FROM u WHERE c = ~", "r u; w t")
+    piece("SELECT * FROM t WHERE a IN (~) AND b = (~)", "r t")
+}
+
+test "a value behind a table may end the list, and no column behind a comma is a table" {
+    piece("SELECT * FROM t ~, created_at DESC", "r t")
+    piece("SELECT * FROM t ~, status", "r t")
+    piece("SELECT * FROM t ~ JOIN u ON 1 = 1", "r t, u")
+    piece("SELECT * FROM ~, u", "r u; ?")
+}
+
+test "a text that closes more than it opens is not whole" {
+    piece("SELECT a FROM t) x", "r t; ?")
+}
+
+test "the sign for a value means nothing in a query that is given whole" {
+    let gap = aleph.core.PUT_IN
+    sql("with $gap select * from a", "refused")
+    sql("update $gap set a = 1 from u", "refused")
+    sql("select * from a$gap where b = 1", "r a")
 }

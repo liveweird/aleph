@@ -11,6 +11,20 @@ namespace aleph.framework.exposed
 const RUNS_SQL: str = "exec"
 /// The object that gives the transaction.
 priv const MANAGER: str = "TransactionManager"
+/// The functions of Exposed whose block runs in a transaction, which it has as its receiver.
+priv const TRANSACTIONS: [str; 7] = [
+    "inTopLevelSuspendTransaction", "inTopLevelTransaction", "newSuspendedTransaction", "suspendTransaction",
+    "suspendTransactionAsync", "suspendedTransactionAsync", "transaction",
+]
+/// Functions of Kotlin whose block has no receiver, or one that runs no SQL.
+priv const PLAIN: [str; 36] = [
+    "all", "also", "any", "associate", "associateBy", "associateWith", "async", "collect", "coroutineScope", "filter",
+    "first", "firstOrNull", "flatMap", "flow", "fold", "forEach", "forEachIndexed", "getOrPut", "groupBy", "launch", "lazy",
+    "let", "map", "mapIndexed", "mapNotNull", "measureTime", "measureTimeMillis", "none", "onEach", "repeat", "sumOf",
+    "supervisorScope", "takeIf", "use", "withContext", "withTimeout",
+]
+/// The most blocks around a call that are looked at.
+priv const MOST_BLOCKS: u64 = 64
 /// The evidence of a text that nothing is seen to run, in the form that evidence has
 /// (`aleph.core.names_only`).
 priv const BY_TEXT: str = "SQL()"
@@ -71,24 +85,46 @@ priv fn is_current(facts: aleph.core.FileFacts, term: u64) -> bool {
     false
 }
 
+/// Whether a call with nothing before it, written in `scope`, is one of the transaction's: no block around it may
+/// have another receiver, up to that of a transaction or the function that holds it.
+priv fn in_transaction(facts: aleph.core.FileFacts, scope: u64) -> bool {
+    let at = scope
+    for _ in 0..MOST_BLOCKS {
+        if at >= facts.scopes.len() || facts.scopes[at].declaration is .Some(_) { return true }
+        if facts.scopes[at].receiver is .Some(receiver) {
+            if receiver >= facts.terms.len() { return false }
+            let .Some(held) = facts.terms[receiver].of else { return false }
+            if held >= facts.terms.len() { return false }
+            let name = facts.terms[held].name.clone()
+            for one in TRANSACTIONS { if name == one { return true } }
+            let plain = for one in PLAIN { if name == one { break true } } else { false }
+            if !plain { return false }
+        }
+        let .Some(parent) = facts.scopes[at].parent else { return true }
+        at = parent
+    }
+    false
+}
+
 /// The references whose call runs the text that it is given, for Exposed. `exec` is a member of the transaction
 /// that code inside `suspendTransaction { .. }` has around it, which the platform does not know: in a file that
-/// imports Exposed, one with nothing written before it, or `TransactionManager.current()`, and that leads to nothing
-/// else, is Exposed's. One that is called on something else is where the platform links it there for certain.
+/// imports Exposed, one with nothing written before it, in no block of another receiver, or one on
+/// `TransactionManager.current()`, that leads to nothing else, is Exposed's. One that is called on something else is where the platform links it there for certain.
 priv fn Texts.called(
     t: Texts, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution,
 ) -> std.BTreeSet<u64> {
     let out: std.BTreeSet<u64> = std.BTreeSet.new()
     if !imports_library(facts) { return out }
     let given: std.BTreeSet<u64> = std.BTreeSet.new()
-    for one in facts.written { if one.given_to is .Some(r) { let _ = given.insert(r) } }
+    for one in facts.written { for r in one.given_to { let _ = given.insert(r) } }
     for one in facts.passed { if one.text is .Joined(_) { let _ = given.insert(one.reference) } }
     for r in given.to_vec_cloned() {
         if r >= facts.references.len() || facts.references[r].name != RUNS_SQL { continue }
         let .Some(term) = facts.references[r].term else { continue }
         if term >= facts.terms.len() { continue }
         let on = facts.terms[term].of
-        if on is .None || is_current(facts, on ?? 0) { let _ = out.insert(r) }
+        let meant = if on is .Some(value) { is_current(facts, value) } else { in_transaction(facts, facts.terms[term].scope) }
+        if meant { let _ = out.insert(r) }
     }
     for link in resolved.links {
         if !given.contains(link.reference) { continue }
@@ -100,6 +136,9 @@ priv fn Texts.called(
     }
     out
 }
+
+/// Whether the repository has a table of Exposed. In one that has none no text is asked for.
+pub fn Texts.has_tables(t: Texts) -> bool { t.tables.len() > 0 }
 
 /// Adds the rows of one file. The arguments are those of [[Exposed.derive]], with the tables of every plugin
 /// and the constants of the file. It comes after the statements of the file and after every other plugin that
@@ -130,25 +169,33 @@ pub fn Texts.derive(
             let _ = telling.certain.insert("${t.writes} ${one.source} ${one.target}")
         }
     }
+    // A constant of the file, or several put together, which `exec` is given by their names.
+    let put_together: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in facts.passed {
+        if !(one.text is .Joined(_)) || !calls.contains(one.reference) { continue }
+        let .Text(text) = constants.read(facts, one.text) else { continue }
+        let .Some(named) = aleph.framework.queries.names_of(text, .Sql) else { continue }
+        let _ = put_together.insert(one.reference)
+        let at = facts.references[one.reference].clone()
+        t.tell(catalog, named, element_of(at.source, declarations, file), at.line, true, mut telling)
+    }
     // What is certain first, so that no row says it again as possible.
     for certainly in [true, false] {
         for one in facts.written {
             let .Text(text) = one.text else { continue }
             if !certainly && !telling.reads.step(1) { break }
-            let .Some(piece) = aleph.framework.queries.names_in_piece(text) else { continue }
-            let run = if one.given_to is .Some(r) { calls.contains(r) } else { false }
+            let run = false
+            let told = false
+            for r in one.given_to {
+                if calls.contains(r) { run = true }
+                if put_together.contains(r) { told = true }
+            }
+            // The same text, told with its constants above.
+            if told { continue }
+            let .Some(piece) = aleph.framework.queries.names_in_piece(text, run) else { continue }
             let sure = run && piece.whole
             if sure != certainly { continue }
             t.tell(catalog, piece.named, element_of(one.source, declarations, file), one.line, sure, mut telling)
-        }
-        if !certainly { break }
-        // A constant of the file, or several put together, which `exec` is given by their names.
-        for one in facts.passed {
-            if !(one.text is .Joined(_)) || !calls.contains(one.reference) { continue }
-            let .Text(text) = constants.read(facts, one.text) else { continue }
-            let .Some(named) = aleph.framework.queries.names_of(text, .Sql) else { continue }
-            let at = facts.references[one.reference].clone()
-            t.tell(catalog, named, element_of(at.source, declarations, file), at.line, true, mut telling)
         }
     }
     let Telling { reads, writes, certain: _ } = move telling
