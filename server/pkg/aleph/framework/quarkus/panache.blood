@@ -1,18 +1,22 @@
 /// The repositories of Panache: the classes that take over `PanacheRepository` or `PanacheRepositoryBase`,
-/// whose first type argument names the entity, and the entities that take over `PanacheEntity` or
-/// `PanacheEntityBase`, each of which is its own repository. Told is what the members that such a class takes
-/// over do with the rows. The packages are those of Hibernate ORM, in Java and in Kotlin, and of Hibernate
-/// Reactive, in Java and in Kotlin; the names of the members are those of Quarkus 3.40's ORM, in Java. Panache
-/// makes no query of the name of a method, so only calls are told. A method that a repository declares hides
-/// the member of its name: its calls say nothing by the name, and neither does `super.persist(x)` or
+/// whose first type argument names the entity, the entities that take over `PanacheEntity` or
+/// `PanacheEntityBase`, each of which is its own repository, and the companion objects of Kotlin that take over
+/// `PanacheCompanion` or `PanacheCompanionBase`, which hold what is static of an entity there and name it first
+/// of their type arguments. Told is what the members that one of these takes over do with the rows. The
+/// packages are those of Hibernate ORM, in Java and in Kotlin, and of Hibernate Reactive, in Java and in
+/// Kotlin; the names of the members are those of Quarkus 3.40's ORM, in Java. Panache makes no query of the
+/// name of a method, so only calls are told. A method that a repository declares hides the member of its name:
+/// its calls say nothing by the name, and neither does `super.persist(x)` or
 /// `PanacheRepository.super.persist(x)` in it, so an override that calls what it overrides leaves no row of
 /// that write. A member that takes a text may read or change other tables than the entity's, as [[said]] says.
 /// Panache for MongoDB has no table, and none of its types is here.
 namespace aleph.framework.quarkus
 
-/// The kinds of the leads on repositories and on entities that are their own. No element has one.
+/// The kinds of the leads on repositories, on entities that are their own and on the companions of
+/// entities. No element has one.
 priv const REPOSITORY: str = "quarkus.repository"
 priv const ACTIVE_RECORD: str = "quarkus.active_record"
+priv const COMPANION: str = "quarkus.companion"
 
 priv const PACKAGES: [str; 4] = [
     "io.quarkus.hibernate.orm.panache", "io.quarkus.hibernate.orm.panache.kotlin",
@@ -32,6 +36,8 @@ priv fn repository_types() -> Vec<str> { in_each_package(["PanacheRepository", "
 
 priv fn record_types() -> Vec<str> { in_each_package(["PanacheEntity", "PanacheEntityBase"]) }
 
+priv fn companion_types() -> Vec<str> { in_each_package(["PanacheCompanion", "PanacheCompanionBase"]) }
+
 /// What can be a repository: Quarkus makes an object of a class, so an interface that takes one of the
 /// types over is none, and one between such a type and a class is not followed.
 priv fn classes() -> Vec<str> { [".class", ".object"] }
@@ -44,14 +50,14 @@ priv const MEMBERS_THAT_READ: [str; 6] = [
 /// their own and name none. [[DELETING]] and [[UPDATING]] write beside these.
 priv const MEMBERS_THAT_WRITE: [str; 4] = ["persist", "persistAndFlush", "deleteById", "deleteAll"]
 
-/// The leads of the repositories of one file and of its entities that are their own.
-///
-/// In Kotlin the static members of such an entity are those of a companion object, `PanacheCompanion`, and the
-/// platform links no call of them to it, so it is not asked for.
+/// The leads of the repositories of one file, of its entities that are their own and of the companions.
 pub fn repository_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
     aleph.framework.repositories.leads(facts, REPOSITORY, repository_types().view_of(), classes().view_of(), mut out)
     // An object is no entity.
     aleph.framework.repositories.own_leads(facts, ACTIVE_RECORD, record_types().view_of(), [".class"], mut out)
+    aleph.framework.repositories.leads(
+        facts, COMPANION, companion_types().view_of(), [".companion_object"], mut out,
+    )
 }
 
 pub struct Panache {
@@ -60,6 +66,7 @@ pub struct Panache {
     priv writes: str,
     priv repositories: aleph.framework.repositories.Repositories,
     priv records: aleph.framework.repositories.Repositories,
+    priv companions: aleph.framework.repositories.Repositories,
 }
 
 /// What the plugin knows of one sort of repository. `others` are the types above one that hold nothing of the
@@ -90,6 +97,9 @@ pub fn Panache.new(reads: str, writes: str) -> Panache {
         records: aleph.framework.repositories.Repositories.new(
             rules(ACTIVE_RECORD, reads, writes, record_types(), ["java.io.Serializable"]),
         ),
+        companions: aleph.framework.repositories.Repositories.new(
+            rules(COMPANION, reads, writes, companion_types(), []),
+        ),
     }
 }
 
@@ -99,6 +109,7 @@ pub fn Panache.prepare(
     called: [aleph.core.Called],
 ) {
     p.repositories.prepare(catalog, elements, called)
+    p.companions.prepare(catalog, elements, called)
     // An entity is its own repository only where its name means itself.
     let own: Vec<aleph.core.Called> = []
     for one in called {
@@ -131,7 +142,7 @@ priv fn takes_nothing(facts: aleph.core.FileFacts, reference: u64) -> bool {
 /// Adds the rows of one call. A member that takes a text is told by what its first argument says; one that
 /// is not read, such as an entity that is handed to `delete` or a text that is put together, leaves the row
 /// of the entity's table possible. An entity's `persist` that is handed something may be handed another
-/// entity, so it is possible too.
+/// entity, so it is possible too, and so is a companion's.
 priv fn add_call(
     catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
     arguments: Arguments, call: aleph.framework.repositories.Call, own: bool, mut reads: aleph.framework.facts.Rows,
@@ -176,15 +187,18 @@ pub fn Panache.derive(
 ) {
     let calls = p.repositories.calls(facts, file, declarations, resolved)
     let own = p.records.calls(facts, file, declarations, resolved)
-    if calls.len() == 0 && own.len() == 0 { return }
+    let beside = p.companions.calls(facts, file, declarations, resolved)
+    if calls.len() == 0 && own.len() == 0 && beside.len() == 0 { return }
     let arguments = arguments_of(facts)
     let reads = aleph.framework.facts.Rows.new(p.reads)
     let writes = aleph.framework.facts.Rows.new(p.writes)
     let untold: u64 = 0
-    // The calls of the two in the order they stand in, so that a row holds its lines in order.
+    // The calls of the three in the order they stand in, so that a row holds its lines in order.
     let order: Vec<(u64, u64, u64)> = []
     for i in 0..calls.len() { order.push((calls[i].line, calls[i].reference, i)) }
     for i in 0..own.len() { order.push((own[i].line, own[i].reference, calls.len() + i)) }
+    let past = calls.len() + own.len()
+    for i in 0..beside.len() { order.push((beside[i].line, beside[i].reference, past + i)) }
     order.sort()
     for next in order {
         if !reads.step(1) { break }
@@ -193,9 +207,15 @@ pub fn Panache.derive(
             add_call(
                 catalog, facts, file, declarations, arguments, calls[i], false, mut reads, mut writes, mut untold,
             )
-        } else {
+        } else if i < past {
             add_call(
                 catalog, facts, file, declarations, arguments, own[i - calls.len()], true, mut reads, mut writes,
+                mut untold,
+            )
+        } else {
+            // What is static of an entity takes anything, whether the entity or its companion holds it.
+            add_call(
+                catalog, facts, file, declarations, arguments, beside[i - past], true, mut reads, mut writes,
                 mut untold,
             )
         }
