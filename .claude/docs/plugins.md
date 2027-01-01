@@ -389,8 +389,11 @@ Frameworks derive elements (endpoints, tables) in steps 1 and 3 of the table bel
 injections) in step 7: `Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
 after its names are resolved. It is given the file's `FileFacts` and its resolution. What the table says of
 beans and calls is planned. All of it rests on one rule: **a platform's ids are its own**. Its resolver links by the
-numbers it was built over, and `join` translates every link into the revision's numbers. So the numbering may move
-without any platform noticing.
+numbers it was built over, and the join (`plugins/join.blood`) translates every link into the revision's numbers. So
+the numbering may move without any platform noticing.
+
+The join of the platforms has two halves, so that files can be read between them: `start` assembles and links every
+platform, which can then say what names mean, and `Joining.finish` does steps 3 to 4. Nothing is read between them today.
 
 **Every element of a framework exists before the numbering; its dependencies come after it.**
 
@@ -399,10 +402,10 @@ without any platform noticing.
 | 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations, supertypes and calls are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
-| 1c. In the same pass | A lead that says what a declaration is `called` makes no element: `join` keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
-| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
-| 3b. What is provided | `join` keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
-| 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
+| 1c. In the same pass | A lead that says what a declaration is `called` makes no element: the join keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
+| 3. Elements | The join asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
+| 3b. What is provided | The join keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
+| 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. The join translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
 | 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table; `exposed.reads_table` and `exposed.writes_table` from a statement; the same words of `jakarta`, `spring` and `jdbc` from a query |
@@ -1572,7 +1575,7 @@ place, and by Exposed's own name where that is `""`.
 | A class of the repository named as a type of Exposed is, such as its own `Table` | None; counted with those whose names are the repository's own |
 
 A file cannot see another file's constructor, so each side gives a lead (`core/leads.blood`): the class one that says
-which place it `takes`, which becomes no element, and the object one with what it has `handed` up. `join` puts the two
+which place it `takes`, which becomes no element, and the object one with what it has `handed` up. The join puts the two
 together by the first type above the object that is no interface (`types_of`).
 
 - **The evidence** is the supertype as written with `()`: `UIntIdTable()`, `EventLogTable()`. A supertype whose name has

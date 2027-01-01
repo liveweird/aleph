@@ -262,6 +262,16 @@ pub fn Outlining.project_files<T: aleph.plugins.Toolbox>(o: Outlining, tools: T)
     out
 }
 
+/// The first pass put together, before the elements of frameworks are made and numbered.
+pub struct Following {
+    priv commit: Commit,
+    priv plugins: Vec<aleph.core.Plugin>,
+    priv found: Outlines,
+    priv joining: aleph.plugins.Joining,
+    priv notes: Vec<str>,
+    priv note_reasons: std.BTreeMap<str, u64>,
+}
+
 /// What the second pass needs: the assembled elements, and what is gathered about them.
 pub struct Linking {
     priv commit: Commit,
@@ -285,12 +295,12 @@ pub struct Linking {
     priv fault_reasons: std.BTreeMap<str, u64>,
 }
 
-/// Ends the first pass: puts the elements of the revision together. `texts` are those of
-/// `project_files`; one that is missing is noted. A file that never came is a fault of whoever
-/// gave the trees, and is still a file of the repository.
-pub fn Outlining.join<T: aleph.plugins.Toolbox>(
+/// Ends the first pass: assembles what the files declare. `texts` are those of `project_files`; one
+/// that is missing is noted. A file that never came is a fault of whoever gave the trees, and is still
+/// a file of the repository.
+pub fn Outlining.assemble<T: aleph.plugins.Toolbox>(
     move o: Outlining, mut tools: T, move texts: Vec<aleph.plugins.ProjectText>,
-) -> Linking fails { Oversize } {
+) -> Following fails { Oversize } {
     let notes: Vec<str> = []
     let read: std.BTreeSet<str> = std.BTreeSet.new()
     for i in 0..texts.len() { let _ = read.insert(texts[i].path.clone()) }
@@ -317,8 +327,15 @@ pub fn Outlining.join<T: aleph.plugins.Toolbox>(
             outlined.push(aleph.plugins.Outlined { language: commit.files[i].language.clone(), facts, leads, offers })
         }
     }
-    let (joined, assembly) = aleph.plugins.join(mut tools, move texts, commit.project.view_of(), move outlined)
-    if assembly.over_limit is .Some(what) { fail Oversize { what: what.clone() } }
+    let joining = aleph.plugins.start(mut tools, move texts, commit.project.view_of(), move outlined)
+    if joining.over_limit() is .Some(what) { fail Oversize { what: what.clone() } }
+    Following { commit, plugins, found, joining, notes, note_reasons }
+}
+
+/// Puts the elements of the revision together, those of frameworks with them, and numbers them.
+pub fn Following.join<T: aleph.plugins.Toolbox>(move f: Following, mut tools: T) -> Linking {
+    let Following { commit, plugins, found, joining, notes, note_reasons } = move f
+    let (joined, assembly) = joining.finish(mut tools)
     count_reason(mut note_reasons, "BUILD_NOT_FOLLOWED", assembly.unfollowed)
     count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed_notes))
     for note in assembly.notes { notes.push(note.clone()) }

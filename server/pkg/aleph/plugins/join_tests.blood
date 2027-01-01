@@ -177,6 +177,9 @@ impl Toolbox for WithLingo {
         mut t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
         if platform != "lingoland" { return t.shipped.assemble(platform, move texts, paths, outlines) }
+        if texts.len() > 0 && texts[0].text == "too much" {
+            return aleph.core.Assembly { elements: [], files: [], notes: [], over_limit: .Some("LINGO") }
+        }
         let out = lingo_assembly(outlines)
         // It is given its own project files and no others.
         for i in 0..texts.len() { out.notes.push("lingo read ${texts[i].path}") }
@@ -238,6 +241,13 @@ impl Toolbox for WithLingo {
     ) -> aleph.core.Derived {
         t.shipped.derive(facts, file, declarations, resolved, added, first)
     }
+}
+
+/// Both halves of a join with no file read between them.
+priv fn join<T: Toolbox>(
+    mut tools: T, move texts: Vec<ProjectText>, paths: [str], move files: Vec<Outlined>,
+) -> (Joined, aleph.core.Assembly) {
+    start(mut tools, move texts, paths, move files).finish(mut tools)
 }
 
 priv fn is_around(elements: Vec<aleph.core.Element>, outer: u64, inner: u64) -> bool {
@@ -381,6 +391,20 @@ test "a file in a language nobody declares has no element, and a revision may ha
 
     let (_, empty) = join(mut tools, [], [], [])
     assert empty.elements.len() == 0 && empty.files.len() == 0
+}
+
+test "past a limit of a platform the join says which, and its second half makes nothing of the leads" {
+    let tools = with_lingo()
+    let facts = lingo_facts("a.lingo", LINGO_A)
+    let leads: Vec<aleph.core.Lead> = [aleph.core.Lead {
+        declaration: 0, kind: "spring.endpoint", name: "GET /", line: 1, evidence: "@Door", needs: [],
+    }]
+    let files: Vec<Outlined> = [Outlined { language: "lingo", facts: aleph.core.outline(move facts), leads }]
+    let texts: Vec<ProjectText> = [ProjectText { path: "lingo.build", text: "too much" }]
+    let joining = start(mut tools, move texts, ["lingo.build"], move files)
+    assert joining.over_limit() == .Some("LINGO")
+    let (joined, assembly) = joining.finish(mut tools)
+    assert assembly.over_limit == .Some("LINGO") && assembly.elements.len() == 0 && joined.called.len() == 0
 }
 
 /// The declaration of the file with the name.
