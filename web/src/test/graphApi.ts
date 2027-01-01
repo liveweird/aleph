@@ -61,8 +61,8 @@ export function elementDetail(id: number, over: Partial<Schemas["ElementDetail"]
 export function kindList(): Schemas["KindList"] {
   return {
     elementKinds: [
-      { kind: "jvm.package", plugin: "jvm", label: "package", category: "NAMESPACE", external: false },
-      { kind: "kotlin.class", plugin: "kotlin", label: "class", category: "TYPE", external: false },
+      { kind: "jvm.package", plugin: "jvm", label: "package", category: "NAMESPACE", external: false, table: false },
+      { kind: "kotlin.class", plugin: "kotlin", label: "class", category: "TYPE", external: false, table: false },
     ],
     dependencyKinds: [
       { kind: "kotlin.calls", plugin: "kotlin", label: "calls", category: "CALL" },

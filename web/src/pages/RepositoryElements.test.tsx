@@ -335,7 +335,7 @@ describe("Elements page", () => {
     const api = stubApi({
       kinds: {
         ...kindList,
-        elementKinds: [...kindList.elementKinds, { kind: "java.class", plugin: "java", label: "Class", category: "TYPE", external: false }],
+        elementKinds: [...kindList.elementKinds, { kind: "java.class", plugin: "java", label: "Class", category: "TYPE", external: false, table: false }],
       },
     });
     const user = userEvent.setup();

@@ -1449,6 +1449,8 @@ export interface components {
             category: components["schemas"]["ElementCategory"];
             /** @description Elements of this kind are declared outside the repository. */
             external: boolean;
+            /** @description Elements of this kind are tables of a database. */
+            table: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */

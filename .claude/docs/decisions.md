@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2027-01-01 | A plugin says which of its element kinds are tables (`table`) and what each of its dependency kinds does to one (`table_use`: reads, writes, refers to). The API reads it from the plugins when it is asked; nothing of it is stored. | The page of the tables must tell reads from writes and name no kind, and a category cannot: a read of a setting is access to a value too. No migration, reindex or new plugin version is needed. | Claude, a default the owner may change |
 | 2027-01-01 | SQL is read wherever Kotlin code on Exposed writes it, and not only where `exec` is given it. The link starts at the declaration that holds the text. It is certain where `exec` is given one whole statement, and else possible. | Most SQL of the test projects is returned by functions or held in constants and run elsewhere, so following `exec` alone finds a fraction. Without it tables look unused. | Owner |
 | 2027-01-01 | A text that no call is seen to run gives rows only for tables that the code declares, and no unresolved names. | A sentence with `from` in it would else list words as missing tables. | Claude |
 | 2027-01-01 | The text of constants may be held in memory across files while a revision is indexed. Only names are stored. | A path that a constant of another file gives cannot be read otherwise. | Owner |

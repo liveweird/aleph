@@ -450,3 +450,50 @@ test "a function whose receiver is asked for is named with its package" {
         "plugin web asks for the type of what receives findOrNull, which names no function of a package",
     ]
 }
+
+/// A language `b` with one table in a file, and a dependency that does `wanted` to it.
+fn with_table(category: DependencyCategory, wanted: TableUse) -> Plugin {
+    let p = language("b")
+    let table = element("b.table", .Value, "b.class")
+    table.table = true
+    p.element_kinds.push(table)
+    p.dependency_kinds.push(DependencyKind { id: "b.does", category, table_use: .Some(wanted) })
+    p
+}
+
+test "rows are read and changed by access, and a table is referred to by wiring" {
+    let uses: Vec<(DependencyCategory, TableUse)> = [(.Access, .Reads), (.Access, .Writes), (.Wiring, .RefersTo)]
+    for (category, wanted) in uses { assert beside(with_table(category, wanted)) == [] }
+    let wrong: Vec<(DependencyCategory, TableUse, str)> = [
+        (.Call, .Reads, "kind b.does reads a table, which only a dependency of Access does"),
+        (.Wiring, .Writes, "kind b.does writes a table, which only a dependency of Access does"),
+        (.Access, .RefersTo, "kind b.does refers to a table, which only a dependency of Wiring does"),
+    ]
+    for (category, wanted, problem) in wrong { assert beside(with_table(category, wanted)) == [problem.clone()] }
+}
+
+test "a dependency on a table needs a plugin that declares one" {
+    let p = language("b")
+    p.dependency_kinds.push(DependencyKind { id: "b.does", category: .Access, table_use: .Some(.Reads) })
+    assert beside(p) == ["kind b.does is a use of a table, and no plugin declares one"]
+}
+
+test "a table is a value of the repository and not at the top" {
+    let problem = "kind b.table is a table, which is a value of the repository and not at the top"
+    let typed = with_table(.Access, .Reads)
+    typed.element_kinds[2].category = .Type
+    assert beside(typed).contains(problem)
+    let outside = with_table(.Access, .Reads)
+    outside.element_kinds[2].external = true
+    assert beside(outside).contains(problem)
+    let top = with_table(.Access, .Reads)
+    top.element_kinds[2].at_top = true
+    assert beside(top).contains(problem)
+}
+
+test "the kinds of tables and of each use are found among the plugins, in their order" {
+    let plugins: Vec<Plugin> = [platform("p"), with_table(.Access, .Writes)]
+    assert table_kinds(plugins.view_of()) == ["b.table"]
+    assert table_use_kinds(plugins.view_of(), .Writes) == ["b.does"]
+    assert table_use_kinds(plugins.view_of(), .Reads) == []
+}
