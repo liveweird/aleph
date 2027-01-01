@@ -229,12 +229,86 @@ priv enum Part {
     Name(u64)
 }
 
-/// The literals and names that `+` and parentheses put together, each by its node and whether it is a
-/// name, in the order they stand in. A raw text with its indent or margin cut is a literal. None where
-/// anything else is among the parts, and past `MAX_TEXT_JOINS` signs, parentheses and names. No text is
-/// copied.
-priv fn leaves_of(unit: Unit, root: u64) -> Option<Vec<(u64, bool)>> {
-    let out: Vec<(u64, bool)> = []
+/// A part of what `+` and parentheses put together, by the nodes that hold it.
+priv enum Leaf {
+    /// A literal with nothing put into it, or one whose indent or margin is cut.
+    Literal(u64)
+    /// The text that a literal writes between what is put into it: the literal, and the nodes of the text.
+    Run(u64, Vec<u64>)
+    /// A name, which may be one that is put into a literal.
+    Name(u64)
+}
+
+/// The text between what is put into a literal, and the names that are put in: `$name` and `${a.b}`. None
+/// for a literal that something else is put into, and for one that holds what the parser could not take.
+priv fn template_of(unit: Unit, node: u64) -> Option<Vec<Leaf>> {
+    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT || has_error(unit, node) { return .None }
+    let raw = is_raw(unit, node)
+    let quote = if raw { "\"\"\"" } else { "\"" }
+    let out: Vec<Leaf> = []
+    let run: Vec<u64> = []
+    // Whether the next child is what is put in, and whether it is written text whatever it is.
+    let putting = false
+    let escaped = false
+    for c in unit.children(node) {
+        let leaf = unit.after(c) == c + 1
+        if putting {
+            putting = false
+            out.push(.Name(put_name(unit, c)?))
+            continue
+        }
+        if unit.node(c) == .TextContent || escaped {
+            run.push(c)
+            escaped = false
+            continue
+        }
+        let written = unit.text(c)
+        if leaf && written == quote { continue }
+        // The parser parts a text inside `\$`, and takes `\$name` for a value that is put in.
+        if leaf && written == "$" && !raw && run.len() > 0 && ends_open(unit.text(run[run.len() - 1])) {
+            run.push(c)
+            escaped = true
+            continue
+        }
+        if leaf && written == "}" { continue }
+        if !leaf || !is_sign(written) { return .None }
+        if run.len() > 0 { out.push(.Run(node, std.mem.take(mut run))) }
+        putting = true
+    }
+    if putting { return .None }
+    if run.len() > 0 { out.push(.Run(node, run)) }
+    .Some(out)
+}
+
+/// Whether the text is the sign before what is put in: dollars, with a brace after them or not.
+priv fn is_sign(written: str) -> bool {
+    let bytes: [u8] = written
+    let dollars: u64 = 0
+    while dollars < bytes.len() && bytes[dollars] == '$' { dollars += 1 }
+    dollars > 0 && (dollars == bytes.len() || (dollars + 1 == bytes.len() && bytes[dollars] == '{'))
+}
+
+/// The node of the name that is put in: the name itself, or the one thing in braces, where it is a name with
+/// dots or without.
+priv fn put_name(unit: Unit, node: u64) -> Option<u64> {
+    let at = node
+    if unit.node(node) != .Interpolated {
+        let parts = parts_of(unit, node)
+        if parts.len() != 1 || !(unit.node(parts[0]) is .SimpleIdentifier | .Navigation) { return .None }
+        at = parts[0]
+    }
+    if unit.size(at) > aleph.core.MAX_ANNOTATION_TEXT { return .None }
+    let written = unit.text(at)
+    if written == "this" || !is_dotted_name(written) { return .None }
+    .Some(at)
+}
+
+/// The literals and names that `+` and parentheses put together, in the order they stand in. A raw text with
+/// its indent or margin cut is a literal. With `templates`, a literal that only names are put into is its text
+/// and those names; without, it is a literal, which is not read. None where anything else is among the parts,
+/// and past `MAX_TEXT_JOINS` signs, parentheses and names.
+priv fn leaves_of(unit: Unit, root: u64, templates: bool) -> Option<Vec<Leaf>> {
+    let out: Vec<Leaf> = []
     let stack: Vec<u64> = [root]
     let joins: u64 = 0
     while stack.len() > 0 {
@@ -242,14 +316,27 @@ priv fn leaves_of(unit: Unit, root: u64) -> Option<Vec<(u64, bool)>> {
         stack.truncate(stack.len() - 1)
         let sort = unit.node(at)
         if sort == .Text || cut_of(unit, at) is .Some(_) {
-            out.push((at, false))
+            let held: Option<Vec<Leaf>> = if templates && sort == .Text && written_text(unit, at) is .None {
+                template_of(unit, at)
+            } else {
+                .None
+            }
+            if move held is .Some(parts) {
+                for part in move parts {
+                    if part is .Name(_) { joins += 1 }
+                    if joins > aleph.core.MAX_TEXT_JOINS { return .None }
+                    out.push(part)
+                }
+            } else {
+                out.push(.Literal(at))
+            }
             continue
         }
         joins += 1
         if joins > aleph.core.MAX_TEXT_JOINS { return .None }
         if sort is .SimpleIdentifier | .Navigation {
             if unit.size(at) > aleph.core.MAX_ANNOTATION_TEXT || !is_dotted_name(unit.text(at)) { return .None }
-            out.push((at, true))
+            out.push(.Name(at))
             continue
         }
         let parts = parts_of(unit, at)
@@ -266,11 +353,11 @@ priv fn leaves_of(unit: Unit, root: u64) -> Option<Vec<(u64, bool)>> {
 }
 
 /// The nodes of the names in what [[leaves_of]] takes apart.
-priv fn names_in(unit: Unit, root: u64) -> Option<Vec<u64>> {
-    let .Some(leaves) = leaves_of(unit, root) else { return .None }
+priv fn names_in(unit: Unit, root: u64, templates: bool) -> Option<Vec<u64>> {
+    let .Some(leaves) = leaves_of(unit, root, templates) else { return .None }
     let out: Vec<u64> = []
     for leaf in leaves {
-        if leaf.1 { out.push(leaf.0) }
+        if leaf is .Name(node) { out.push(node) }
     }
     .Some(out)
 }
@@ -284,21 +371,45 @@ priv fn part_text(unit: Unit, node: u64) -> Option<str> {
     written_text(unit, node)
 }
 
+/// The text that the literal at `node` writes with the nodes of `run`, read as a literal of its sort that
+/// holds them alone.
+priv fn run_text(unit: Unit, node: u64, run: [u64]) -> Option<str> {
+    let whole = unit.text(node)
+    let bytes: [u8] = whole
+    let dollars: u64 = 0
+    while dollars < bytes.len() && bytes[dollars] == '$' { dollars += 1 }
+    let raw = is_raw(unit, node)
+    let quote = if raw { "\"\"\"" } else { "\"" }
+    let written = ""
+    for i in 0..run.len() { written.push(unit.text(run[i])) }
+    let text = literal_text("${std.text.from_utf8_lossy(bytes[0..dollars])}$quote$written$quote")?
+    if raw { return .Some(text.replace("\r\n", "\n").replace("\r", "\n")) }
+    .Some(text)
+}
+
 /// The texts and names of what [[leaves_of]] takes apart, with texts that are side by side as one. None
 /// for a literal that is not read and past `MAX_ASKED_TEXT` bytes.
-priv fn named_parts(unit: Unit, root: u64) -> Option<Vec<Part>> {
-    let .Some(leaves) = leaves_of(unit, root) else { return .None }
+priv fn named_parts(unit: Unit, root: u64, templates: bool) -> Option<Vec<Part>> {
+    let .Some(leaves) = leaves_of(unit, root, templates) else { return .None }
     let out: Vec<Part> = []
     let text = ""
     let size: u64 = 0
     for leaf in leaves {
-        let (at, is_name) = leaf
-        if is_name {
-            if text != "" { out.push(.Text(std.mem.take(mut text))) }
-            out.push(.Name(at))
-            continue
+        let part: str = match leaf {
+            .Name(at) => {
+                if text != "" { out.push(.Text(std.mem.take(mut text))) }
+                out.push(.Name(at))
+                continue
+            },
+            .Literal(at) => {
+                let .Some(found) = part_text(unit, at) else { return .None }
+                found
+            },
+            .Run(at, run) => {
+                let .Some(found) = run_text(unit, at, run.view_of()) else { return .None }
+                found
+            },
         }
-        let .Some(part) = part_text(unit, at) else { return .None }
         size += part.len()
         if size > aleph.core.MAX_ASKED_TEXT { return .None }
         text.push(part)

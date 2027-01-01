@@ -16,6 +16,8 @@ pub struct Outlined {
     pub leads: Vec<aleph.core.Lead> = [],
     /// What of it provides an object, found at the same time.
     pub offers: Vec<aleph.core.Offer> = [],
+    /// Whether a framework reads it again at the join though none of its leads is open.
+    pub again: bool = false,
 }
 
 /// What a platform resolved in one file.
@@ -146,7 +148,7 @@ priv fn Asked.meets<T: Toolbox>(mut a: Asked, mut tools: T, need: aleph.core.Nee
     match a.meaning(mut tools, need) {
         .Outside(full) => .Some(need.one_of.contains(full)),
         .Own(_) => .Some(false),
-        .Open => .None,
+        .OneOf(_) | .Open => .None,
     }
 }
 
@@ -244,7 +246,8 @@ priv fn Joined.handed_name<T: Toolbox>(
 /// The elements that the leads of the files come to, now that the platforms can say what the names mean,
 /// each in the element of its declaration. One whose annotation may mean something else is left out, and
 /// so are one without a name and one that a type above has already; each sort is counted in a note.
-/// A lead that only says what a declaration is called makes none: where it holds it goes to `named`.
+/// A lead that only says what a declaration is called makes none: where it holds it goes to `named`. Of two
+/// that would be one element, of one name in one declaration, the first is made and the other counted.
 priv fn Joined.elements_of_leads<T: Toolbox>(
     j: Joined, mut tools: T, leads: [Vec<aleph.core.Lead>], mut all: aleph.core.Assembly, mut named: Vec<Holding>,
 ) -> Vec<aleph.core.Element> {
@@ -261,6 +264,10 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
         for lead in leads[f] {
             let .Some(at) = all.files[f].declarations.get_cloned(lead.declaration) else { continue }
             // What is left out here is counted by the element that the same annotations would make.
+            if lead.doubted {
+                unsure += 1
+                continue
+            }
             if lead.called is .Some(_) {
                 let certain = for need in lead.needs {
                     if asked.meets(mut tools, need) != .Some(true) { break false }
@@ -294,6 +301,9 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
     let out: Vec<aleph.core.Element> = []
     let below: u64 = 0
     let unnamed: u64 = 0
+    // By element, kind and name: one of each is made.
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
+    let repeated: u64 = 0
     for one in holding {
         let lead = one.lead.clone()
         if lead.handed is .Some(handed) {
@@ -304,12 +314,17 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
             below += 1
         } else if lead.name == "" {
             unnamed += 1
+        } else if !taken.insert("${one.at} ${lead.kind} ${lead.name}") {
+            repeated += 1
         } else {
             out.push(aleph.core.element_of_lead(lead, all.elements[one.at], one.at))
         }
     }
     if unsure > 0 { all.notes.push("$unsure elements of frameworks were left out: what they go by is the repository's own, or may be") }
     if unnamed > 0 { all.notes.push("$unnamed elements of frameworks were left out: their names are not read") }
+    if repeated > 0 {
+        all.notes.push("$repeated elements of frameworks were left out: their declaration has another of the same name")
+    }
     if below > 0 {
         all.notes.push("$below elements of frameworks were left out: a type above their declaration has one of the same kind, or may")
     }
@@ -352,8 +367,16 @@ pub struct Joining {
     /// The leads and the offers of each file, in the order the files were given.
     priv leads: Vec<Vec<aleph.core.Lead>>,
     priv offers: Vec<Vec<aleph.core.Offer>>,
+    /// By file: whether a framework reads it again though none of its leads is open.
+    priv reread: Vec<bool>,
     priv held: aleph.core.HeldTexts,
-    /// The files with a lead that is open, until their leads are made again.
+    /// What the files that were read again say of the paths that they hand on.
+    priv handing: aleph.core.Handing,
+    /// The elements of declarations that only give a type another name.
+    priv aliases: std.BTreeSet<u64>,
+    /// The files whose leads were made again.
+    priv followed: std.BTreeSet<u64>,
+    /// The files that are to be read again, until their leads are made again.
     priv waiting: std.BTreeSet<u64>,
     /// The constants of other files that a path comes to and that are not read yet, by element.
     priv asked: std.BTreeSet<u64>,
@@ -369,27 +392,33 @@ pub struct Joining {
 /// A revision before its first round.
 priv fn joining(
     move joined: Joined, move all: aleph.core.Assembly, move leads: Vec<Vec<aleph.core.Lead>>,
-    move offers: Vec<Vec<aleph.core.Offer>>,
+    move offers: Vec<Vec<aleph.core.Offer>>, move reread: Vec<bool>,
 ) -> Joining {
     Joining {
-        joined, all, leads, offers, held: aleph.core.HeldTexts.new(), waiting: std.BTreeSet.new(),
+        joined, all, leads, offers, reread, held: aleph.core.HeldTexts.new(), handing: aleph.core.Handing.new(),
+        aliases: std.BTreeSet.new(),
+        followed: std.BTreeSet.new(), waiting: std.BTreeSet.new(),
         asked: std.BTreeSet.new(), wanted: std.BTreeSet.new(), round: .First, cut: std.BTreeSet.new(),
         file_of: std.BTreeMap.new(),
     }
 }
 
-/// The files with a lead that is open wait to be read again, at most `MAX_FOLLOWED_FILES` of them; the rest
-/// are counted.
+/// The files with a lead that is open, and then those that a framework reads again all the same, wait to be
+/// read again, at most `MAX_FOLLOWED_FILES` of them; the rest are counted.
 priv fn Joining.wait_for(mut j: Joining) {
     for f in 0..j.all.files.len() {
         if j.all.files[f].file is .Some(element) { j.file_of.insert(element, f) }
-        if j.joined.files[f].part == NO_PART { continue }
-        let open = for lead in j.leads[f] { if lead.open { break true } } else { false }
-        if !open { continue }
-        if j.waiting.len() < aleph.core.MAX_FOLLOWED_FILES {
-            let _ = j.waiting.insert(f)
-        } else {
-            let _ = j.cut.insert(f)
+    }
+    for for_open in [true, false] {
+        for f in 0..j.all.files.len() {
+            if j.joined.files[f].part == NO_PART { continue }
+            let open = for lead in j.leads[f] { if lead.open { break true } } else { false }
+            if open != for_open || !(open || (j.reread.get_cloned(f) ?? false)) { continue }
+            if j.waiting.len() < aleph.core.MAX_FOLLOWED_FILES {
+                let _ = j.waiting.insert(f)
+            } else {
+                let _ = j.cut.insert(f)
+            }
         }
     }
 }
@@ -405,6 +434,9 @@ pub fn start<T: Toolbox>(
     for _ in 0..out.parts.len() { outlines.push([]) }
     let leads: Vec<Vec<aleph.core.Lead>> = []
     let offers: Vec<Vec<aleph.core.Offer>> = []
+    let reread: Vec<bool> = []
+    // By file: the declarations that are another name of a type.
+    let renamed: Vec<Vec<u64>> = []
     for one in move files {
         let held = Held { part: NO_PART, at: 0 }
         if root_of(plugins, one.language) is .Some(platform) {
@@ -415,6 +447,10 @@ pub fn start<T: Toolbox>(
         }
         leads.push(std.mem.take(mut one.leads))
         offers.push(std.mem.take(mut one.offers))
+        reread.push(one.again)
+        let names: Vec<u64> = []
+        for d in 0..one.facts.shapes.len() { if one.facts.shapes[d].is_alias { names.push(d) } }
+        renamed.push(names)
         if held.part != NO_PART { outlines[held.part].push(one.facts) }
         out.files.push(held)
     }
@@ -449,7 +485,7 @@ pub fn start<T: Toolbox>(
         let made = tools.assemble(platform, move read, listed.view_of(), held.view_of())
         if made.over_limit is .Some(word) {
             all.over_limit = .Some(word.clone())
-            return joining(move out, move all, move leads, move offers)
+            return joining(move out, move all, move leads, move offers, move reread)
         }
         if made.drop_unnamed_evidence() > 0 {
             made.notes.push("elements of $platform were left out: their evidence held more than names of annotations")
@@ -466,7 +502,13 @@ pub fn start<T: Toolbox>(
         if held.part != NO_PART { std.mem.swap(mut place, mut places[held.part][held.at]) }
         all.files.push(place)
     }
-    let joined = joining(move out, move all, move leads, move offers)
+    let joined = joining(move out, move all, move leads, move offers, move reread)
+    for f in 0..renamed.len() {
+        if f >= joined.all.files.len() { break }
+        for d in renamed[f] {
+            if joined.all.files[f].declarations.get_cloned(d) is .Some(element) { let _ = joined.aliases.insert(element) }
+        }
+    }
     joined.wait_for()
     joined
 }
@@ -531,6 +573,29 @@ priv fn Joining.meant_of<T: Toolbox>(
             continue
         }
         out.push(aleph.core.Referred { reference: references[i], element })
+    }
+    out
+}
+
+/// What the references of a file that a framework wants to know of certainly mean, in the numbers of the
+/// platform's elements before those of the frameworks are put between. What is open is left out.
+priv fn Joining.sensed<T: Toolbox>(
+    j: Joining, mut tools: T, file: u64, facts: aleph.core.FileFacts,
+) -> Vec<aleph.core.Sense> {
+    let out: Vec<aleph.core.Sense> = []
+    let references = tools.wants(facts)
+    if references.len() == 0 { return out }
+    let held = j.joined.files[file]
+    let told = tools.means(j.joined.parts[held.part].platform.clone(), held.at, facts, references.view_of())
+    for i in 0..references.len() {
+        if i >= told.len() { break }
+        let meaning = match told[i].clone() {
+            .Outside(full) => aleph.core.Meaning.Outside(full),
+            .Own(element) => aleph.core.Meaning.Own(j.joined.parts[held.part].global(j.joined.moved, element)),
+            .OneOf(ways) => aleph.core.Meaning.OneOf(ways.clone()),
+            .Open => continue,
+        }
+        out.push(aleph.core.Sense { reference: references[i], meaning })
     }
     out
 }
@@ -635,6 +700,8 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
             for item in value.items { if item is .Joined(_) { roots.push(item.clone()) } }
         }
     }
+    // What a followed call is given first leads to constants of other files as an annotation value does.
+    for one in read.passed { if one.text is .Joined(_) { roots.push(one.text.clone()) } }
     let needs = aleph.core.reached(read, declarations.view_of(), meant.view_of(), roots.view_of())
     let unknown = j.unknown(needs.view_of())
     let last = j.round is .Last
@@ -643,8 +710,66 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
         return
     }
     if read.untold_texts > 0 || unknown.len() > 0 || j.any_cut(needs.view_of()) { let _ = j.cut.insert(file) }
-    j.leads[file] = tools.follow(read, declarations.view_of(), meant.view_of(), j.held)
+    let senses = j.sensed(mut tools, file, read)
+    let found = tools.follow(read, declarations.view_of(), meant.view_of(), senses.view_of(), j.held)
+    j.hand_on(declarations, found.clone())
+    j.leads[file] = found.leads.clone()
+    let _ = j.followed.insert(file)
     let _ = j.waiting.remove(file)
+}
+
+/// Keeps what a file says of paths that it hands on. `declarations` are the elements of its declarations.
+priv fn Joining.hand_on(mut j: Joining, declarations: Vec<u64>, found: aleph.core.Followed) {
+    for site in found.sites {
+        let .Some(element) = declarations.get_cloned(site.declaration) else { continue }
+        if element >= j.all.elements.len() { continue }
+        j.handing.hand(site.bearer, site.path.clone(), j.all.elements[element].is_test)
+    }
+    for (element, share) in found.shares {
+        if share is .Makes { .. } && element < j.all.elements.len() { j.handing.maker(j.all.elements[element].name) }
+        j.handing.share(element, share.clone())
+    }
+}
+
+/// Puts the names of the leads together that wait for what other files hand on, and counts in notes what a
+/// bound kept from being read.
+priv fn Joining.name_pending(mut j: Joining) {
+    // Of a file that a framework reads again and that was not, nothing is known, and another name of a type
+    // may stand for anything; of any other, that it is said nothing of an element of it means that the
+    // element is none of these.
+    for element in j.handing.lacking(j.leads.view_of()) {
+        let unread = if j.file_of_element(element) is .Some(file) {
+            (j.reread.get_cloned(file) ?? false) && !j.followed.contains(file)
+        } else {
+            false
+        }
+        if unread || j.aliases.contains(element) { j.handing.share(element, .Unproven) }
+    }
+    let stopped: u64 = 0
+    let over: u64 = 0
+    for f in 0..j.leads.len() {
+        let waits = for lead in j.leads[f] { if lead.pending is .Some(_) { break true } } else { false }
+        if !waits { continue }
+        let out: Vec<aleph.core.Lead> = []
+        for lead in j.leads[f] {
+            let in_test = if j.all.files[f].declarations.get_cloned(lead.declaration) is .Some(element) {
+                element < j.all.elements.len() && j.all.elements[element].is_test
+            } else {
+                false
+            }
+            let found = j.handing.expand(lead, in_test)
+            if found.stopped { stopped += 1 }
+            if found.over { over += 1 }
+            for one in found.leads { out.push(one.clone()) }
+        }
+        j.leads[f] = move out
+    }
+    if stopped > 0 {
+        j.all.notes.push("$stopped elements of frameworks have a path that is not read to its start: what hands it on is recursive or past a bound")
+    }
+    if over > 0 {
+        j.all.notes.push("$over elements of frameworks are handed paths from more places than are read: some may be left out")
+    }
 }
 
 /// Ends a round. Once no file of constants is left to read, the texts are put together from what is held.
@@ -676,7 +801,11 @@ pub fn Joining.cut_files(j: Joining) -> u64 { j.cut.len() }
 /// places of the assembly are those of the files given to `start`, in their order. When the assembly
 /// says a limit is passed, there is nothing else in either answer.
 pub fn Joining.finish<T: Toolbox>(move j: Joining, mut tools: T) -> (Joined, aleph.core.Assembly) {
-    let Joining { joined: out, all, leads, offers, held: _, waiting: _, asked: _, wanted: _, round: _, cut: _, file_of: _ } = move j
+    if j.all.over_limit is .None { j.name_pending() }
+    let Joining {
+        joined: out, all, leads, offers, reread: _, held: _, handing: _, aliases: _, followed: _, waiting: _, asked: _, wanted: _,
+        round: _, cut: _, file_of: _,
+    } = move j
     if all.over_limit is .Some(_) { return (out, all) }
     let named: Vec<Holding> = []
     let added = out.elements_of_leads(mut tools, leads.view_of(), mut all, mut named)

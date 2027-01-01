@@ -1064,7 +1064,9 @@ test "a value that is followed is told by its references, whether the file decla
             "Stock @RequestMapping value=<#ROOT>", "items @GetMapping value=<#ITEMS>", "base @GetMapping value=<#BASE>",
             "orders @GetMapping value=<#ORDERS>", "both @GetMapping path=<#API>,<#ITEMS '/x'>",
             // Also under another name of the annotation.
-            "posted @Post value=<#BASE>", "plain @GetMapping value='/plain'", "written @GetMapping value=?",
+            "posted @Post value=<#BASE>", "plain @GetMapping value='/plain'",
+            // A template of a name.
+            "written @GetMapping value=<#ROOT '/written'>",
         ] {
             assert rows.contains(expected.clone())
         }
@@ -1092,8 +1094,11 @@ test "of a file that is asked for constants those of the names are told, and no 
             ] },
         ]
         let facts = asked_sample("paths_constants_holder", path_asks(wanted))?
-        // What `PUT` names is copied with it. A template is not read.
-        assert constant_rows(facts) == ["BASE '/base' inlined", "PUT <#BASE '/put'> inlined", "ORDERS '/orders' inlined"]
+        // What `PUT` and the template name is copied with them.
+        assert constant_rows(facts) == [
+            "BASE '/base' inlined", "PUT <#BASE '/put'> inlined", "TEMPLATE <#BASE '/template'> inlined",
+            "ORDERS '/orders' inlined",
+        ]
         let elsewhere: Vec<aleph.core.WantedConstants> = [
             aleph.core.WantedConstants { path: "other.kt", names: ["ORDERS"] },
         ]
@@ -1110,6 +1115,31 @@ test "nothing is told of a followed value in the first reading, nor in the secon
             assert rows.contains("items @GetMapping value=ITEMS")
             assert rows.contains("posted @Post value=BASE")
             assert asked_sample("paths_constants_holder", asks.clone())?.constants.len() == 0
+        }
+    }
+}
+
+test "a literal that only names are put into is read with them where values are followed, and nowhere else" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("paths_templates", path_asks([]))?
+        // Anything else that is put in leaves the whole literal unread: a call, `?.`, a character, `this`.
+        assert value_rows(facts) == [
+            "one @GetMapping value=<#SHORT>; value=<#BRACED>; value=<#QUALIFIED>",
+            "two @GetMapping value=<#RAW>; value=<#ESCAPED>; value=<#MANY>",
+            "three @GetMapping value=<#CHOSEN>; value=<#CALLED>; value=<#SAFE>; value=<#ADDED>",
+            "four @GetMapping value=<#ROOT '/x'>; value=?",
+        ]
+        // An escaped sign and one that no name follows are text, also in a raw literal and in one that takes
+        // two signs to put a name in.
+        assert constant_rows(facts) == [
+            "ROOT '/root' inlined", "SHORT <#ROOT '/short'> inlined", "BRACED <'/a' #ROOT 'b'> inlined",
+            "QUALIFIED <#API '/q/' #API> inlined", "RAW <#ROOT '/raw\\n' #API '$$ {'> inlined",
+            "ESCAPED <'$$ROOT/' #ROOT '\\n'> inlined", "MANY <#ROOT '/$$y'> inlined", "ADDED <#ROOT '/added/' #ROOT> inlined",
+        ]
+        for asks in [aleph.core.TextAsks.none(), test_asks()] {
+            let first = asked_sample("paths_templates", asks.clone())?
+            assert constant_rows(first) == []
+            assert value_rows(first)[3] == "four @GetMapping value=?; value=?"
         }
     }
 }

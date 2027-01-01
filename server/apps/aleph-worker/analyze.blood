@@ -84,6 +84,8 @@ priv struct Outlines {
     /// What the frameworks may make elements of in each file.
     leads: Vec<Vec<aleph.core.Lead>>,
     offers: Vec<Vec<aleph.core.Offer>>,
+    /// Whether a framework reads the file again at the join though none of its leads is open.
+    again: Vec<bool>,
     files: Vec<FileRead>,
     faults: Vec<str>,
     fault_reasons: std.BTreeMap<str, u64>,
@@ -197,13 +199,14 @@ pub struct Outlining {
 }
 
 pub fn Outlining.new<T: aleph.plugins.Toolbox>(tools: T, move commit: Commit) -> Outlining {
-    let found = Outlines { languages: [], at: std.BTreeMap.new(), facts: [], leads: [], offers: [], files: [], faults: [], fault_reasons: std.BTreeMap.new() }
+    let found = Outlines { languages: [], at: std.BTreeMap.new(), facts: [], leads: [], offers: [], again: [], files: [], faults: [], fault_reasons: std.BTreeMap.new() }
     for i in 0..commit.files.len() {
         found.languages.push(commit.files[i].language.clone())
         found.at.insert(commit.files[i].path.clone(), i)
         found.facts.push(.None)
         found.leads.push([])
         found.offers.push([])
+        found.again.push(false)
         found.files.push(FileRead {
             status: .Failed, skip_reason: .None, lines: .None, syntax_errors: 0, element: .None,
             references_read: false,
@@ -240,6 +243,7 @@ pub fn Outlining.take<T: aleph.plugins.Toolbox>(
             o.found.files[i].syntax_errors = places + facts.not_understood
             o.found.leads[i] = tools.leads(facts)
             o.found.offers[i] = tools.offers(facts)
+            o.found.again[i] = tools.reads_again(facts)
             o.found.facts[i] = .Some(aleph.core.outline(move facts))
         },
         .Skipped { path, source, reason } => {
@@ -330,7 +334,10 @@ pub fn Outlining.assemble<T: aleph.plugins.Toolbox>(
         if move slot is .Some(facts) {
             let leads = std.mem.take(mut found.leads[i])
             let offers = std.mem.take(mut found.offers[i])
-            outlined.push(aleph.plugins.Outlined { language: commit.files[i].language.clone(), facts, leads, offers })
+            let again = found.again[i]
+            outlined.push(aleph.plugins.Outlined {
+                language: commit.files[i].language.clone(), facts, leads, offers, again,
+            })
         }
     }
     let joining = aleph.plugins.start(mut tools, move texts, commit.project.view_of(), move outlined)
@@ -415,7 +422,7 @@ pub fn Following.join<T: aleph.plugins.Toolbox>(move f: Following, mut tools: T)
     count_reason(mut note_reasons, "BUILD_NOT_FOLLOWED", assembly.unfollowed)
     count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed_notes))
     for note in assembly.notes { notes.push(note.clone()) }
-    let Outlines { languages, at, facts: _, leads: _, offers: _, files, faults, fault_reasons } = move found
+    let Outlines { languages, at, facts: _, leads: _, offers: _, again: _, files, faults, fault_reasons } = move found
     note_faults(mut faults, mut fault_reasons, "ELEMENTS", aleph.core.check_revision(plugins.view_of(), assembly.elements.view_of()))
     let answered: Vec<bool> = []
     for i in 0..files.len() {

@@ -1268,6 +1268,103 @@ priv fn known_declared(t: Table, mut w: Work, file: u64, name: str) -> Option<st
     found
 }
 
+/// The full name of the function that the wildcard imports of a file certainly bring: one of the packages
+/// they name declares it in every version read, and each other is known to declare none of the name. Two
+/// functions of one name compile side by side, unlike two types, so a package that was not read leaves it
+/// open. The repository's own packages and the language's own library are known to declare none: what the
+/// repository declares was looked up before.
+priv fn known_function(t: Table, mut w: Work, file: u64, name: str) -> Option<str> {
+    let library = t.files[file].library
+    if !t.asked_functions.contains("$library $name") { return .None }
+    let outward = outward_wildcards(t, mut w, file)
+    let found: Option<str> = .None
+    for i in 0..t.files[file].wildcards.len() {
+        if !w.spend(1) { return .None }
+        let package = t.files[file].wildcards[i].full.clone()
+        let full = "$package.$name"
+        let key = "$library $full"
+        if t.perhaps_functions.contains(key) { return .None }
+        if t.functions.contains(key) {
+            if found is .Some(first) {
+                // An import that is written twice brings one function.
+                if first != full { return .None }
+            }
+            found = .Some(full)
+            continue
+        }
+        if declares_none(t, file, package, name) { continue }
+        for one in outward {
+            if one.full == package { return .None }
+        }
+    }
+    found
+}
+
+/// Whether a package is known to declare no function of the name: it was read and does not, or it is one of
+/// the language's own library or of the repository. Only of a name that is asked.
+priv fn declares_none(t: Table, file: u64, package: str, name: str) -> bool {
+    let library = t.files[file].library
+    let full = "$package.$name"
+    let key = "$library $full"
+    if t.functions.contains(key) || t.perhaps_functions.contains(key) { return false }
+    if t.read_functions.contains("$library $package") || holds_no_function(t, file, full) { return true }
+    let own = t.libraries[library].own.clone()
+    own != "" && full.starts_with("$own.")
+}
+
+/// What a call may mean where imports from outside may bring it from several places: `listed`, which is what
+/// is linked, without each full name of which [[is_no_function]] tells. That list holds
+/// [[aleph.core.MAX_CANDIDATES]] at most; where it is full of what the imports of all bring, they are gone
+/// through once more, all of them. `name` is what the call writes, which an import of one name may have given.
+priv fn ways_left(t: Table, mut w: Work, file: u64, name: str, listed: [str]) -> Vec<str> {
+    let ways: Vec<str> = []
+    for i in 0..listed.len() { ways.push(listed[i].clone()) }
+    if ways.len() >= aleph.core.MAX_CANDIDATES {
+        let all = outward_wildcards(t, mut w, file)
+        if all.len() > ways.len() && "${all[0].full}.$name" == ways[0] {
+            ways = []
+            for one in all { ways.push("${one.full}.$name") }
+        }
+    }
+    let out: Vec<str> = []
+    for full in ways {
+        if !is_no_function(t, file, full) { out.push(full.clone()) }
+    }
+    out
+}
+
+/// Whether a full name is known to be that of no function: it ends in a name that is asked, and the package
+/// before it declares none of it. Both are read from the full name: what an import of one name brings may be
+/// written under any other name. One without a dot is of no package.
+priv fn is_no_function(t: Table, file: u64, full: str) -> bool {
+    let .Some(dot) = std.bytes.rfind_byte(full, '.') else { return false }
+    let package = full[0..dot].clone()
+    let name = full[(dot + 1)..full.len()].clone()
+    // Only of a name that is asked, which also says that the file is of a library that tells it.
+    t.asked_functions.contains("${t.files[file].library} $name") && declares_none(t, file, package, name)
+}
+
+/// Whether no receiver around may have a member of the name, which the language takes before what an
+/// import brings. Of a type from outside that is known only where the library data lists its members.
+priv fn no_member_around(t: Table, mut w: Work, file: u64, around: Implicit, name: str) -> bool {
+    if around.hidden { return false }
+    let library = t.files[file].library
+    for i in 0..around.receivers.len() {
+        if !w.spend(1) { return false }
+        let offers = around.receivers[i].offers
+        if offers == .Hidden { return false }
+        if offers == .Members && takes_over_member(t, mut w, file, around.receivers[i].holder, name, true) {
+            return false
+        }
+        if offers != .Outside { continue }
+        let .Some(ty) = around.receivers[i].ty else { return false }
+        let of = "$library ${w.tys[ty].name}"
+        if !t.read_functions.contains(of) { return false }
+        if t.functions.contains("$of.$name") || t.perhaps_functions.contains("$of.$name") { return false }
+    }
+    true
+}
+
 /// Whether a wildcard import from outside may bring a name in place of the one a language gives:
 /// any but of the language's own library, and of packages known not to declare it.
 priv fn may_be_replaced(t: Table, mut w: Work, file: u64, name: str) -> bool {
@@ -1721,6 +1818,12 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
     if g.refused.len() == 0 && places.len() == 0 && some_type_has(t, file, name) {
         if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) {
             if takes_over_as_member(t, mut w, file, holder, name, call) { return found_inside(holder) }
+        }
+    }
+    // A function that the imports of all certainly bring. The name is asked first, which costs nothing for most.
+    if !given.sure {
+        if known_function(t, mut w, file, name) is .Some(full) {
+            if no_member_around(t, mut w, file, around, name) { given = found_outside(full, true) }
         }
     }
     if g.refused.len() > 0 { given.sure = false }

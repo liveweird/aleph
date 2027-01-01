@@ -819,3 +819,73 @@ test "a file whose declarations are not those of the table is told nothing" {
     assert resolver.exactly(other, at, every.view_of()) == none
     assert resolver.exactly(files[at], 99, every.view_of()) == none
 }
+
+/// A library read for `get`: `lib.one` and `lib.other` declare it, `lib.partly` does in some versions only and
+/// `lib.none` does not, `lib.Plain` has no member of the name and `lib.Bag` has one.
+priv fn functions_library() -> aleph.core.Library {
+    let library = aleph.core.Library.empty("toy.file")
+    library.own = "base"
+    library.asked_functions = ["get"]
+    let rows: Vec<(str, Vec<str>, Vec<str>)> = [
+        ("lib.one", ["get"], []), ("lib.other", ["get"], []), ("lib.partly", [], ["get"]), ("lib.none", [], []),
+        ("lib.Plain", [], []), ("lib.Bag", ["get"], []),
+    ]
+    for row in rows {
+        library.functions.push(aleph.core.DeclaredFunctions {
+            package: row.0.clone(), sure: row.1.clone(), some: row.2.clone(),
+        })
+    }
+    library
+}
+
+/// A file that imports the packages whole and calls `name` inside a function with that receiver, if any:
+/// what the call means, beside the repository's `shop.parts` and what `beside` declares with it.
+priv fn call_through(packages: str, name: str, receiver: str, beside: str) -> str {
+    let user = toy_file("b.toy", "shop", [("toy.callable", .None, "use")])
+    for one in packages.split(" ") { toy_import(mut user, one.split("."), true) }
+    if receiver != "" {
+        toy_import(mut user, ["lib", receiver.clone()], false)
+        user.shapes[0].receiver = .Some(toy_type(mut user, receiver, 0))
+    }
+    toy_call(mut user, name, .None, 1)
+    let parts = toy_file("a.toy", "shop.parts", [("toy.type", .None, "Wheel")])
+    let files: Vec<aleph.core.FileFacts> = [parts, user]
+    if beside != "" { files.push(toy_file("c.toy", "shop", [("toy.callable", .None, beside.clone())])) }
+    let rows = resolve_with([functions_library()], files)[1].clone()
+    rows[rows.len() - 1].clone()
+}
+
+test "a wildcard import brings a function for certain only where one package has it and no other may" {
+    let one = "External toy.calls lib.one.get Exact"
+    assert call_through("lib.one lib.none", "get", "", "") == one
+    // An import that is written twice brings one function.
+    assert call_through("lib.one lib.one", "get", "", "") == one
+    // Two that declare it compile side by side, so neither is certain.
+    assert call_through("lib.one lib.other", "get", "", "")
+        == "External toy.calls lib.one.get Candidate toy.calls lib.other.get Candidate"
+    // One that only some versions of a package have.
+    assert call_through("lib.none lib.partly", "get", "", "")
+        == "External toy.calls lib.none.get Candidate toy.calls lib.partly.get Candidate"
+    assert call_through("lib.one lib.partly", "get", "", "")
+        == "External toy.calls lib.one.get Candidate toy.calls lib.partly.get Candidate"
+    // A package that was not read may declare it.
+    assert call_through("lib.one lib.unread", "get", "", "")
+        == "External toy.calls lib.one.get Candidate toy.calls lib.unread.get Candidate"
+    // No package is shown to have it.
+    assert call_through("lib.none", "get", "", "") == "External toy.calls lib.none.get Candidate"
+    // A name that the packages were not read for.
+    assert call_through("lib.one lib.none", "put", "", "")
+        == "External toy.calls lib.one.put Candidate toy.calls lib.none.put Candidate"
+}
+
+test "the repository's own packages and the language's own library hide nothing, and what is nearer comes first" {
+    let one = "External toy.calls lib.one.get Exact"
+    assert call_through("lib.one shop.parts", "get", "", "") == one
+    assert call_through("lib.one base.text", "get", "", "") == one
+    // What the package of the file declares.
+    assert call_through("lib.one", "get", "", "get") == "Exact toy.calls shop.get Exact"
+    // A receiver that is known to have no member of the name, one that has, and one of which that is not told.
+    assert call_through("lib.one", "get", "Plain", "") == one
+    assert call_through("lib.one", "get", "Bag", "") == "External toy.calls lib.one.get Candidate"
+    assert call_through("lib.one", "get", "Unread", "") == "External toy.calls lib.one.get Candidate"
+}

@@ -1,0 +1,218 @@
+/// The path of a class that a typed route names: what its `@Resource` gives, after the path of its one
+/// parent. The parent is the property whose written type is itself a resource, wherever the classes are
+/// written: that one stands in the other plays no part. A parent of another file is put in once every file
+/// is read.
+namespace aleph.framework.ktor
+
+const RESOURCE: str = "io.ktor.resources.Resource"
+/// The most parents above a class that are gone through in one file.
+const MOST_PARENTS: u64 = 8
+
+/// What a written type certainly means, as far as a resource needs it.
+@derive(Eq, Show, Copy)
+enum Written {
+    /// This declaration of the file.
+    Here(u64)
+    /// A type of another file, by its element.
+    Elsewhere(u64)
+    /// A type from outside the repository.
+    Library
+    Open
+}
+
+fn written(calls: Calls, type_ref: u64) -> Written {
+    let .Some(reference) = calls.typed.get_cloned(type_ref) else { return .Open }
+    match calls.meaning(reference) {
+        .Own(element) => if calls.here.get_cloned(element) is .Some(declaration) {
+            .Here(declaration)
+        } else {
+            .Elsewhere(element)
+        },
+        .Outside(_) => .Library,
+        .OneOf(_) | .Open => .Open,
+    }
+}
+
+/// The annotation of the declaration that is named as the one of a resource.
+fn resource_mark(marks: aleph.framework.facts.Marks, declaration: u64) -> Option<aleph.framework.facts.Mark> {
+    marks.first(declaration, ["Resource"])
+}
+
+/// The path of the class that the one type argument of a call names; [[aleph.core.UNREAD_PART]] where it is
+/// not read.
+fn typed_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, shape: aleph.core.CallShape,
+) -> Vec<aleph.core.PathPiece> {
+    if shape.type_arguments.len() != 1 { return [.Part(aleph.core.UNREAD_PART.clone())] }
+    type_path(facts, marks, calls, constants, shape.type_arguments[0])
+}
+
+/// The path of the class that a written type names.
+fn type_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, type_ref: u64,
+) -> Vec<aleph.core.PathPiece> {
+    match written(calls, type_ref) {
+        .Here(declaration) => resource_path(facts, marks, calls, constants, declaration),
+        .Elsewhere(element) => [.Of(element)],
+        .Library | .Open => [.Part(aleph.core.UNREAD_PART.clone())],
+    }
+}
+
+/// What a resource class says of itself in its file.
+priv struct Resource {
+    /// What its annotation writes.
+    part: str,
+    /// The resources of the file, by declaration, and the types of other files that a property of it names.
+    here: Vec<u64>,
+    elsewhere: Vec<u64>,
+    /// A property whose type is not told may name one.
+    unsure: bool,
+}
+
+/// None where the class at `declaration` is not certainly a resource.
+priv fn resource_of(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, held: std.BTreeMap<u64, Vec<u64>>, declaration: u64,
+) -> Option<Resource> {
+    let part = own_path(facts, marks, calls, constants, declaration)?
+    let members = held.get_cloned(declaration) ?? []
+    // The properties of a class that is taken over are read with it, and may name a parent.
+    let out = Resource { part, here: [], elsewhere: [], unsure: takes_over_class(facts, calls, members.view_of(), declaration) }
+    for member in members {
+        if facts.declarations[member].kind != "kotlin.property" { continue }
+        if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
+        // What is not written for a class that is serialized names no parent.
+        if facts.shapes[member].is_computed { continue }
+        let left = left_out(marks, calls, facts, member)
+        if left == .Yes { continue }
+        if left == .Open && may_name_parent(facts, marks, calls, member) {
+            out.unsure = true
+            continue
+        }
+        let .Some(type_ref) = facts.shapes[member].result else {
+            out.unsure = true
+            continue
+        }
+        match written(calls, type_ref) {
+            .Here(other) => if other < facts.shapes.len() && facts.shapes[other].is_alias {
+                // Another name of a type may stand for a resource.
+                out.unsure = true
+            } else if resource_mark(marks, other) is .Some(_) {
+                out.here.push(other)
+            },
+            .Elsewhere(element) => out.elsewhere.push(element),
+            .Open => { out.unsure = true },
+            .Library => {},
+        }
+    }
+    .Some(out)
+}
+
+/// Whether the class takes over a class, and not only contracts: one is written with what its constructor is
+/// handed, or else the class has constructors of its own that hand it over.
+priv fn takes_over_class(
+    facts: aleph.core.FileFacts, calls: Calls, members: [u64], declaration: u64,
+) -> bool {
+    if calls.extending.contains(declaration) { return true }
+    if declaration >= facts.shapes.len() || facts.shapes[declaration].supertypes.len() == 0 { return false }
+    for i in 0..members.len() {
+        let member = members[i]
+        if facts.declarations[member].kind != "kotlin.constructor" || member >= facts.shapes.len() { continue }
+        if !facts.shapes[member].is_primary { return true }
+    }
+    false
+}
+
+/// Whether a property is left out of what is serialized.
+@derive(Eq, Copy)
+priv enum LeftOut {
+    Yes
+    No
+    /// It is marked as left out by a name whose meaning is not told.
+    Open
+}
+
+/// The mark of the serialization leaves a property out; that of the same name of the JVM does not.
+priv fn left_out(
+    marks: aleph.framework.facts.Marks, calls: Calls, facts: aleph.core.FileFacts, member: u64,
+) -> LeftOut {
+    let .Some(mark) = marks.first(member, ["Transient"]) else { return .No }
+    if mark.annotation >= facts.annotations.len() { return .No }
+    let meaning = calls.meaning(facts.annotations[mark.annotation].reference)
+    if meaning == .Outside("kotlinx.serialization.Transient") { return .Yes }
+    if meaning == .Outside("kotlin.jvm.Transient") { .No } else { .Open }
+}
+
+/// Whether the type of a property may be that of a resource: it is not told, or it is one of another file, or
+/// of this one with the annotation, or another name of a type.
+priv fn may_name_parent(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls, member: u64,
+) -> bool {
+    let .Some(type_ref) = facts.shapes[member].result else { return true }
+    match written(calls, type_ref) {
+        .Here(other) => (other < facts.shapes.len() && facts.shapes[other].is_alias)
+            || resource_mark(marks, other) is .Some(_),
+        .Elsewhere(_) | .Open => true,
+        .Library => false,
+    }
+}
+
+/// The path of the class at `declaration`, through its parents in the file. Where one of them may have a
+/// parent in another file, that class is left to be put in once every file is read.
+fn resource_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declaration: u64,
+) -> Vec<aleph.core.PathPiece> {
+    let held = aleph.framework.facts.held_by(facts)
+    let at = declaration
+    let out = ""
+    for _ in 0..MOST_PARENTS {
+        // Of the class itself nothing is said; of a parent the path in front is not read.
+        let .Some(resource) = resource_of(facts, marks, calls, constants, held, at) else { break }
+        if resource.elsewhere.len() > 0 {
+            if at >= calls.elements.len() { break }
+            return [.Of(calls.elements[at]), .Part(out.clone())]
+        }
+        out = aleph.core.under_path(resource.part, out)
+        // Two parents are an error of Ktor, and what cannot be told may be a second one.
+        if resource.unsure || resource.here.len() > 1 { break }
+        if resource.here.len() == 0 { return [.Part(out.clone())] }
+        at = resource.here[0]
+    }
+    [.Part(aleph.core.under_path(aleph.core.UNREAD_PART, out))]
+}
+
+/// What each resource class of the file is to the paths of others.
+fn resource_shares(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, mut out: Vec<(u64, aleph.core.Share)>,
+) {
+    let held = aleph.framework.facts.held_by(facts)
+    for i in 0..facts.declarations.len() {
+        if resource_mark(marks, i) is .None || i >= calls.elements.len() { continue }
+        let .Some(resource) = resource_of(facts, marks, calls, constants, held, i) else { continue }
+        let above: Vec<u64> = []
+        for other in resource.here { if other < calls.elements.len() { above.push(calls.elements[other]) } }
+        for other in resource.elsewhere { above.push(other) }
+        out.push((calls.elements[i], .Under { part: resource.part.clone(), above: move above, unsure: resource.unsure }))
+    }
+}
+
+/// The path that the annotation of one class writes.
+priv fn own_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declaration: u64,
+) -> Option<str> {
+    let mark = resource_mark(marks, declaration)?
+    if mark.annotation >= facts.annotations.len() { return .None }
+    let annotation = facts.annotations[mark.annotation].clone()
+    if calls.meaning(annotation.reference) != .Outside(RESOURCE.clone()) { return .None }
+    for value in annotation.values {
+        if value.name != "value" && value.name != "path" { continue }
+        if value.items.len() != 1 { break }
+        return .Some(path_written(facts, constants, value.items[0]))
+    }
+    .Some(aleph.core.UNREAD_PART.clone())
+}

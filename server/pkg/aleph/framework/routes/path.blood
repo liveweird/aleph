@@ -45,7 +45,21 @@ priv fn is_plain(c: u8) -> bool {
 }
 
 /// The path that a text writes; none where it writes something else, or something that is not read.
-pub fn path_of(text: str) -> Option<str> {
+pub fn path_of(text: str) -> Option<str> { path_of_marked(text, false) }
+
+/// Whether the braces that open before `from` and close at `end` mark their name as one that may be left
+/// out, as `{id?}`. After a colon the sign belongs to a pattern.
+priv fn is_marked(bytes: [u8], from: u64, end: u64) -> bool {
+    if end <= from || bytes[end - 1] != '?' { return false }
+    for i in from..(end - 1) {
+        if bytes[i] == ':' { return false }
+    }
+    true
+}
+
+/// [[path_of]], and with `optional` one `?` may stand between a name and the brace that closes it, and is
+/// kept.
+pub fn path_of_marked(text: str, optional: bool) -> Option<str> {
     if text.contains("//") { return .None }
     let bytes: [u8] = text
     let out: Vec<u8> = []
@@ -56,10 +70,12 @@ pub fn path_of(text: str) -> Option<str> {
         let c = bytes[i]
         if c == '{' {
             let .Some(end) = closing(bytes, i) else { return .None }
-            let .Some(name) = name_between(bytes, i + 1, end) else { return .None }
+            let marked = optional && is_marked(bytes, i + 1, end)
+            let .Some(name) = name_between(bytes, i + 1, if marked { end - 1 } else { end }) else { return .None }
             out.push('{')
             let inner: [u8] = name
             for b in inner { out.push(b) }
+            if marked { out.push('?') }
             out.push('}')
             i = end + 1
             continue

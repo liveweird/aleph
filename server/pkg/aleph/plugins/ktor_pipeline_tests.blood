@@ -1,0 +1,572 @@
+/// The endpoints of Ktor in samples of Kotlin, from the parser's streams to the numbered elements: the
+/// shipped reader, the JVM platform and Ktor's framework, with the reading at the join that they come from.
+/// The slash rules are Ktor's (`encodeToPathPattern` of its resources).
+namespace aleph.plugins
+
+priv struct Routed {
+    /// `holder name evidence first-last` of each endpoint, with ` test` in test code, in the order of the
+    /// revision.
+    rows: Vec<str>,
+    notes: Vec<str>,
+    cut: u64,
+}
+
+/// The endpoints of samples, each with its path in the repository, put together as the worker puts them.
+priv fn routed(files: Vec<(str, str)>) -> Routed needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    tools.asking(false)
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        let read = jvm_file(mut tools, "kotlin", "${one.0}.kt", one.1)?
+        assert aleph.core.check_file(all(), read.facts) == []
+        outlined.push(Outlined {
+            language: "kotlin", facts: aleph.core.outline(read.facts.clone()), leads: tools.leads(read.facts),
+            again: tools.reads_again(read.facts),
+        })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let joining = start(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    loop {
+        let again = joining.again()
+        if again.len() == 0 { break }
+        let wanted: Vec<aleph.core.WantedConstants> = []
+        for one in again {
+            if one.names.len() == 0 { continue }
+            wanted.push(aleph.core.WantedConstants { path: files[one.file].1.clone(), names: one.names.clone() })
+        }
+        tools.following(move wanted)
+        for one in again {
+            let (file, path) = files[one.file].clone()
+            let read = jvm_file(mut tools, "kotlin", "$file.kt", path)?
+            assert aleph.core.check_file(all(), read.facts) == []
+            joining.take(mut tools, one.file, .Some(read.facts))
+        }
+        joining.turn()
+    }
+    let cut = joining.cut_files()
+    let (joined, assembly) = joining.finish(mut tools)
+    assert aleph.core.check_revision(all(), assembly.elements.view_of()) == []
+    assert in_preorder(assembly.elements, joined.last_inside)
+    let rows: Vec<str> = []
+    for e in assembly.elements {
+        assert !e.name.contains("CANARY") && !e.key.contains("CANARY") && !e.evidence.contains("CANARY")
+        if e.kind != aleph.framework.ktor.ENDPOINT { continue }
+        let mark = if e.is_test { " test" } else { "" }
+        let holder = assembly.elements[e.parent ?? 0].name.clone()
+        rows.push("$holder: ${e.name} ${e.evidence} ${e.line_start}-${e.line_end}$mark")
+    }
+    Routed { rows, notes: assembly.notes.clone(), cut }
+}
+
+priv fn of_main(file: str) -> (str, str) { (file.clone(), "app/src/main/kotlin/shop/web/$file.kt") }
+
+priv const UNSURE: str = "elements of frameworks were left out: what they go by is the repository's own, or may be"
+priv const REPEATED: str = "elements of frameworks were left out: their declaration has another of the same name"
+
+test "a route with a path in its call is an endpoint, named by what stands around it, over the lines of the call" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_plain")])?
+        assert found.rows == [
+            "plain: GET /health get() 22-24",
+            // What only chooses the requests adds nothing; nothing in the parentheses is the path around.
+            "plain: GET /api/v1 get() 28-30",
+            // A constant of the file, and a parameter that may be left out, kept as it is written.
+            "plain: POST /api/v1/items post() 31-33",
+            "plain: DELETE /api/v1/items/{id?} delete() 34-34",
+            // A `handle` is the member of the route around it, with the method that stands around, or any.
+            "plain: POST /api/v1/hooks handle() 38-40",
+            "plain: PUT /api/v1 handle() 43-43",
+            "plain: ANY /api/v1/any/ handle() 46-46",
+            // A block of Kotlin that brings no receiver.
+            "plain: GET /api/v1/each get() 49-49",
+            "plain: GET /api/v1/with get() 51-51",
+            // What a routing function is typed with is the body, which is no part of the path.
+            "plain: PATCH /api/v1 patch() 52-52",
+            // Twice in one function is one endpoint, the first.
+            "plain: GET /api/v1/twice get() 53-53",
+            "plain: PUT /body/{path...} put() 57-57",
+            // What a function is handed is not followed.
+            "outside: GET /…/login get() 62-62",
+            "outside: GET /…/users/{id} get() 64-64",
+        ]
+        // The route in a function of the repository that says nothing of receiving one is counted.
+        assert found.notes == ["1 $UNSURE", "1 $REPEATED"] && found.cut == 0
+    }
+}
+
+test "a typed route is named by the resource class and by the parent that a property of it names" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_typed")])?
+        assert found.rows == [
+            "typed: GET /users @Resource, get() 55-55",
+            "typed: GET /users/{id} @Resource, get() 56-58",
+            "typed: GET /users/{id}/roles @Resource, get() 59-59",
+            // Its parent is what a property says, and it is written in no other class.
+            "typed: POST /users/{id}/audit @Resource, post() 60-60",
+            // Written in another, and with no parent.
+            "typed: GET /detached @Resource, get() 61-61",
+            // A constant.
+            "typed: PUT /orders @Resource, put() 62-62",
+            // Two parents, and a property whose type is not written.
+            "typed: GET /…/pair @Resource, get() 63-63",
+            "typed: GET /…/loose @Resource, get() 64-64",
+            // One slash between two parts however they are written, and one at the start.
+            "typed: GET /slashed/under @Resource, get() 65-65",
+            "typed: DELETE /orders/bare @Resource, delete() 66-66",
+            // A class that is no resource.
+            "typed: GET /… @Resource, get() 67-67",
+            "typed: GET /v2/users @Resource, get() 69-69",
+            // Under a resource, for any method.
+            "typed: ANY /slashed/ handle() 72-72",
+        ]
+        assert found.notes.len() == 0
+    }
+}
+
+test "a request of a client, a function of the program and a path that is not read make no path of the source" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_not")])?
+        assert found.rows == [
+            // A regular expression, a template and two addresses that hold more than a path: one name.
+            "unread: POST /…/… post() 26-26",
+            // Made on what a parameter holds.
+            "handed: POST /…/handed post() 33-33",
+        ]
+        // Of the `handle` calls, the one in a function of Kotlin inside a route may be anything's; the one of a
+        // value around and the one of a function declared inside are the program's. A member of a value of
+        // another type that is named as a verb, and a verb that is given nothing to serve it, make nothing
+        // and are not counted.
+        assert found.notes == ["1 $UNSURE", "3 $REPEATED"]
+    }
+}
+
+test "a template of constants is the path it writes, and both functions of one name are told apart by the call" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_template_routes"), of_main("ktor_template_paths")])?
+        assert found.rows == [
+            // Constants of another file, one written with another, also an `internal` one.
+            "templates: GET /api/login/mfa get() 15-15",
+            "templates: POST /sso/start post() 16-16",
+            "templates: GET /conformance/due get() 17-17",
+            "templates: GET /users/{id} get() 18-18",
+            "templates: GET /api/v2/x get() 20-20",
+            // A text that holds more than a path, and what is put together with a parameter: one name.
+            "templates: GET /… get() 22-22",
+            // A resource class whose text is a template. `get` is imported from both packages.
+            "templates: GET /api/things @Resource, get() 24-24",
+        ]
+        assert found.notes == ["1 $REPEATED"] && found.cut == 0
+    }
+}
+
+test "a route that a test builds is an endpoint of test code" {
+    provide { std.sys.SystemFs } {
+        let found = routed([("ktor_test", "app/src/test/kotlin/shop/web/ktor_test.kt")])?
+        assert found.rows == ["probes: GET /probe get() 10-10 test"] && found.notes.len() == 0
+    }
+}
+
+test "under an import of all, a route is an endpoint where no other package of the file can have its functions" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_wildcard")])?
+        assert found.rows == [
+            "integration: ANY /integration/{path...} handle() 9-9",
+            "integration: GET /direct get() 11-11",
+        ]
+        assert found.notes.len() == 0
+    }
+}
+
+test "every function that routes are read by is one whose packages were read" {
+    let asked = aleph.lang.kotlin.library().asked_functions
+    for calls in aleph.framework.ktor.manifest().followed_calls {
+        for name in calls.names { assert asked.contains(name) }
+    }
+    // Those that may stand around a route and are not followed.
+    for name in "routing authenticate rateLimit accept contentType header host localPort optionalParam param port".split(" ") {
+        assert asked.contains(name)
+    }
+}
+
+/// Every order of the names.
+priv fn every_order(names: [str]) -> Vec<Vec<str>> {
+    if names.len() == 1 { return [[names[0].clone()]] }
+    let out: Vec<Vec<str>> = []
+    for first in 0..names.len() {
+        let rest: Vec<str> = []
+        for i in 0..names.len() { if i != first { rest.push(names[i].clone()) } }
+        for one in every_order(rest.view_of()) {
+            let order: Vec<str> = [names[first].clone()]
+            for name in one { order.push(name.clone()) }
+            out.push(order)
+        }
+    }
+    out
+}
+
+/// `holder: name` of each endpoint, in the order of the names: what does not say which file it is in.
+priv fn names_of(rows: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let parts = row.split(" ")
+        out.push("${parts[0]} ${parts[1]} ${parts[2]}")
+    }
+    out.sort()
+    out
+}
+
+/// Asserts that the samples, each alone and split over files, give those endpoints and notes in every order.
+priv fn in_every_order(variants: Vec<Vec<str>>, names: Vec<str>, notes: Vec<str>) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    for variant in variants {
+        for order in every_order(variant.view_of()) {
+            let files: Vec<(str, str)> = []
+            for name in order { files.push(of_main(name)) }
+            let found = routed(files)?
+            assert names_of(found.rows) == names
+            assert found.notes == notes && found.cut == 0
+        }
+    }
+}
+
+priv const UNNAMED: str = "elements of frameworks were left out: their names are not read"
+priv const STOPPED: str = "elements of frameworks have a path that is not read to its start: what hands it on is recursive or past a bound"
+priv const OVER: str = "elements of frameworks are handed paths from more places than are read: some may be left out"
+
+/// What the samples of `ktor_held_*` come to.
+priv fn held_names() -> Vec<str> {
+    [
+        "details: GET /admin/users/{id}", "details: GET /api/users/{id}",
+        // In a wrapper that is the routing of the application itself, and in what is called in one.
+        "extra: GET /app/ping",
+        "health: GET /m/health",
+        // In the function that a wrapper is given, and in one of a wrapper that uses it twice.
+        "held: GET /m/deep", "held: GET /m/in", "held: GET /…/twice",
+        "orders: GET /orders",
+        "pings: GET /app/pings",
+        // Registered through an object that is passed the route.
+        "register: GET /login",
+        // Each call of the function that passes its type on, and none for the verb inside it.
+        "reports: GET /reports/r/done", "reports: GET /reports/r/wip",
+        // A function called under two prefixes.
+        "users: GET /admin/users", "users: GET /api/users",
+    ]
+}
+
+test "a function hands on the paths of its calls, wrappers and helpers do what their bodies prove, in any order" {
+    provide { std.sys.SystemFs } {
+        // The call of the function with two verbs, and the two verbs in it, are counted.
+        in_every_order(
+            [["ktor_held_one"], ["ktor_held_app", "ktor_held_rest"], ["ktor_held_app", "ktor_held_routes", "ktor_held_wraps"]],
+            held_names(), ["3 $UNNAMED"],
+        )?
+        let found = routed([of_main("ktor_held_one")])?
+        // An endpoint that a call makes of a helper is on the lines of that call, and says its name.
+        assert found.rows.contains("reports: GET /reports/r/wip @Resource, reportGet() 49-49")
+        assert found.rows.contains("reports: GET /reports/r/done @Resource, reportGet() 50-51")
+    }
+}
+
+test "a call in the code of a test hands nothing on, nor does one in a file with a syntax error" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str)> = [of_main("ktor_held_one"), of_main("ktor_held_broken")]
+        files.push(("ktor_held_probe", "app/src/test/kotlin/shop/web/ktor_held_probe.kt"))
+        let found = routed(files)?
+        assert names_of(found.rows) == held_names()
+    }
+}
+
+test "functions that call each other are gone through once, and it is said" {
+    provide { std.sys.SystemFs } {
+        in_every_order(
+            [["ktor_cycle_one"], ["ktor_cycle_app", "ktor_cycle_other"]],
+            ["ping: GET /r/ping", "ping: GET /…/ping", "pong: GET /r/pong", "pong: GET /…/pong"],
+            ["2 $STOPPED"],
+        )?
+    }
+}
+
+test "past the bounds of places and of functions one inside another, what is left is counted" {
+    provide { std.sys.SystemFs } {
+        for order in every_order(["ktor_bounds", "ktor_bounds_far"]) {
+            let found = routed([of_main(order[0]), of_main(order[1])])?
+            let names = names_of(found.rows)
+            // 33 places give 32 paths, nine functions one inside another are not gone through, nor are ten
+            // classes, each the parent of the next.
+            assert names.len() == 34 && names.contains("many: GET /p131/many") && !names.contains("many: GET /p132/many")
+            assert names.contains("step9: GET /…/bottom")
+            assert names.contains("bounds: GET /…/c8/c7/c6/c5/c4/c3/c2/c1")
+            assert found.notes == ["2 $STOPPED", "1 $OVER"]
+        }
+    }
+}
+
+test "a parent and a constant of another file name a typed route, whichever file is read first" {
+    provide { std.sys.SystemFs } {
+        let names: Vec<str> = [
+            "res: GET /admin/users/{id}", "res: GET /users/{id}", "res: GET /users/{id}/roles", "res: GET /v2/orders",
+            // A parent that no file declares.
+            "res: GET /…/under", "res: POST /audit/log",
+        ]
+        in_every_order(
+            [["ktor_res_one"], ["ktor_res_app", "ktor_res_rest"], ["ktor_res_app", "ktor_res_children", "ktor_res_classes", "ktor_res_values"]],
+            names, [],
+        )?
+        // A parent in a file with a syntax error is not known.
+        in_every_order([["ktor_res_one", "ktor_res_broken"]], names, [])?
+    }
+}
+
+/// What one or more samples come to, as a test says it: the endpoints, the notes, and nothing cut.
+priv fn comes_out(names: [str], rows: [str], counted: u64) needs { std.sys.Fs, std.test.Asserts } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let files: Vec<(str, str)> = []
+    for i in 0..names.len() { files.push(of_main(names[i])) }
+    let found = routed(files)?
+    let want: Vec<str> = []
+    for i in 0..rows.len() { want.push(rows[i].clone()) }
+    let notes: Vec<str> = []
+    if counted > 0 { notes.push("$counted $UNSURE") }
+    assert found.rows == want
+    assert found.notes == notes && found.cut == 0
+}
+
+test "a function of a verb's name on a map, a builder of JSON or a client makes no endpoint, and its key is nowhere" {
+    provide { std.sys.SystemFs } {
+        // Those that are given a function are counted, each: a text alone serves nothing, and one with a number
+        // after it none either.
+        comes_out(["ktor_review_receivers"], [
+            "receivers: PUT /x put() 18-18", "receivers: GET /y get() 19-22",
+            // On a route that a block is given, and in a block that brings nothing.
+            "held: GET /…/applied get() 60-60", "held: GET /…/brought get() 61-61", "held: GET /…/run get() 62-62",
+        ], 3)?
+    }
+}
+
+test "`this` with a label is what is here only where it names what is nearest" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_labels"], [
+            "api: GET /direct get() 29-29",
+            // Passed under the name of the route it stands in, and under that of one further out.
+            "users: GET /v2/users get() 33-33", "users: GET /…/users get() 33-33", "orders: GET /…/orders get() 37-37",
+        ], 4)?
+    }
+}
+
+test "a wrapper puts nothing around only what it calls on the same route and gives last" {
+    provide { std.sys.SystemFs } {
+        // A function that is written inside the parentheses of a call of the program's is counted.
+        comes_out(["ktor_review_wrappers"], [
+            "wrapping: GET /…/a get() 11-11", "wrapping: GET /…/b get() 12-12", "wrapping: GET /same/c get() 13-13",
+            "wrapping: GET /…/d get() 14-14", "wrapping: GET /second/e get() 15-15",
+        ], 1)?
+    }
+}
+
+test "the method around a call goes with the path that the call hands on, one endpoint for each" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_methods"], [
+            "hooks: GET /g/h handle() 23-23", "hooks: POST /h handle() 23-23", "hooks: ANY /n/h handle() 23-23",
+            "inner: PUT /o/i handle() 31-31", "deeper: DELETE /w/wrapped/x handle() 39-39",
+            "patched: PATCH /p handle() 44-44",
+        ], 0)?
+    }
+}
+
+test "each parameter that is a route has the places that pass it" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_places"], [
+            "mount: GET /pub/open get() 18-18", "mount: GET /…/admin get() 19-19",
+            "swapped: GET /…/swapped-open get() 24-24", "swapped: GET /…/swapped-admin get() 25-25",
+        ], 0)?
+    }
+}
+
+test "a parent that may be hidden is not read, and what is not serialized is none" {
+    provide { std.sys.SystemFs } {
+        for order in every_order(["ktor_review_resources", "ktor_review_alias"]) {
+            comes_out(order.view_of(), [
+                // Another name of a type, here and in another file, and a class that is taken over.
+                "resources: GET /…/alias/{id} @Resource, get() 69-69", "resources: GET /…/far/{id} @Resource, get() 70-70",
+                "resources: GET /…/inherited @Resource, get() 71-71",
+                "resources: GET /…/constructed @Resource, get() 72-72",
+                // A contract has nothing that is written.
+                "resources: GET /users/tagged @Resource, get() 73-73",
+                "resources: GET /computed @Resource, get() 74-74", "resources: GET /left @Resource, get() 75-75",
+                "resources: GET /lazy @Resource, get() 76-76", "resources: GET /users/stored @Resource, get() 77-77",
+                // The one handler that a typed route is given.
+                "handled: GET /users @Resource, get() 83-83",
+            ], 0)?
+        }
+    }
+}
+
+test "a class that a function declares and no type argument says is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_inferred"], ["inferred: GET /v2/… get() 9-9", "inferred: GET /v3 get() 10-10"], 0)?
+    }
+}
+
+test "where a file imports both functions of one verb, the shape of each call says which it is" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_both"], [
+            "bare: GET /bare get() 15-15", "pathed: GET /pathed/p get() 19-19",
+            "typed: GET /typed/accounts @Resource, get() 23-23", "taking: GET /taking/… get() 27-27",
+        ], 0)?
+    }
+}
+
+test "a function of the program that takes more than one of Ktor's of its name is counted, and its route not made" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_verbs"], ["get: GET /…/secured/… get() 13-13"], 2)?
+    }
+}
+
+test "a function under another name is what it is declared as, and a type that is not written is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_names"], [
+            "renamed: GET /a/x get() 21-21", "renamed: GET /named @Resource, get() 22-22",
+            "renamed: GET /b/… @Resource, reportGet() 23-23",
+        ], 0)?
+    }
+}
+
+test "a route that stands in no function is counted" {
+    provide { std.sys.SystemFs } {
+        let none: Vec<str> = []
+        comes_out(["ktor_review_outside"], none.view_of(), 3)?
+    }
+}
+
+test "a verb of the routing with a type that it cannot be given is one of typed routes, or its path is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_generic"], [
+            "generic: GET /users @Resource, get() 23-23", "generic: DELETE /users @Resource, delete() 24-24",
+            "generic: HEAD /users @Resource, head() 25-25", "generic: OPTIONS /users @Resource, options() 26-26",
+            "generic: GET /v2/users @Resource, get() 28-28", "generic: POST / post() 30-30",
+        ], 0)?
+        comes_out(
+            ["ktor_review2_unimported"], ["unimported: GET /… get() 9-9", "unimported: DELETE /v3/… delete() 11-11"], 0,
+        )?
+    }
+}
+
+test "what follows a path with no function after it makes an endpoint only where it may serve the request" {
+    provide { std.sys.SystemFs } {
+        // No text, number or `this` gives one. Where a receiver further out may have a function of the name, a
+        // name whose type is not written is counted, and a function reference or a function written there is not.
+        comes_out(["ktor_review2_handlers"], [
+            "handlers: GET /reference get() 21-21", "handlers: GET /typed get() 22-22",
+            "handlers: GET /lambda get() 23-23", "handlers: GET /call get() 24-24",
+            "handlers: GET /name get() 25-25", "handlers: GET /alias get() 26-26",
+            "handlers: GET /v1/mapref get() 43-43", "handlers: GET /v1/maplambda get() 44-44",
+        ], 4)?
+    }
+}
+
+test "what a function puts around the last function that it is handed says nothing of one that it is handed else" {
+    provide { std.sys.SystemFs } {
+        // By name it may be either.
+        comes_out(["ktor_review2_defaults"], [
+            "defaults: GET /…/x get() 29-29", "defaults: GET /2/y get() 30-30", "defaults: GET /…/z get() 31-31",
+        ], 0)?
+    }
+}
+
+test "a property that is marked by a name of which it is not told whether it leaves it out may name a parent" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_left"], [
+            "left: GET /…/left @Resource, get() 28-28", "left: GET /noted @Resource, get() 29-29",
+        ], 0)?
+        // The mark of the JVM alone leaves nothing out.
+        comes_out(["ktor_review2_jvm"], ["jvm: GET /users/right @Resource, get() 19-19"], 0)?
+    }
+}
+
+test "a `handle` serves the method that is said around it, and what is not known is said to be not" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_methods"], [
+            "methods: POST /hook handle() 29-29", "methods: PUT /put handle() 30-30", "methods: GET /verb get() 31-31",
+            "methods: … /…/o handle() 34-34", "methods: … /…/b handle() 38-38",
+            "methods: DELETE /…/c handle() 39-39", "methods: ANY /plain handle() 42-42",
+            // The method may be all that a function puts around what it passes on.
+            "methods: PATCH /passed handle() 44-44",
+        ], 0)?
+    }
+}
+
+test "under imports of all, a verb is looked for only in the packages that may declare it" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_stars"], [
+            "stars: GET /users @Resource, get() 19-19", "stars: DELETE /users @Resource, delete() 20-20",
+            "stars: GET /plain get() 21-21", "written: GET /users @Resource, get() 28-28",
+            "written: GET /dotted get() 29-29",
+        ], 0)?
+    }
+}
+
+test "a verb that is written on a value of a route is read, and where that route is mounted is not" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_receiver"], ["own: GET /x get() 7-7", "other: GET /…/y get() 11-11"], 1)?
+    }
+}
+
+test "what may serve a route or make an endpoint where nothing says what it is handed is counted" {
+    provide { std.sys.SystemFs } {
+        let none: Vec<str> = []
+        // Also a call with a type, whose meaning is not told, where a function of its name makes endpoints.
+        comes_out(["ktor_review2_loose", "ktor_review2_reports"], none.view_of(), 7)?
+        // No function of the name makes any: nothing is said of the call.
+        comes_out(["ktor_review2_loose"], none.view_of(), 2)?
+    }
+}
+
+test "the function that a server is started with is given the application, and the routes in it are read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_server"], [
+            "main: GET /x get() 12-12", "main: GET /later get() 13-13", "module: GET /module get() 21-21",
+        ], 0)?
+        comes_out(["ktor_review2_named"], [
+            "start: GET /named get() 12-12", "triedByName: GET /by-name get() 17-17",
+            "triedByName: GET /inside get() 19-19",
+        ], 0)?
+    }
+}
+
+test "`routing` and `application` in the test of an application are its own, also under imports of all" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_tested"], ["tried: GET /tried get() 8-8", "tried: GET /given get() 12-12"], 0)?
+    }
+}
+
+test "under imports of all of typed routes and their classes, every path is whole" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review2_starred"], [
+            "starred: GET /accounts @Resource, get() 19-19",
+            "starred: DELETE /accounts/{id} @Resource, delete() 20-20", "starred: GET /p get() 21-21",
+        ], 0)?
+    }
+}
+
+// A trap ends the worker, whatever the file that brings it about says.
+test "a verb or a wrapper that two imports give one other name is no trap, whatever the lengths" {
+    provide { std.sys.SystemFs } {
+        // The name that is called is longer than what it stands for, and that has a dot or none; the inside
+        // of what may be anything is no route.
+        for sample in ["aliased", "dotless"] {
+            comes_out(["ktor_review2_$sample"], ["$sample: GET /before get() 11-11"], 1)?
+        }
+        // It is shorter, and what it stands for holds letters of two bytes, written between backticks.
+        comes_out(["ktor_review2_backticked"], ["backticked: PUT /before put() 11-11"], 1)?
+        // Both verbs of one name under one other: the shape of each call says which.
+        comes_out(
+            ["ktor_review2_fetched"],
+            ["fetched: GET /plain get() 15-15", "fetched: GET /accounts @Resource, get() 16-16"],
+            0,
+        )?
+    }
+}

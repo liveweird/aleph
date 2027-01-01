@@ -1,0 +1,242 @@
+/// What a function of the repository does with what it is handed, as Ktor's routes show it: a call of it
+/// hands it the route that stands there; it may pass the function that it is given on to a route; and it may
+/// make an endpoint of a class that it is given as a type argument. A function does one of the last two only
+/// where its body proves it, and never by its name.
+namespace aleph.framework.ktor
+
+/// A call of the function of the element `element` of the repository: where it hands it a route, that place
+/// is noted in `sites`, and where it also hands it a type, the endpoint that it may make of it is its lead.
+fn handing_call(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, reference: u64, holder: u64, term: u64,
+    shape: aleph.core.CallShape, element: u64, mut sites: Vec<aleph.core.Site>,
+) -> Option<aleph.core.Lead> {
+    // The places that the function is handed a `this` at: 0 for what it is called on, and whether that `this`
+    // stands for the route that is here. With a label it may stand for one further out, whose path is not read.
+    let given: Vec<(u64, bool)> = []
+    let receiver = facts.terms[term].of
+    if on_self(facts, receiver) {
+        given.push((0, true))
+    } else if receiver is .Some(written) && is_this(facts, written) {
+        given.push((0, false))
+    }
+    let arguments: Vec<Option<u64>> = [shape.first]
+    for one in shape.rest { arguments.push(one) }
+    for k in 0..arguments.len() {
+        let .Some(value) = arguments[k] else { continue }
+        if !is_this(facts, value) { continue }
+        // An argument that is passed by name may be any parameter's.
+        let position = if shape.named.len() == 0 { k + 1 } else { aleph.core.UNPLACED }
+        given.push((position, is_self(facts, value)))
+    }
+    if given.len() == 0 { return .None }
+    // Of a function that no call is given nothing says what it is handed.
+    if facts.terms[term].in_loose_function {
+        return maybe_made(facts, calls, reference, holder, shape, element)
+    }
+    let before = around(facts, marks, calls, constants, term)
+    if before.top == .Serving { return .None }
+    // Only where a route may stand: a call that no route is around hands none.
+    if !before.routed && !(before.top is .Rooted | .Handed(_, _)) { return .None }
+    let none: Vec<aleph.core.PathPiece> = []
+    let path = placed(before, calls, none.view_of())
+    let unread: Vec<aleph.core.PathPiece> = []
+    not_known(mut unread)
+    for (position, here) in given {
+        sites.push(aleph.core.Site {
+            declaration: holder, bearer: aleph.core.Bearer { element, position },
+            path: if here { path.clone() } else { unread.clone() },
+        })
+    }
+    // Without a type argument the function written for the call may say the type.
+    if shape.type_arguments.len() == 0 && !shape.has_lambda { return .None }
+    let types: Vec<Vec<aleph.core.PathPiece>> = []
+    for type_ref in shape.type_arguments { types.push(type_path(facts, marks, calls, constants, type_ref)) }
+    let lead = endpoint_lead(holder, "", facts.references[reference].name, facts.references[reference].line)
+    lead.evidence = "@Resource, ${facts.references[reference].name}()"
+    lead.line_end = calls.spans.get_cloned(reference) ?? lead.line
+    lead.pending = .Some(aleph.core.Pending { word: "", path: move path, made_by: .Some(element), types: move types })
+    .Some(lead)
+}
+
+/// What is counted of a call of a function of the repository where what it is handed is not followed: an
+/// endpoint that it may make of a type, which the join drops where it makes none.
+priv fn maybe_made(
+    facts: aleph.core.FileFacts, calls: Calls, reference: u64, holder: u64, shape: aleph.core.CallShape,
+    element: u64,
+) -> Option<aleph.core.Lead> {
+    if shape.type_arguments.len() == 0 && !shape.has_lambda { return .None }
+    let lead = endpoint_lead(holder, "", facts.references[reference].name, facts.references[reference].line)
+    lead.doubted = true
+    lead.pending = .Some(aleph.core.Pending { word: "", path: [], made_by: .Some(element) })
+    .Some(lead)
+}
+
+/// The same of a call whose meaning is not told, as one in a function that no call is given: a call that is
+/// written with a type, or with a function that declares what it takes, may be of such a function.
+priv fn maybe_named(
+    facts: aleph.core.FileFacts, calls: Calls, reference: u64, holder: u64, term: u64, shape: aleph.core.CallShape,
+) -> Option<aleph.core.Lead> {
+    let typed = shape.type_arguments.len() > 0 || calls.parameterized.contains(term)
+    if !typed || !on_self(facts, facts.terms[term].of) { return .None }
+    let name = facts.references[reference].name.clone()
+    let lead = endpoint_lead(holder, "", name, facts.references[reference].line)
+    lead.pending = .Some(aleph.core.Pending { word: "", path: [], made_as: name.clone() })
+    .Some(lead)
+}
+
+/// What stands around a place in the body of the function at `declared`, from what that function is handed;
+/// none where it is not certain.
+priv fn within(around: Around, declared: u64) -> Option<Vec<aleph.core.PathPiece>> {
+    let out: Vec<aleph.core.PathPiece> = []
+    match around.top {
+        .Rooted => out.push(.Root),
+        .Handed(at, position) => if at != declared || position != 0 { return .None },
+        .Unknown | .Serving => return .None,
+    }
+    for piece in around.path { out.push(piece.clone()) }
+    .Some(out)
+}
+
+/// The value of the parameter that takes the function that routes are written in: the last one, where that
+/// is a function on a route.
+priv fn route_builder(
+    facts: aleph.core.FileFacts, calls: Calls, values: std.BTreeMap<u64, u64>, declared: u64,
+) -> Option<u64> {
+    let count = facts.shapes[declared].parameters.len()
+    if count == 0 { return .None }
+    let type_ref = facts.shapes[declared].parameters[count - 1].type_ref?
+    if type_ref >= facts.types.len() || facts.types[type_ref].sort != .Function { return .None }
+    let receiver = facts.types[type_ref].receiver?
+    if !is_route_type(calls, receiver) { return .None }
+    values.get_cloned(type_ref)
+}
+
+/// What the function at `declared` puts around the function `value` that it is handed, where its body uses
+/// it once: calls it, or gives it to a call that puts a route around it.
+priv fn passed_on(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declared: u64, value: u64,
+) -> Option<Vec<aleph.core.PathPiece>> {
+    // The terms that call it or read a member of it, and the calls that are given it.
+    let called: Vec<u64> = []
+    let given: Vec<u64> = []
+    for t in 0..facts.terms.len() {
+        if facts.terms[t].sort == .Receiver || facts.terms[t].sort == .Parameter { continue }
+        if facts.terms[t].of == .Some(value) { called.push(t) }
+        let .Some(shape) = facts.terms[t].call else { continue }
+        if shape.first == .Some(value) { given.push(t) }
+        for one in shape.rest { if one == .Some(value) { given.push(t) } }
+    }
+    if called.len() + given.len() != 1 { return .None }
+    if called.len() == 1 {
+        // Called on another route it is put around that one, and nothing says where that is.
+        let .Some(shape) = facts.terms[called[0]].call else { return .None }
+        let on_the_same = shape.count == 0
+            || (shape.count == 1 && shape.first is .Some(first) && is_self(facts, first))
+        if !on_the_same { return .None }
+        return within(around(facts, marks, calls, constants, called[0]), declared)
+    }
+    let call = given[0]
+    if !on_self(facts, facts.terms[call].of) { return .None }
+    // A function that takes more than one is described by the one that stands last.
+    let .Some(shape) = facts.terms[call].call else { return .None }
+    let last = if shape.count == 1 { shape.first } else { shape.rest.get_cloned(shape.count.saturating_sub(2)) ?? .None }
+    if last != .Some(value) { return .None }
+    let outer = around(facts, marks, calls, constants, call)
+    let inner: Vec<aleph.core.PathPiece> = []
+    match step(facts, marks, calls, constants, call) {
+        .Root => inner.push(.Root),
+        .Adds(pieces, method) => {
+            if method != "" { inner.push(.Method(method.clone())) }
+            for piece in pieces { inner.push(piece.clone()) }
+        },
+        .Passes => {},
+        .Wraps(element) => {
+            // By name it may be any of its parameters.
+            if shape.named.len() > 0 { return .None }
+            inner.push(.Argument(element, shape.count))
+        },
+        .Brings(_, _) | .Mounted | .Serves | .Unknown => return .None,
+    }
+    // What it is given to stands nearest to it; the top of the function need not be a route where that is
+    // the routing of the application.
+    let out = within(outer, declared)
+    if out is .None && inner.len() > 0 && inner[0] is .Root { return .Some(inner) }
+    let found = out?
+    for piece in inner { found.push(piece.clone()) }
+    .Some(found)
+}
+
+/// The calls of a verb of a typed route whose class is a type parameter of the function around them, by that
+/// function: the term of each, and the place and the method of the parameter.
+priv fn made_of_parameters(
+    facts: aleph.core.FileFacts, calls: Calls,
+) -> std.BTreeMap<u64, Vec<(u64, u64, str)>> {
+    let out: std.BTreeMap<u64, Vec<(u64, u64, str)>> = std.BTreeMap.new()
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Call { continue }
+        let .Outside(full) = calls.meaning(i) else { continue }
+        let name = last_part(full)
+        let method = ""
+        for at in 0..VERBS.len() { if name == VERBS[at] { method = METHODS[at].clone() } }
+        if method == "" || full != "$RESOURCES.$name" { continue }
+        let .Some(term) = facts.references[i].term else { continue }
+        if term >= facts.terms.len() { continue }
+        let .Some(shape) = facts.terms[term].call else { continue }
+        if shape.type_arguments.len() != 1 { continue }
+        let type_ref = shape.type_arguments[0]
+        if type_ref >= facts.types.len() || facts.types[type_ref].sort != .Parameter { continue }
+        if facts.types[type_ref].name.len() != 1 { continue }
+        let .Some(holder) = function_around(facts, facts.references[i].source) else { continue }
+        let parameters = facts.declarations[holder].signature.type_parameters.view_of()
+        for position in 0..parameters.len() {
+            if parameters[position] != facts.types[type_ref].name[0] { continue }
+            let held = out.remove(holder) ?? []
+            held.push((term, position, method.clone()))
+            out.insert(holder, move held)
+        }
+    }
+    out
+}
+
+/// What each function of the file does with what it is handed, as far as another file may ask. The
+/// declarations that are proven to make an endpoint at each place that calls them are the answer.
+fn function_shares(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, mut out: Vec<(u64, aleph.core.Share)>,
+) -> std.BTreeSet<u64> {
+    let makers: std.BTreeSet<u64> = std.BTreeSet.new()
+    let made = made_of_parameters(facts, calls)
+    // By written type: the value that has it, as a parameter's.
+    let values: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for t in 0..facts.terms.len() {
+        if facts.terms[t].sort != .Typed { continue }
+        if facts.terms[t].type_ref is .Some(type_ref) && !values.contains(type_ref) { values.insert(type_ref, t) }
+    }
+    for d in 0..facts.declarations.len() {
+        if facts.declarations[d].kind != "kotlin.function" || d >= facts.shapes.len() || d >= calls.elements.len() {
+            continue
+        }
+        let element = calls.elements[d]
+        let value = route_builder(facts, calls, values, d)
+        if made.get_cloned(d) is .Some(found) {
+            let share: aleph.core.Share = .Unproven
+            if found.len() == 1 && value is .None {
+                let (term, position, method) = found[0].clone()
+                if within(around(facts, marks, calls, constants, term), d) is .Some(before) {
+                    share = .Makes { type_argument: position, word: method.clone(), around: before.clone() }
+                    let _ = makers.insert(d)
+                }
+            }
+            out.push((element, move share))
+        } else if value is .Some(taken) {
+            let share: aleph.core.Share = .Takes
+            if passed_on(facts, marks, calls, constants, d, taken) is .Some(before) {
+                share = .Passes { around: before.clone(), parameters: facts.shapes[d].parameters.len() }
+            }
+            out.push((element, move share))
+        }
+    }
+    makers
+}

@@ -82,6 +82,17 @@ public class Generate {
             "io.ktor.server.routing.RoutingCall", "io.ktor.server.application.ApplicationCall",
             "io.ktor.server.routing.RoutingRequest", "io.ktor.server.request.ApplicationRequest");
 
+    /**
+     * The names of functions that a framework follows, or reads around what it follows. Of these alone is
+     * told which package declares them and which receiver has them as a member, so that an import of all can
+     * be certain of one.
+     */
+    static final List<String> ASKED = List.of(
+            "accept", "application", "authenticate", "contentType", "delete", "embeddedServer", "get",
+            "handle", "head", "header", "host", "localPort", "method", "optionalParam", "options", "param",
+            "patch", "port", "post", "put", "rateLimit", "resource", "route", "routing", "testApplication",
+            "withTestApplication");
+
     /** The packages that a file commonly imports whole, whose types are listed. */
     static final List<String> DECLARING = List.of(
             "io.ktor.server.application",
@@ -89,6 +100,7 @@ public class Generate {
             "io.ktor.server.request",
             "io.ktor.server.response",
             "io.ktor.http",
+            "io.ktor.resources",
             "org.jetbrains.exposed.v1.core",
             "org.jetbrains.exposed.v1.r2dbc",
             "kotlinx.coroutines",
@@ -379,7 +391,9 @@ public class Generate {
         text = between(text, "quiet packages",
                 quiet(jars, union(packages, before), defaultNames(Files.readString(defaults))));
         text = between(text, "answers and declared types",
-                answers(receivers, earlierReceivers) + "\n" + declared(packages));
+                answers(receivers, earlierReceivers) + "\n" + declared(packages) + "\n"
+                        + functions(jars, List.of(
+                                functions(current), functions(older), members(receivers, earlierReceivers))));
         Files.writeString(libraries, text);
     }
 
@@ -753,6 +767,248 @@ public class Generate {
         return out.toString();
     }
 
+    // Reading what a facade of Kotlin says of its functions, in its `kotlin.Metadata`: the method names of a
+    // class file are those for Java, which may be others.
+
+    /**
+     * By package, the functions of `ASKED` that Kotlin code can call by the package's name: those written at
+     * the top of a file of it that are neither private nor internal. Every package with a class has a row.
+     */
+    static Map<String, TreeSet<String>> functions(List<Path> jars) throws IOException {
+        Map<String, TreeSet<String>> out = new TreeMap<>();
+        List<String> roots = List.of("io/ktor/", "org/jetbrains/exposed/", "kotlinx/");
+        for (Path jar : jars) {
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                for (String name : classes(jar, roots, false)) {
+                    String in = name.substring(0, Math.max(0, name.lastIndexOf('.')));
+                    if (in.contains(".internal")) continue;
+                    TreeSet<String> found = out.computeIfAbsent(in, key -> new TreeSet<>());
+                    ZipEntry entry = zip.getEntry(name.replace('.', '/') + ".class");
+                    found.addAll(topFunctions(zip.getInputStream(entry).readAllBytes()));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The members of each receiver that have a name of `ASKED`, in any version read. */
+    static Map<String, TreeSet<String>> members(Map<String, Members> receivers, Map<String, Members> earlier) {
+        Map<String, TreeSet<String>> out = new TreeMap<>();
+        receivers.forEach((name, members) -> {
+            TreeSet<String> names = new TreeSet<>(members.names());
+            Members before = name.startsWith("io.ktor.") ? earlier.get(BEFORE.getOrDefault(name, name)) : null;
+            if (before != null) names.addAll(before.names());
+            names.retainAll(ASKED);
+            out.put(name, names);
+        });
+        return out;
+    }
+
+    /**
+     * The functions of `ASKED` in one class file: none unless it is the facade of a file (kind 2) or a part
+     * of one that several files make (kind 5), whose metadata lists what is written at their top.
+     */
+    static List<String> topFunctions(byte[] bytes) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+        Pool pool = pool(in);
+        // The flags, the class and what it extends, then the interfaces.
+        in.skipNBytes(6);
+        in.skipNBytes(2L * in.readUnsignedShort());
+        // The fields and then the methods.
+        for (int list = 0; list < 2; list++) {
+            for (int left = in.readUnsignedShort(); left > 0; left--) {
+                in.skipNBytes(6);
+                for (int held = in.readUnsignedShort(); held > 0; held--) {
+                    in.skipNBytes(2);
+                    in.skipNBytes(in.readInt());
+                }
+            }
+        }
+        for (int held = in.readUnsignedShort(); held > 0; held--) {
+            String attribute = pool.texts()[in.readUnsignedShort()];
+            int length = in.readInt();
+            if (!attribute.equals("RuntimeVisibleAnnotations")) {
+                in.skipNBytes(length);
+                continue;
+            }
+            for (int left = in.readUnsignedShort(); left > 0; left--) {
+                String type = pool.texts()[in.readUnsignedShort()];
+                Map<String, Object> values = pairs(in, pool);
+                if (!type.equals("Lkotlin/Metadata;")) continue;
+                int kind = (Integer) values.get("k");
+                if (kind != 2 && kind != 5) return List.of();
+                return declaredIn((List<?>) values.get("d1"), (List<?>) values.get("d2"));
+            }
+        }
+        return List.of();
+    }
+
+    /** The values that one annotation gives, by their names. */
+    static Map<String, Object> pairs(DataInputStream in, Pool pool) throws IOException {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (int left = in.readUnsignedShort(); left > 0; left--) {
+            String name = pool.texts()[in.readUnsignedShort()];
+            out.put(name, value(in, pool));
+        }
+        return out;
+    }
+
+    /** A number, a text or a list; null for a value of another kind. */
+    static Object value(DataInputStream in, Pool pool) throws IOException {
+        int tag = in.readUnsignedByte();
+        switch (tag) {
+            case 'B', 'C', 'I', 'S', 'Z' -> {
+                return pool.numbers()[in.readUnsignedShort()];
+            }
+            case 's' -> {
+                return pool.texts()[in.readUnsignedShort()];
+            }
+            case 'D', 'F', 'J', 'c' -> in.skipNBytes(2);
+            case 'e' -> in.skipNBytes(4);
+            case '@' -> {
+                in.skipNBytes(2);
+                pairs(in, pool);
+            }
+            case '[' -> {
+                List<Object> out = new ArrayList<>();
+                for (int left = in.readUnsignedShort(); left > 0; left--) out.add(value(in, pool));
+                return out;
+            }
+            default -> throw new IOException("an annotation value of an unknown kind: " + tag);
+        }
+        return null;
+    }
+
+    /**
+     * The functions of `ASKED` that the two lists of a facade's metadata declare and that are public. `data`
+     * holds two messages of protobuf, the table of the texts and then the package; a function names itself by
+     * its place in that table, which leads to `strings`.
+     */
+    static List<String> declaredIn(List<?> data, List<?> strings) throws IOException {
+        StringBuilder joined = new StringBuilder();
+        for (Object one : data) joined.append((String) one);
+        // The marker of the encoding that every compiler since 1.4 writes: a byte in each character.
+        if (joined.isEmpty() || joined.charAt(0) != 0) throw new IOException("metadata in an encoding not read");
+        byte[] bytes = new byte[joined.length() - 1];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) joined.charAt(i + 1);
+        ByteArrayInputStream in = new ByteArrayInputStream(bytes);
+        byte[] table = in.readNBytes((int) varint(in));
+        List<Map<Integer, List<Object>>> records = new ArrayList<>();
+        for (Object one : message(table).getOrDefault(1, List.of())) {
+            Map<Integer, List<Object>> record = message((byte[]) one);
+            // One record can stand for several places after one another.
+            for (long left = number(record, 1, 1); left > 0; left--) records.add(record);
+        }
+        List<String> out = new ArrayList<>();
+        for (Object one : message(in.readAllBytes()).getOrDefault(3, List.of())) {
+            Map<Integer, List<Object>> function = message((byte[]) one);
+            // Public is 3 of the visibilities, which the flags hold above their first bit.
+            if (((number(function, 9, 6) >> 1) & 7) != 3) continue;
+            int at = (int) number(function, 2, 0);
+            Map<Integer, List<Object>> record = at < records.size() ? records.get(at) : Map.of();
+            // A text of its own, or one cut from another; no name of a function is made up in another way.
+            String name = record.containsKey(6)
+                    ? new String((byte[]) record.get(6).get(0), StandardCharsets.UTF_8)
+                    : (String) strings.get(at);
+            if (record.containsKey(3) || record.containsKey(4) || record.containsKey(5)) {
+                throw new IOException("the name of a function is written in a way that is not read: " + name);
+            }
+            if (ASKED.contains(name)) out.add(name);
+        }
+        return out;
+    }
+
+    static long varint(ByteArrayInputStream in) throws IOException {
+        long out = 0;
+        for (int shift = 0; shift < 64; shift += 7) {
+            int next = in.read();
+            if (next < 0) break;
+            out |= (long) (next & 0x7f) << shift;
+            if ((next & 0x80) == 0) return out;
+        }
+        throw new IOException("a number that does not end");
+    }
+
+    /** The fields of one message of protobuf, by their numbers: a number for each that is one, else its bytes. */
+    static Map<Integer, List<Object>> message(byte[] bytes) throws IOException {
+        Map<Integer, List<Object>> out = new LinkedHashMap<>();
+        ByteArrayInputStream in = new ByteArrayInputStream(bytes);
+        while (in.available() > 0) {
+            long key = varint(in);
+            Object value = switch ((int) (key & 7)) {
+                case 0 -> varint(in);
+                case 1 -> in.readNBytes(8);
+                case 2 -> in.readNBytes((int) varint(in));
+                case 5 -> in.readNBytes(4);
+                default -> throw new IOException("a field of an unknown kind");
+            };
+            out.computeIfAbsent((int) (key >>> 3), field -> new ArrayList<>()).add(value);
+        }
+        return out;
+    }
+
+    static long number(Map<Integer, List<Object>> message, int field, long absent) {
+        List<Object> found = message.get(field);
+        return found == null ? absent : (Long) found.get(found.size() - 1);
+    }
+
+    /**
+     * `rows` are the functions of the current version, those of the older one and the members of the
+     * receivers. A package that both versions have declares for sure what both declare.
+     */
+    static String functions(List<Jar> jars, List<Map<String, TreeSet<String>>> rows) throws IOException {
+        Map<String, TreeSet<String>> current = rows.get(0);
+        Map<String, TreeSet<String>> older = rows.get(1);
+        TreeSet<String> packages = new TreeSet<>(current.keySet());
+        packages.addAll(older.keySet());
+        // By what is had for sure and what only partly, the packages and types that have just that.
+        Map<List<String>, List<String>> same = new LinkedHashMap<>();
+        same.put(List.of("", ""), new ArrayList<>());
+        for (String name : packages) {
+            TreeSet<String> some = new TreeSet<>(current.getOrDefault(name, older.get(name)));
+            TreeSet<String> sure = new TreeSet<>(some);
+            if (older.containsKey(name)) {
+                some.addAll(older.get(name));
+                sure.retainAll(older.get(name));
+            }
+            some.removeAll(sure);
+            same.computeIfAbsent(List.of(String.join(" ", sure), String.join(" ", some)), key -> new ArrayList<>())
+                    .add(name);
+        }
+        rows.get(2).forEach((name, members) ->
+                same.computeIfAbsent(List.of(String.join(" ", members), ""), key -> new ArrayList<>()).add(name));
+
+        StringBuilder out = new StringBuilder();
+        out.append("/// The names of functions of which the rows of `declared_functions` tell.\n");
+        out.append("priv fn asked_functions() -> Vec<str> {\n    [\n");
+        for (String line : wrap(ASKED.stream().map(name -> '"' + name + "\",").toList(), 104)) {
+            out.append("        ").append(line).append('\n');
+        }
+        out.append("    ]\n}\n\n");
+        out.append("/// Which of them each package declares at its top, and which each receiver has as a member: a row for\n");
+        out.append("/// every one read, also one with none. Read from the metadata of the jars of Ktor ")
+                .append(versionOf(jars, "ktor-server-core-jvm", false))
+                .append(" and ")
+                .append(versionOf(jars, "ktor-server-core-jvm", true))
+                .append(",\n/// Exposed and the kotlinx libraries.\n");
+        out.append("priv fn declared_functions() -> Vec<aleph.core.DeclaredFunctions> {\n");
+        out.append("    let out: Vec<aleph.core.DeclaredFunctions> = []\n");
+        same.forEach((had, names) -> {
+            for (String line : wrap(names, 99)) {
+                out.append("    add_functions(\n        mut out, ")
+                        .append(list(words(had.get(0)), "        ")).append(", ")
+                        .append(list(words(had.get(1)), "        ")).append(",\n        \"")
+                        .append(line).append("\",\n    )\n");
+            }
+        });
+        out.append("    out\n}\n");
+        return out.toString();
+    }
+
+    static List<String> words(String line) {
+        return line.isEmpty() ? List.of() : List.of(line.split(" "));
+    }
+
     // Reading the jars of the frameworks, whose class files are read here: what may name a type is told
     // by the flags of the class file, and a class that a library of its own declares need not be there.
 
@@ -798,22 +1054,25 @@ public class Generate {
     /** A parameter list of one array, which a method with a vararg alone has. */
     static final Pattern ONE_ARRAY = Pattern.compile("\\(\\[+(?:L[^;]*;|[BCDFIJSZ])\\).*");
 
-    /** Null for a class that no source can name: one of a body, an anonymous or a written one. */
-    static ClassFile classFile(byte[] bytes) throws IOException {
-        DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+    /** The constants of a class file: its texts, and for a number or a class what it holds or names. */
+    record Pool(String[] texts, int[] numbers) {}
+
+    /** Reads a class file up to the end of its constants. */
+    static Pool pool(DataInputStream in) throws IOException {
         if (in.readInt() != 0xcafebabe) throw new IOException("not a class file");
         in.readInt();
         int count = in.readUnsignedShort();
         String[] texts = new String[count];
-        int[] classes = new int[count];
+        int[] numbers = new int[count];
         for (int i = 1; i < count; i++) {
             int tag = in.readUnsignedByte();
             switch (tag) {
                 case 1 -> texts[i] = in.readUTF();
-                case 7 -> classes[i] = in.readUnsignedShort();
+                case 3 -> numbers[i] = in.readInt();
+                case 7 -> numbers[i] = in.readUnsignedShort();
                 case 8, 16, 19, 20 -> in.skipNBytes(2);
                 case 15 -> in.skipNBytes(3);
-                case 3, 4, 9, 10, 11, 12, 17, 18 -> in.skipNBytes(4);
+                case 4, 9, 10, 11, 12, 17, 18 -> in.skipNBytes(4);
                 // A long or a double takes two places.
                 case 5, 6 -> {
                     in.skipNBytes(8);
@@ -822,6 +1081,15 @@ public class Generate {
                 default -> throw new IOException("a constant of an unknown kind: " + tag);
             }
         }
+        return new Pool(texts, numbers);
+    }
+
+    /** Null for a class that no source can name: one of a body, an anonymous or a written one. */
+    static ClassFile classFile(byte[] bytes) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+        Pool pool = pool(in);
+        String[] texts = pool.texts();
+        int[] classes = pool.numbers();
         int flags = in.readUnsignedShort();
         String name = texts[classes[in.readUnsignedShort()]];
         List<String> ups = new ArrayList<>();
