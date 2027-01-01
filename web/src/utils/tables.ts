@@ -144,8 +144,8 @@ export interface Findings {
   possiblyWritten: number;
   /** The package that reads the most tables of others. */
   reader?: { packageId: number; tables: number; possibly: number; declares: number };
-  /** The table that the most packages use. */
-  most?: { table: TableSummary; packages: number; possibly: number };
+  /** The table that the most packages use, where more than one does; [others] are as many packages' as it. */
+  most?: { table: TableSummary; packages: number; possibly: number; others: number };
   unused: TableSummary[];
 }
 
@@ -181,16 +181,18 @@ function topReader(tables: readonly TableSummary[], used: UsedBy, names: Map<num
   };
 }
 
+/** Nothing where no table is used by two packages: "the most" of one each says nothing. */
 function mostUsed(tables: readonly TableSummary[], used: UsedBy): Findings["most"] {
-  return tables
+  const found = tables
     .map((table) => {
       const all = [...(used.get(table.id)?.values() ?? [])];
       const packages = all.filter((counts) => counts.reading + counts.writing > 0).length;
       return { table, packages, possibly: all.length - packages };
     })
-    .filter((one) => one.packages > 0)
-    .sort((a, b) => b.packages - a.packages || a.table.id - b.table.id)
-    .at(0);
+    .filter((one) => one.packages > 1)
+    .sort((a, b) => b.packages - a.packages || a.table.id - b.table.id);
+  const top = found.at(0);
+  return top && { ...top, others: found.filter((one) => one.packages === top.packages).length - 1 };
 }
 
 export function findingsOf(tables: readonly TableSummary[], used: UsedBy, names: Map<number, Named>): Findings {

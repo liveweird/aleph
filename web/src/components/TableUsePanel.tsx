@@ -30,11 +30,31 @@ import TableName from "./TableName";
 import classes from "./Tables.module.css";
 import { AccessMark } from "./TableUseMark";
 
+/** What was looked at where no use was found: all the code, that outside tests, or only the uses of a cut list. */
+type Looked = "all" | "outsideTests" | "listed";
+
 /** What the heading of each access says: where some use is sure, where all are candidates, and where there is none. */
-const HEADINGS: Record<Access, { sure: ParseKeys; possible: ParseKeys; none: ParseKeys }> = {
-  READS: { sure: "tables.panel.readIn", possible: "tables.panel.possiblyReadIn", none: "tables.panel.notRead" },
-  WRITES: { sure: "tables.panel.writtenIn", possible: "tables.panel.possiblyWrittenIn", none: "tables.panel.notWritten" },
-};
+const HEADINGS = {
+  READS: {
+    declarations: "tables.panel.reading",
+    sure: "tables.panel.readIn",
+    possible: "tables.panel.possiblyReadIn",
+    none: { all: "tables.panel.notRead", outsideTests: "tables.panel.notReadOutsideTests", listed: "tables.panel.notReadListed" },
+  },
+  WRITES: {
+    declarations: "tables.panel.writing",
+    sure: "tables.panel.writtenIn",
+    possible: "tables.panel.possiblyWrittenIn",
+    none: {
+      all: "tables.panel.notWritten",
+      outsideTests: "tables.panel.notWrittenOutsideTests",
+      listed: "tables.panel.notWrittenListed",
+    },
+  },
+} as const satisfies Record<
+  Access,
+  { declarations: ParseKeys; sure: ParseKeys; possible: ParseKeys; none: Record<Looked, ParseKeys> }
+>;
 
 /** One declaration that uses the table: where in its file, how sure, and what the use rests on. */
 function Declaration({ use, onOpen }: { use: TableUse; onOpen: (elementId: number) => void }) {
@@ -88,7 +108,7 @@ function FileRow({
         <ActionIcon
           size="xs"
           aria-expanded={open}
-          aria-label={t("tables.panel.declarations", { file: revealHidden(name) })}
+          aria-label={t(HEADINGS[access].declarations, { file: revealHidden(name) })}
           onClick={() => setOpen(!open)}
         >
           {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
@@ -123,9 +143,11 @@ function AccessSection({
   own,
   most,
   names,
+  looked,
   onOpen,
 }: {
   access: Access;
+  looked: Looked;
   found: AccessUses;
   own: number;
   most: number;
@@ -141,12 +163,13 @@ function AccessSection({
     heading = t(words.sure, value(sureFiles));
     if (possibleFiles > 0) heading += `, ${t("tables.panel.more", value(possibleFiles))}`;
   } else {
-    heading = possibleFiles > 0 ? t(words.possible, value(possibleFiles)) : t(words.none);
+    heading = possibleFiles > 0 ? t(words.possible, value(possibleFiles)) : t(words.none[looked]);
   }
   return (
     <Stack gap={6}>
       <Group gap={6} wrap="nowrap">
-        <AccessMark access={access} hollow={sureFiles === 0} />
+        {/* A hollow mark means candidates, so where nothing is found there is none. */}
+        {packages.length > 0 && <AccessMark access={access} hollow={sureFiles === 0} />}
         <Title order={4} size="h6">
           {heading}
         </Title>
@@ -208,6 +231,8 @@ function Uses({
   }
   if (!data || !found) return <LoadingBlock />;
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  let looked: Looked = tests ? "all" : "outsideTests";
+  if (data.truncated) looked = "listed";
   return (
     <>
       {data.truncated && (
@@ -223,6 +248,7 @@ function Uses({
           own={table.packageId}
           most={found.most}
           names={found.names}
+          looked={looked}
           onOpen={onOpen}
         />
       ))}

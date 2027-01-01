@@ -85,7 +85,8 @@ describe("what is said above the picture", () => {
     expect(found).toMatchObject({ total: 5, read: 1, possiblyRead: 2, possiblyWritten: 1 });
     expect(found.written.map((one) => [one.table.id, one.by])).toEqual([[ITEMS, [2]]]);
     expect(found.reader).toEqual({ packageId: 3, tables: 1, possibly: 2, declares: 0 });
-    expect(found.most).toMatchObject({ packages: 2, possibly: 0, table: { id: CARTS } });
+    // Two tables are used by two packages each: the first by number is named, with how many share it.
+    expect(found.most).toMatchObject({ packages: 2, possibly: 0, others: 1, table: { id: CARTS } });
     expect(found.unused.map((one) => one.id)).toEqual([AUDIT]);
   });
 
@@ -95,10 +96,19 @@ describe("what is said above the picture", () => {
     expect(found.most).toBeUndefined();
   });
 
+  it("names no most used table where each is used by one package", () => {
+    expect(findingsOf(SHOP.tables, usedByTables([count(CARTS, 3, { reading: 1 })]), names).most).toBeUndefined();
+  });
+
   it("takes of two readers the one named first, and of two tables the one numbered first", () => {
     const found = findingsOf(
       SHOP.tables,
-      usedByTables([count(ITEMS, 3, { reading: 1 }), count(CARTS, 2, { reading: 1 })]),
+      usedByTables([
+        count(ITEMS, 3, { reading: 1 }),
+        count(ITEMS, 1, { reading: 1 }),
+        count(CARTS, 2, { reading: 1 }),
+        count(CARTS, 1, { reading: 1 }),
+      ]),
       names,
     );
     expect(found.reader?.packageId).toBe(2);

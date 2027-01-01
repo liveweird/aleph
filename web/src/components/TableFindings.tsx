@@ -54,11 +54,14 @@ export default function TableFindings({
   const packageName = (id: number) => <PackageName named={names.get(id)!} form="short" leadsTo={{ id, onOpen }} />;
   const apart = (number: number) => number > 0 && ` ${t("tables.find.candidates", { value: count(number) })}`;
   const { total, read, possiblyRead, written, possiblyWritten, reader, most, unused } = findings;
+  let readSaid = t("tables.find.readNone");
+  // "1 of 1 tables" is no sentence.
+  if (read > 0) readSaid = total === 1 ? t("tables.find.readOnly") : t("tables.find.read", { ...value(read), total: count(total) });
 
   return (
     <List size="sm" spacing={2} aria-label={t("tables.find.label")}>
       <List.Item>
-        {read === 0 ? t("tables.find.readNone") : t("tables.find.read", { ...value(read), total: count(total) })}
+        {readSaid}
         {apart(possiblyRead)}{" "}
         {written.length === 0 ? (
           t("tables.find.writtenNone")
@@ -94,17 +97,29 @@ export default function TableFindings({
             i18nKey="tables.find.reader"
             values={{ value: count(reader.tables) }}
             components={{ name: packageName(reader.packageId) }}
-          />{" "}
+          />
+          {/* What is possible belongs to the reading: after "It declares" it would count what is declared. */}
+          {apart(reader.possibly)}{" "}
           {reader.declares === 0
             ? t("tables.find.declaresNone")
             : t("tables.find.declares", { value: count(reader.declares) })}
-          {apart(reader.possibly)}
         </List.Item>
       )}
       {most && (
         <List.Item>
-          <Trans i18nKey="tables.find.used" values={{ value: count(most.packages) }} components={{ name: table(most.table) }} />
-          {apart(most.possibly)}
+          {most.others === 0 ? (
+            <>
+              <Trans i18nKey="tables.find.used" values={{ value: count(most.packages) }} components={{ name: table(most.table) }} />
+              {apart(most.possibly)}
+            </>
+          ) : (
+            <Trans
+              i18nKey="tables.find.usedTied"
+              count={most.others}
+              values={{ value: count(most.packages), others: count(most.others) }}
+              components={{ name: table(most.table) }}
+            />
+          )}
         </List.Item>
       )}
       {unused.length > 0 && (

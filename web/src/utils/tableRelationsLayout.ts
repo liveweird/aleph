@@ -1,7 +1,7 @@
 // Where everything in the picture of relations goes: the tables that only refer stand in a list by package on the left,
 // those that others refer to stand right of it, by how far their own references go.
-import type { TableSummary } from "../api/tables";
-import type { Link, TableGroup } from "./tables";
+import type { TableRelation, TableSummary } from "../api/tables";
+import { linksOf, unplaced, type Link, type TableGroup } from "./tables";
 
 const ROW = 18;
 const HEAD = 20;
@@ -47,8 +47,13 @@ export interface RelationPicture {
   headings: { packageId: number; y: number; width: number }[];
   nodes: RelationNode[];
   lines: RelationLine[];
-  /** The tables with no relation to another one. */
+  /* The tables with no line to another one stand under the picture, by why they have none; each by name. */
+  /** No relation names them. */
   lone: TableSummary[];
+  /** They refer to themselves alone. */
+  selves: TableSummary[];
+  /** Relations with no table to start from refer to them. */
+  unstarted: TableSummary[];
 }
 
 /** By table, the others it refers to or is referred to by. */
@@ -116,26 +121,42 @@ function across(columns: number, room: number | undefined) {
   return { box: part(ACROSS.box), between: part(ACROSS.between), gap: part(ACROSS.gap) };
 }
 
+/** The tables of [tables] that have no line, sorted by what the relations say of them. */
+function apart(tables: readonly TableSummary[], relations: readonly TableRelation[]) {
+  const named = new Set(relations.flatMap((one) => [one.fromTableId, one.toTableId, one.throughTableId]));
+  const fromNone = new Set(unplaced(relations).map((one) => one.toTableId));
+  const sorted = [...tables].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    lone: sorted.filter((table) => !named.has(table.id)),
+    selves: sorted.filter((table) => named.has(table.id) && !fromNone.has(table.id)),
+    unstarted: sorted.filter((table) => fromNone.has(table.id)),
+  };
+}
+
 /**
- * [groups] are the tables by package in the order they are listed in; [room] is the width there is for the picture,
- * which is as wide as it likes without one.
+ * [groups] are the tables by package in the order they are listed in, [holders] what is written after a name that two
+ * tables have; [room] is the width there is for the picture, which is as wide as it likes without one.
  */
 export function layoutRelations(
   groups: readonly TableGroup[],
-  links: readonly Link[],
+  relations: readonly TableRelation[],
+  holders: ReadonlyMap<number, string>,
   room?: number,
 ): RelationPicture {
   const tables = groups.flatMap((group) => group.tables);
-  const edges = pairs(links);
+  const edges = pairs(linksOf(relations));
   const to: Ends = new Map();
   const by: Ends = new Map();
   for (const edge of edges) {
     add(to, edge.from, edge.to);
     add(by, edge.to, edge.from);
   }
-  const lone = tables.filter((table) => !to.has(table.id) && !by.has(table.id)).sort((a, b) => a.name.localeCompare(b.name));
   const leaves = tables.filter((table) => to.has(table.id) && !by.has(table.id));
-  const longest = Math.min(LIST.most, Math.max(LIST.least, ...leaves.map((table) => table.name.length)));
+  const written = (table: TableSummary) => {
+    const holder = holders.get(table.id);
+    return table.name.length + (holder === undefined ? 0 : holder.length + " · ".length);
+  };
+  const longest = Math.min(LIST.most, Math.max(LIST.least, ...leaves.map(written)));
   const listWidth = 34 + Math.round(CHARACTER * longest);
 
   const nodes = new Map<number, RelationNode>();
@@ -213,6 +234,9 @@ export function layoutRelations(
       candidate,
       path: curve(nodes.get(from)!, nodes.get(target)!),
     })),
-    lone,
+    ...apart(
+      tables.filter((table) => !to.has(table.id) && !by.has(table.id)),
+      relations,
+    ),
   };
 }

@@ -50,7 +50,7 @@ test("the tables of a repository show who reads and writes each, and what is onl
   await expect(cells(page, "users").nth(0).locator("circle")).not.toHaveCSS("fill", "none");
 
   await expect(page.getByRole("list", { name: "What stands out" })).toContainText(
-    "1 of 5 tables is read outside the package that declares it. Only by candidates: 1 more.",
+    "1 of 5 tables is read outside the package that declares it. Possibly 1 more.",
   );
 });
 
@@ -141,7 +141,7 @@ test("the other picture shows which table refers to which, and a table with no r
   const drawn = page.getByRole("region", { name: "How the tables refer to each other" });
   await drawn.getByRole("listitem").getByRole("link", { name: "archive", exact: true }).click();
   await expect(chosen(page, "archive")).toBeVisible();
-  await expect(section(page, "No code that Aleph sees reads it")).toBeVisible();
+  await expect(section(page, "No code outside tests that Aleph sees reads it")).toBeVisible();
   expect(address(page).get("view")).toBe("relations");
 });
 

@@ -227,14 +227,17 @@ export default function RepositoryTablesView({
 
   const tables = useQuery({
     queryKey: ["revisions", revision.id, "tables", tests],
-    queryFn: () => getTables(revision.id, tests),
+    // The answer says what it counted: while another is loading, the words must be those of the one on screen.
+    queryFn: async () => ({ answer: await getTables(revision.id, tests), counted: tests }),
     enabled: indexed === true,
     // The picture stays while it is counted again, never across revisions.
     placeholderData: (previous, query) => (query?.queryKey[1] === revision.id ? previous : undefined),
   });
   useRevisionGone(facts.error);
   useRevisionGone(tables.error);
-  const { data, isPlaceholderData: stale } = tables;
+  const { isPlaceholderData: stale } = tables;
+  const data = tables.data?.answer;
+  const counted = tables.data?.counted ?? tests;
   const failure = facts.error ?? kindsError ?? tables.error;
 
   const body = () => {
@@ -245,11 +248,31 @@ export default function RepositoryTablesView({
         </Alert>
       );
     }
-    if (!data || !plugins) return failure ? null : <LoadingBlock mih={200} />;
+    // Until an answer says there is no table, the choices stand; "Count tests too" stays even then, and after a failure,
+    // since it is kept on the device and would else be out of reach.
+    const some = data?.totalTables !== 0;
+    let answer: ReactNode = failure ? null : <LoadingBlock mih={200} />;
+    if (data && plugins) {
+      answer =
+        data.totalTables === 0 ? (
+          <NoTables plugins={plugins} tests={counted} />
+        ) : (
+          <Box opacity={stale ? STALE_OPACITY : undefined}>
+            <Answer
+              data={data}
+              revisionId={revision.id}
+              address={address}
+              tests={counted}
+              unread={facts.data?.files.withoutReferences ?? 0}
+              onOpen={selection.open}
+            />
+          </Box>
+        );
+    }
     return (
       <Stack gap="sm">
         <Group gap="8px 24px">
-          {data.totalTables > 0 && (
+          {some && (
             <SegmentedControl
               size="xs"
               aria-label={t("tables.view.label")}
@@ -261,7 +284,7 @@ export default function RepositoryTablesView({
               ]}
             />
           )}
-          {data.totalTables > 0 && address.view === "use" && (
+          {some && address.view === "use" && (
             <Switch
               size="xs"
               label={t("tables.outside")}
@@ -271,20 +294,7 @@ export default function RepositoryTablesView({
           )}
           <Switch size="xs" label={t("tables.tests")} checked={tests} onChange={(event) => setTests(event.currentTarget.checked)} />
         </Group>
-        {data.totalTables === 0 ? (
-          <NoTables plugins={plugins} tests={tests} />
-        ) : (
-          <Box opacity={stale ? STALE_OPACITY : undefined}>
-            <Answer
-              data={data}
-              revisionId={revision.id}
-              address={address}
-              tests={tests}
-              unread={facts.data?.files.withoutReferences ?? 0}
-              onOpen={selection.open}
-            />
-          </Box>
-        )}
+        {answer}
       </Stack>
     );
   };

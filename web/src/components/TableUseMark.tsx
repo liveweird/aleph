@@ -2,7 +2,7 @@ import { possibleOf, sureOf, type Access, type Counts } from "../utils/tables";
 import classes from "./Tables.module.css";
 
 /** As wide as a mark gets. */
-const LARGEST = 16;
+const LARGEST = 15;
 /** A mark grows with the declarations behind it, by the square root, so that a few already show. */
 const sizeOf = (declarations: number) => Math.min(LARGEST, 5 + 2.6 * Math.sqrt(declarations));
 
@@ -28,14 +28,14 @@ export function AccessMark({ access, hollow = false }: { access: Access; hollow?
 }
 
 const PLACES: { access: Access; x: number }[] = [
-  { access: "READS", x: 9 },
-  { access: "WRITES", x: 27 },
+  { access: "READS", x: 8 },
+  { access: "WRITES", x: 24 },
 ];
 
 /** What one cell shows: reads on the left and writes on the right, each as large as its declarations are many. */
 export default function TableUseMark({ counts }: { counts: Counts }) {
   return (
-    <svg width={36} height={20} aria-hidden="true" className={classes.marks}>
+    <svg width={32} height={20} aria-hidden="true" className={classes.marks}>
       {PLACES.map(({ access, x }) => {
         const sure = sureOf(counts, access);
         const all = sure + possibleOf(counts, access);

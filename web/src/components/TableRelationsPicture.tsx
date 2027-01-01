@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from "react";
 import { Box, Group, Stack, Text, Title } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { useTranslation } from "react-i18next";
-import type { TableRelation } from "../api/tables";
+import type { TableRelation, TableSummary } from "../api/tables";
 import { useOneTabStop } from "../hooks/useOneTabStop";
 import { isArrow, nextPlace } from "../utils/codeMapLayout";
 import type { Named } from "../utils/fileGroups";
@@ -10,7 +10,7 @@ import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import { certaintyDash } from "../utils/graphStyles";
 import { layoutRelations, type RelationNode } from "../utils/tableRelationsLayout";
-import { linksOf, unplaced, type TableGroup } from "../utils/tables";
+import { unplaced, type TableGroup } from "../utils/tables";
 import PackageName from "./PackageName";
 import TableName from "./TableName";
 import classes from "./Tables.module.css";
@@ -51,8 +51,8 @@ export default function TableRelationsPicture({
   // The picture is narrowed to the width it has, and scrolls only where that is not enough.
   const { ref: frame, width: room } = useElementSize();
   const picture = useMemo(
-    () => layoutRelations(groups, linksOf(relations), room > 0 ? room : undefined),
-    [groups, relations, room],
+    () => layoutRelations(groups, relations, holders, room > 0 ? room : undefined),
+    [groups, relations, holders, room],
   );
   const [pointed, setPointed] = useState<number>();
   const { root, onFocus } = useOneTabStop();
@@ -83,7 +83,11 @@ export default function TableRelationsPicture({
       key={one.id}
       className={`${classes.node} ${one.hub ? classes.hub : classes.leaf}`}
       style={at(one)}
-      title={revealHidden(one.table.name)}
+      // The whole name, and what tells it from another of its name, where a box cuts them.
+      title={[one.table.name, holders.get(one.id)]
+        .filter((part) => part !== undefined)
+        .map(revealHidden)
+        .join(" · ")}
       data-table={one.id}
       data-on={one.id === lit || undefined}
       data-off={(lit !== undefined && !near.has(one.id)) || undefined}
@@ -109,6 +113,23 @@ export default function TableRelationsPicture({
       )}
     </div>
   );
+
+  /** Tables that have no line, so that each is still named and can be chosen; nothing where there is none. */
+  const listed = (title: string, tables: TableSummary[]) =>
+    tables.length > 0 && (
+      <Stack gap={4}>
+        <Title order={4} size="h6">
+          {title}
+        </Title>
+        <Group component="ul" gap="2px 12px" p={0} m={0} style={{ listStyle: "none" }}>
+          {tables.map((table) => (
+            <li key={table.id}>
+              <TableName table={table} holder={holders.get(table.id)} onOpen={onChoose} current={table.id === chosenId} size="xs" />
+            </li>
+          ))}
+        </Group>
+      </Stack>
+    );
 
   return (
     <Stack gap="sm">
@@ -156,20 +177,9 @@ export default function TableRelationsPicture({
           </div>
         </Box>
       )}
-      {picture.lone.length > 0 && (
-        <Stack gap={4}>
-          <Title order={4} size="h6">
-            {t("tables.relations.lone", { value: count(picture.lone.length) })}
-          </Title>
-          <Group component="ul" gap="2px 12px" p={0} m={0} style={{ listStyle: "none" }}>
-            {picture.lone.map((table) => (
-              <li key={table.id}>
-                <TableName table={table} holder={holders.get(table.id)} onOpen={onChoose} current={table.id === chosenId} size="xs" />
-              </li>
-            ))}
-          </Group>
-        </Stack>
-      )}
+      {listed(t("tables.relations.lone", { value: count(picture.lone.length) }), picture.lone)}
+      {listed(t("tables.relations.selves", { value: count(picture.selves.length) }), picture.selves)}
+      {listed(t("tables.relations.unstarted", { value: count(picture.unstarted.length) }), picture.unstarted)}
       <Text size="xs" c="dimmed">
         {t("tables.relations.note")}
         {without > 0 && ` ${t("tables.relations.unplaced", { value: count(without) })}`}

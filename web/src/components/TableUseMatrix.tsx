@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Box, Group, Pagination, Stack, Table, Text, VisuallyHidden } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import {
   columnPage,
   matrixMove,
   summed,
+  type ColumnPage,
   type Counts,
   type MatrixAxis,
   type TableGroup,
@@ -24,30 +25,88 @@ import TableName from "./TableName";
 import classes from "./Tables.module.css";
 import TableUseMark from "./TableUseMark";
 
+type Words = ReturnType<typeof useUseWords>;
+
 /** One cell: the marks, the words for them, and both numbers in its hint. */
 function Cell({
   counts,
   own = false,
   table,
   where,
+  also,
+  words,
   className,
 }: {
   counts: Counts | undefined;
   own?: boolean;
   table: string;
   where: string;
+  /** What is said after the numbers. */
+  also?: string;
+  words: Words;
   className?: string;
 }) {
-  const words = useUseWords();
-  if (!counts) return <Table.Td data-own={own || undefined} className={className} />;
-  const said = words(counts);
+  if (!counts) return <td data-own={own || undefined} className={className} />;
+  const said = also === undefined ? words(counts) : `${words(counts)}, ${also}`;
   return (
-    <Table.Td data-own={own || undefined} className={className} title={`${table}\n${where}: ${said}`}>
+    <td data-own={own || undefined} className={className} title={`${table}\n${where}: ${said}`}>
       <TableUseMark counts={counts} />
       <VisuallyHidden>{said}</VisuallyHidden>
-    </Table.Td>
+    </td>
   );
 }
+
+/**
+ * The cells of one table's row. They are memoised, and plain cells rather than the library's, which all draw again with
+ * their table: choosing a table draws the matrix again, and thousands of cells must not go with it.
+ */
+const Cells = memo(function Cells({
+  table,
+  uses,
+  page,
+  names,
+  words,
+  others,
+  ownAmong,
+}: {
+  table: TableSummary;
+  uses: Map<number, Counts> | undefined;
+  page: ColumnPage;
+  names: Map<number, Named>;
+  words: Words;
+  /** The head of the column of the rest. */
+  others: string;
+  ownAmong: string;
+}) {
+  const name = revealHidden(table.name);
+  // On another page, the table's own package is summed with the others: that sum is not all from outside.
+  const own = page.hidden.includes(table.packageId);
+  return (
+    <>
+      {page.shown.map((id) => (
+        <Cell
+          key={id}
+          counts={uses?.get(id)}
+          own={id === table.packageId}
+          table={name}
+          where={packageText(names.get(id)!, "full")}
+          words={words}
+        />
+      ))}
+      {page.pages > 1 && (
+        <Cell
+          counts={summed(page.hidden.flatMap((id) => uses?.get(id) ?? []))}
+          own={own}
+          also={own && uses?.has(table.packageId) ? ownAmong : undefined}
+          table={name}
+          where={others}
+          words={words}
+          className={classes.rest}
+        />
+      )}
+    </>
+  );
+});
 
 /**
  * Who uses the tables: a row for each table, under the package that declares it, and a column for each package that uses
@@ -83,6 +142,7 @@ export default function TableUseMatrix({
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const [asked, setAsked] = useState(1);
   const page = useMemo(() => columnPage(columns, asked), [columns, asked]);
+  const words = useUseWords();
   const { root, onFocus } = useOneTabStop();
   // With room for every column the page scrolls, not a region of its own that hides most of the rows.
   const { ref: frame, width } = useElementSize<HTMLDivElement>();
@@ -106,14 +166,15 @@ export default function TableUseMatrix({
     });
     if (!next) return;
     event.preventDefault();
-    places[next.axis][next.index].focus();
+    const name = places[next.axis][next.index];
+    name.focus();
+    // Focusing leaves a name where it is if it is inside the region at all, under the column of the rest included.
+    // Asked for here and not on every focus, which would move a name from under the pointer that presses it.
+    name.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
 
   const row = (table: TableSummary) => {
-    const uses = used.get(table.id);
     const chosen = table.id === chosenId;
-    const name = revealHidden(table.name);
-    const hidden = summed(page.hidden.flatMap((id) => uses?.get(id) ?? []));
     return (
       <Table.Tr key={table.id} data-chosen={chosen || undefined}>
         <Table.Th scope="row" data-axis="row">
@@ -125,10 +186,15 @@ export default function TableUseMatrix({
             place={`table ${table.id}`}
           />
         </Table.Th>
-        {page.shown.map((id) => (
-          <Cell key={id} counts={uses?.get(id)} own={id === table.packageId} table={name} where={text(id)} />
-        ))}
-        {page.pages > 1 && <Cell counts={hidden} table={name} where={others} className={classes.rest} />}
+        <Cells
+          table={table}
+          uses={used.get(table.id)}
+          page={page}
+          names={names}
+          words={words}
+          others={others}
+          ownAmong={t("tables.matrix.ownAmong")}
+        />
       </Table.Tr>
     );
   };
@@ -202,9 +268,9 @@ export default function TableUseMatrix({
                   />
                 </Table.Th>
                 {page.shown.map((id) => (
-                  <Table.Td key={id} />
+                  <td key={id} />
                 ))}
-                {page.pages > 1 && <Table.Td className={classes.rest} />}
+                {page.pages > 1 && <td className={classes.rest} />}
               </Table.Tr>
               {group.tables.map(row)}
             </Table.Tbody>
