@@ -127,6 +127,11 @@ struct Work {
     /// By name, the members of types and the extensions; made when first asked.
     declarers: std.BTreeMap<str, Vec<u64>>,
     has_declarers: bool,
+    /// By the last part of a written supertype, the declarations that write it; made when first asked.
+    by_supertype: std.BTreeMap<str, Vec<u64>>,
+    has_by_supertype: bool,
+    /// By declaration, what is below it by those names, sorted; for every file.
+    below: std.BTreeMap<u64, Vec<u64>>,
     /// What is being worked out, to end a circle.
     busy: std.BTreeSet<str>,
     depth: u64,
@@ -146,6 +151,8 @@ struct Work {
     guessed: bool,
     /// The frame of the name being looked up, whose types decide what it sees; none for an import.
     site: Option<u64>,
+    /// The file being resolved, where its package has code that is not read.
+    unread: Option<u64>,
 }
 
 priv fn new_work() -> Work {
@@ -154,8 +161,9 @@ priv fn new_work() -> Work {
         passing: std.BTreeMap.new(), signature_passing: std.BTreeMap.new(),
         own_terms: 0, written: std.BTreeMap.new(), values: std.BTreeMap.new(), direct: std.BTreeMap.new(),
         supertypes: std.BTreeMap.new(), outward: std.BTreeMap.new(), declarers: std.BTreeMap.new(), has_declarers: false,
+        by_supertype: std.BTreeMap.new(), has_by_supertype: false, below: std.BTreeMap.new(),
         busy: std.BTreeSet.new(), depth: 0, peak: 0, cut: false, steps: 0, limit: REFERENCE_STEPS, left: FILE_STEPS,
-        doubted: false, guessed: false, site: .None,
+        doubted: false, guessed: false, site: .None, unread: .None,
     }
 }
 
@@ -237,6 +245,7 @@ fn Work.leave(mut w: Work) {
 fn Work.start_file(mut w: Work, references: u64, own_terms: u64) {
     w.left = FILE_STEPS + FILE_STEPS_EACH * references
     w.own_terms = own_terms
+    w.unread = .None
     w.terms.clear()
     w.passing.clear()
     w.written.clear()
@@ -1147,6 +1156,7 @@ priv fn call_of(t: Table, at: u64) -> Call {
         call.from_below = shape.from_below
     }
     call.in_bodies = t.terms[at].in_bodies.clone()
+    call.in_loose_function = t.terms[at].in_loose_function
     call
 }
 

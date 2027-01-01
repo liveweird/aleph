@@ -13,7 +13,7 @@ class KHeroRepository : PanacheRepository<KHero> {
         this.deleteAll()
     }
 
-    // With nothing before it, a call of Kotlin is linked to nothing.
+    // With nothing before it, the call is still the repository's own.
     fun bare() {
         deleteById(1L)
     }

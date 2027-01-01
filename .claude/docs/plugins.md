@@ -720,6 +720,28 @@ reached through a local that is assigned again. Places are compared by their tex
 branch also doubts what stands after the branch. No other contract than that of `assertIs` is read: after a call of one,
 the member of the written type is still named as certain.
 
+**What a type takes over from outside (Kotlin).** A name that a type of the program does not declare, while it takes
+something over from outside, is inside the type (`Container`): `orders.save(x)` of `interface Orders : JpaRepository<..>`.
+It is not claimed where the value may be a narrower type that has the name: a type below declares it, or a contract does
+that shares a type below with the written one. Which types are below is told by the names that supertypes are written
+with, renamed imports and aliases included, so that two types of one name count as one; past 256 of them nothing is
+claimed. A declaration that the calling file cannot see (private elsewhere, of test code) stands against nothing.
+
+*A call with no receiver* that leads to nothing in the program is inside the one value around that takes something over
+from outside, as with `this.` before it. Kotlin asks the receivers from the inside out, so it is claimed only where
+exactly one of them may answer and every other is known not to. It is left unresolved
+
+- in a function passed where nothing shows its receiver (`transaction { find(..) }`), and in one that no call is given;
+- where two values around take something over, as an entity and its companion do, and in what stands inside such a class
+  and is not `inner`;
+- where a declaration around has context receivers, or a type around declares an extension of the name;
+- where the file's package has code that is not read, as a generator's: the file writes a type by a single name that
+  nothing explains, which also holds for a type of Java or Kotlin that the platform does not list (`StringBuffer`). So is
+  a call that is given nothing but a function after it (`helloReply { .. }`);
+- for a name in capitals, one that every value has, and one the language writes into the type.
+
+*A call on the name of a class* (`Hero.findById(1)`) is inside its companion where that takes something over from outside.
+
 `super<B>` is looked up in `B`, and `super@Outer` above the type so named. The receivers of the functions written in a
 signature's expression are kept for other files, so it is typed there as in its own.
 
@@ -1828,9 +1850,8 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 - a table that is reached by a property (`findByOwner_Name`), the tables of subclasses, and a named query that has the
   name of the method;
 - a method reference (`forEach(repo::save)`), and Kotlin's `findByIdOrNull`;
-- **in Kotlin** a call of a name that another interface of the program declares as well (`save` of a port): the platform
-  does not link it, since a value may turn out to be more than it is written as (see "What fits badly"). An inherited
-  member that is called with no receiver inside the repository gives no row either;
+- **in Kotlin** what the platform does not link ("What a type takes over from outside"): a name that an interface declares
+  which shares a type below with the repository, and a call with no receiver where another may answer;
 - the repositories of other modules of Spring Data, whose entities have no table.
 
 ### Repositories and entities of Panache: `quarkus`, shipped, on `java` and `kotlin`
@@ -1846,6 +1867,8 @@ Which code reads and writes a table through Panache. The rules of "Repositories:
 - **A repository** is a class, or an object of Kotlin, that takes over `PanacheRepository` or `PanacheRepositoryBase`, written there
   itself, with a class of the program as the first type argument. Its own methods are no queries by their names: the
   calls inside them give the rows, bare or after `this.`, as those from other classes do.
+- **A companion** in Kotlin that takes over `PanacheCompanion` or `PanacheCompanionBase` is the repository of the entity
+  that it names: `Hero.findById(1)`, `Hero.deleteAll()`. `Hero.persist(x)` is possible.
 - **An entity** that takes over `PanacheEntity` or `PanacheEntityBase` is its own repository: `Hero.find(..)`,
   `hero.persist()`. `Hero.persist(x)` is possible, since it takes any object.
 - **Which packages:** `io.quarkus.hibernate.orm.panache`, its `kotlin`, and `io.quarkus.hibernate.reactive.panache`. That of
@@ -1874,8 +1897,9 @@ fragment names is not told.
 
 **What is not told**, each without a word:
 
-- **in Kotlin** a call with no receiver inside the repository (`fun byName(n: String) = find("name", n)`), and every call
-  on the name of an entity (`Hero.findById(1)`, `PanacheCompanion`): the platform links neither;
+- **in Kotlin** a call with no receiver inside a companion of an entity that takes over `PanacheEntity`, and inside such
+  an entity (`companion object : PanacheCompanion<Hero> { fun byName(n: String) = find("name", n) }`): both may answer,
+  and nothing tells the platform which members each has. With `this.` before it the row is there;
 - types that are imported with their whole package (`import io.quarkus.hibernate.orm.panache.*`);
 - a class of the program between the repository and Panache, a type below a repository or an entity, an entity that is
   mapped to no table, also where the text is a whole statement on another;
@@ -2074,7 +2098,7 @@ Its two kinds of settings are older than `appsettings`, which reads those files:
 | Kotlin operator calls (`a + b`, `a[i]`, `by`, `for`, destructuring) | none | Nothing | The function behind them is invisible in syntax |
 | Kotlin members of implicit supertypes (`name` of an enum entry, `toString` called bare) | none | An unresolved name | The supertype is not written |
 | Kotlin generic member inherited from a generic supertype | the written type | An unresolved receiver | Only the receiver's own type arguments are applied |
-| Kotlin smart casts beyond `is` and `as` in one branch, and contracts | none | A candidate or an unresolved member, never `Container` where the repository declares the name below | Flow typing is the compiler's |
+| Kotlin smart casts beyond `is` and `as` in one branch, and contracts | none | A candidate or an unresolved member, never `Container` where a type below declares the name; of a cast by a contract to an interface that shares no type with the written one, `Container` of the written one | Flow typing is the compiler's |
 | Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |

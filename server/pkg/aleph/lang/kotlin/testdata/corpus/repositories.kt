@@ -11,7 +11,7 @@ class Ticket
 interface TicketRepository : JpaRepository<Ticket, Long> {
     fun clean() {
         this.deleteAllInBatch()
-        // With nothing before it, a call of Kotlin is linked to nothing.
+        // With nothing before it, the call is still the repository's own.
         deleteAll()
     }
 }
@@ -35,7 +35,7 @@ class TicketService(private val tickets: TicketRepository) {
         apps.findAllById(listOf(1L))
     }
 
-    // Another interface declares `save`, which may be the one meant after a check of the type.
+    // Another interface declares `save`; nothing here is both that and this repository.
     fun shadowed(ticket: Ticket) {
         tickets.save(ticket)
     }

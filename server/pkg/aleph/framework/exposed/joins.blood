@@ -37,12 +37,16 @@ pub struct Exposed {
     priv tables: std.BTreeMap<u64, u64>,
     /// The table of the object that holds each property, for the properties of the objects above.
     priv columns: std.BTreeMap<u64, u64>,
+    /// What elements of the repository declare under a name that refers to a table, as
+    /// `<element> <name>`.
+    priv declared: std.BTreeSet<str>,
 }
 
 pub fn Exposed.new(kind: str) -> Exposed {
     Exposed {
         kind: kind.clone(), own: 0, functions: std.BTreeSet.new(), types: std.BTreeSet.new(), objects: std.BTreeSet.new(), tables: std.BTreeMap.new(),
         columns: std.BTreeMap.new(),
+        declared: std.BTreeSet.new(),
     }
 }
 
@@ -54,8 +58,12 @@ pub fn Exposed.prepare(mut e: Exposed, elements: [aleph.core.Element]) {
     e.objects = std.BTreeSet.new()
     e.tables = std.BTreeMap.new()
     e.columns = std.BTreeMap.new()
+    e.declared = std.BTreeSet.new()
     for i in 0..elements.len() {
         if elements[i].kind == "kotlin.object" { let _ = e.objects.insert(i) }
+        if is_referring(elements[i].name) {
+            if elements[i].parent is .Some(holder) { let _ = e.declared.insert("$holder ${elements[i].name}") }
+        }
         if elements[i].kind != TABLE { continue }
         if elements[i].parent is .Some(holder) { e.tables.insert(holder, i) }
     }
@@ -179,7 +187,11 @@ priv fn Exposed.sureness(
     let term = facts.references[r].term?
     let is_plain = facts.terms[term].of is .None
     let home = home_of(facts, below, term)
-    if links.len() > 0 {
+    // A call with nothing before it that the platform only puts inside what declares nothing of the name
+    // is declared by nothing of the program, as one that leads nowhere is.
+    let only_inside = is_plain && links.len() == 1 && links[0].certainty == .Container
+        && !e.declared.contains("${links[0].target} ${facts.references[r].name}")
+    if links.len() > 0 && !only_inside {
         let exact = true
         for link in links {
             if !e.functions.contains(link.target) { return .None }
@@ -188,9 +200,11 @@ priv fn Exposed.sureness(
         return .Some(if exact || (is_plain && home is .Inside) { .Exact } else { .Candidate })
     }
     if home is .Outside || is_plain == (facts.references[r].name == "references") { return .None }
-    let reason = (resolved.outcomes.get_cloned(r)?).reason?
-    // The type of what stands before the name is not known, and a member of that type would come first.
-    if !(reason == .NotFound || (!is_plain && reason == .ReceiverUnknown)) { return .None }
+    if !only_inside {
+        let reason = (resolved.outcomes.get_cloned(r)?).reason?
+        // The type of what stands before the name is not known, and a member of that type would come first.
+        if !(reason == .NotFound || (!is_plain && reason == .ReceiverUnknown)) { return .None }
+    }
     .Some(if is_plain && home is .Inside { .Exact } else { .Candidate })
 }
 

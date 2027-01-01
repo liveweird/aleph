@@ -8,6 +8,8 @@ const MAX_CHAIN: u64 = 64
 const MAX_SUPERTYPES: u64 = 64
 /// Declarations of one name that are looked through for one below a type; more are taken to have one.
 const MAX_DECLARERS: u64 = 64
+/// Declarations below a type that are followed; of more, not all are known.
+const MAX_BELOW: u64 = 256
 
 /// What a name was found to mean.
 struct Hit {
@@ -103,6 +105,8 @@ priv struct Call {
     meant: aleph.core.Meant = .Any,
     /// Made by what takes the created type over (`CallShape.from_below`).
     from_below: bool = false,
+    /// Written inside a function that no call is given (`Term.in_loose_function`).
+    in_loose_function: bool = false,
 }
 
 priv fn any_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true } }
@@ -1699,9 +1703,122 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         return found
     }
     let given = library_call(t, mut w, file, name)
-    if is_empty(given) { return if g.refused.len() > 0 { settled(g) } else { given } }
+    if is_empty(given) {
+        if g.refused.len() > 0 { return settled(g) }
+        // Nothing declares the name and no import gives it: a value around may have taken it over. An
+        // extension of the name, which may be for a receiver that cannot be told, is what may be meant.
+        if places.len() == 0 {
+            if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) { return found_inside(holder) }
+        }
+        return given
+    }
     if g.refused.len() > 0 { given.sure = false }
     given
+}
+
+/// Whether the file writes a type by a single name that nothing explains: code of its package is not
+/// read, as what a tool generates, and a function of it may be what a bare call means. `first` is where
+/// the written types of the file start. Each is looked up on steps of its own, which nothing pays.
+priv fn writes_unread_type(t: Table, mut w: Work, file: u64, first: u64) -> bool {
+    for at in first..t.types.len() {
+        if t.types[at].sort != .Named || t.types[at].name.len() != 1 { continue }
+        // What is imported is meant, also where the import names nothing.
+        if t.files[file].imports.contains(t.types[at].name[0]) { continue }
+        w.start_reference()
+        if is_empty(type_name(t, mut w, t.types[at].name, t.types[at].scope)) { return true }
+    }
+    false
+}
+
+/// The one type around a bare call whose value may have taken the name over from outside, where
+/// every other receiver is known not to have it. The call is then inside that type, as `this.name()`
+/// is. Nothing is claimed where two could have it, where a receiver cannot be told, or where the
+/// package has code that is not read.
+priv fn taken_over_bare(
+    t: Table, mut w: Work, around: Implicit, name: str, call: Call, frame: u64, file: u64,
+) -> Option<u64> {
+    if call.is_reference || capitalized(name) || w.doubted || w.guessed { return .None }
+    // A function that no call is given may receive a value that nothing shows.
+    if call.in_loose_function { return .None }
+    // `name { .. }` is how what is generated to build a value is called.
+    if call.has_lambda && call.count == 1 { return .None }
+    if from_any(t, file, name) is .Some(_) || is_given_context(t, frame) { return .None }
+    let holders: Vec<u64> = []
+    for i in 0..around.receivers.len() {
+        if !w.spend(1) { return .None }
+        let one = around.receivers[i]
+        if one.offers == .Hidden { return .None }
+        if one.offers == .Outside {
+            let .Some(ty) = one.ty else { return .None }
+            if !silent(t, mut w, file, ty, name) { return .None }
+        } else if one.offers == .Members {
+            if !may_answer(t, mut w, one.holder, name, file, mut holders) { return .None }
+        } else if !statics_may_answer(t, mut w, around, one.holder, name, file, mut holders) {
+            return .None
+        }
+    }
+    // Asked last, so that the steps of a call do not depend on which file is being resolved.
+    if holders.len() != 1 || w.unread == .Some(file) { return .None }
+    .Some(holders[0])
+}
+
+/// Whether some declaration around is given something that its calls do not write.
+priv fn is_given_context(t: Table, frame: u64) -> bool {
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return false }
+        if f >= t.frames.len() { break }
+        if t.frames[f].symbol is .Some(s) {
+            if t.symbols[s].has_context { return true }
+        }
+        at = t.frames[f].parent
+    }
+    true
+}
+
+/// False where a value of the type may have the name and that cannot be claimed. A type that takes
+/// it over from outside is kept among the holders.
+priv fn may_answer(t: Table, mut w: Work, h: u64, name: str, file: u64, mut holders: Vec<u64>) -> bool {
+    if generates(t, h, name) { return false }
+    // A member that is an extension may be what is called, for a receiver further out.
+    if !is_empty(member_hit(t, mut w, h, name, file, .Extensions, any_call())) { return false }
+    if t.mixed && (is_made(t, mut w, h) || may_be_unseen(t, mut w, h, name, true, file)) { return false }
+    let above = ancestry(t, mut w, h)
+    if above.unclear { return false }
+    if !above.outside { return true }
+    // An object is its own value: no check can show it to be more.
+    let sort: Sort = if t.symbols[h].is_singleton { .Static } else { .Instance }
+    if !lands_inside(t, mut w, h, sort, name, file) { return false }
+    if !holders.contains(h) { holders.push(h) }
+    true
+}
+
+/// The same for what the name of a type around brings into scope: the companions of it and of what
+/// it takes over. A type whose values are out of reach and that takes something over from outside
+/// may bring in what is not known.
+priv fn statics_may_answer(
+    t: Table, mut w: Work, around: Implicit, of: u64, name: str, file: u64, mut holders: Vec<u64>,
+) -> bool {
+    let above = ancestry(t, mut w, of)
+    if above.unclear { return false }
+    if above.outside && !has_value_around(around, of) { return false }
+    // What the language writes into the type is reached from what is inside its name too.
+    if generates(t, of, name) { return false }
+    let places: Vec<u64> = [of]
+    for up in above.ids { places.push(up) }
+    for place in places {
+        for companion in t.symbols[place].companions {
+            if !w.spend(1) || !may_answer(t, mut w, companion, name, file, mut holders) { return false }
+        }
+    }
+    true
+}
+
+priv fn has_value_around(around: Implicit, of: u64) -> bool {
+    for one in around.receivers {
+        if one.offers == .Members && one.holder == of { return true }
+    }
+    false
 }
 
 /// A function a language gives without an import, or one a wildcard import from outside may give.
@@ -2063,7 +2180,7 @@ priv fn on_declared(
     if from_any(t, file, name) is .Some(full) { return found_outside(full, sure && g.refused.len() == 0) }
     if g.refused.len() > 0 { return after_receiver(t, g, sure, is_call) }
     if sort == .Super && direct_supertypes(t, mut w, owner).ids.len() == 0 { return unbound(.ReceiverUnknown) }
-    not_held(t, mut w, name, is_call, owner, sort, sure, file)
+    not_held(t, mut w, name, is_call, call.is_reference, owner, sort, sure, file)
 }
 
 priv fn member_name_at(
@@ -2090,10 +2207,11 @@ priv fn member_name_at(
 /// where the text shows why: the language writes it there, or the type takes something over from
 /// outside. Else it may be a member of a type below after a check, or an extension from outside.
 priv fn not_held(
-    t: Table, mut w: Work, name: str, is_call: bool, owner: u64, sort: Sort, sure: bool, file: u64,
+    t: Table, mut w: Work, name: str, is_call: bool, is_reference: bool, owner: u64, sort: Sort, sure: bool,
+    file: u64,
 ) -> Hit {
     if import_gone(t, mut w, name, file) { return unbound(.NotFound) }
-    if sure && (lands_inside(t, mut w, owner, sort, name) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
+    if sure && (lands_inside(t, mut w, owner, sort, name, file) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
     if is_call {
         let names: Vec<str> = []
         for full in outside_wildcards(t, mut w, file, name) {
@@ -2106,7 +2224,26 @@ priv fn not_held(
             return hit
         }
     }
+    // A call on the name of a class reaches what its companion has, also what that takes over.
+    if is_call && !is_reference && sure && sort == .Static && !t.symbols[owner].is_singleton {
+        if companion_that_takes(t, mut w, owner, name, file) is .Some(companion) { return found_inside(companion) }
+    }
     unbound(.NotFound)
+}
+
+/// The one companion of the type, where it takes the name over from outside. Not where a type of
+/// the program above it declares the name, which this lookup does not read.
+priv fn companion_that_takes(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> Option<u64> {
+    if t.symbols[owner].companions.len() != 1 || !w.spend(1) { return .None }
+    let companion = t.symbols[owner].companions[0]
+    if generates(t, companion, name) { return .None }
+    if t.mixed && may_be_unseen(t, mut w, companion, name, true, file) { return .None }
+    if !lands_inside(t, mut w, companion, .Static, name, file) { return .None }
+    let wants: [Want; 2] = [.Callables, .Values]
+    for want in wants {
+        if !is_empty(instance_hit(t, mut w, companion, name, file, want, any_call())) { return .None }
+    }
+    .Some(companion)
 }
 
 /// Whether the type, or one it takes over, gets members that no text shows.
@@ -2128,7 +2265,7 @@ priv fn holds_no_function(t: Table, file: u64, full: str) -> bool {
     false
 }
 
-priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -> bool {
+priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str, file: u64) -> bool {
     if generates(t, owner, name) { return true }
     // A name of a type reaches what is taken over only where the type is its own value.
     if sort == .Static && !t.symbols[owner].is_singleton { return false }
@@ -2136,28 +2273,33 @@ priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -
     if !above.outside || above.unclear { return false }
     // Only a value of a type that can be taken over can be shown to be more than it is written as.
     if sort != .Instance || !t.symbols[owner].is_open { return true }
-    !declared_below(t, mut w, owner, name) && !read_below(t, mut w, owner, name)
+    !declared_below(t, mut w, owner, name, file) && !read_below(t, mut w, owner, name, file)
 }
 
 /// The same for a callable of another language that is read as a value of the name.
-priv fn read_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+priv fn read_below(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> bool {
     if !t.mixed { return false }
     for library in t.libraries {
         for getter in read_through(library.inward_accessors, name) {
-            if declared_below(t, mut w, owner, getter) { return true }
+            if declared_below(t, mut w, owner, getter, file) { return true }
         }
     }
     false
 }
 
 /// Whether the repository declares the name where a value of the type could turn out to have it
-/// after a check: in a type below it or in a contract, or for one of those.
-priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+/// after a check, as far as the file sees the declaration: in a type below it or in a contract that
+/// has a type below it too, or for one of those.
+priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> bool {
     if !w.has_declarers {
         w.has_declarers = true
         for s in 0..t.symbols.len() {
             let is_member = if t.symbols[s].owner is .Some(o) { is_type(t, o) } else { false }
             if (!is_member && !has_receiver(t, s)) || t.symbols[s].view is .Some(_) { continue }
+            // A member of a class that takes nothing over is neither below a type nor in a contract.
+            if !has_receiver(t, s) && t.symbols[s].owner is .Some(o) {
+                if !t.symbols[o].is_contract && t.symbols[o].supertypes.len() == 0 { continue }
+            }
             let named = t.symbols[s].name.clone()
             if named == "" { continue }
             let held = w.declarers.remove(named) ?? []
@@ -2175,9 +2317,93 @@ priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
             t.symbols[s].owner
         }
         let .Some(h) = holder else { continue }
-        if h != owner && (t.symbols[h].is_contract || supertypes_of(t, mut w, h).contains(owner)) { return true }
+        if h == owner || seen_by_file(t, s, file) == .Some(.Hidden) { continue }
+        if supertypes_of(t, mut w, h).contains(owner) { return true }
+        if t.symbols[h].is_contract && shares_a_type_below(t, mut w, owner, h) { return true }
     }
     false
+}
+
+/// Whether some declaration of the program may be below both, so that a value of one could be
+/// checked to be the other.
+priv fn shares_a_type_below(t: Table, mut w: Work, owner: u64, h: u64) -> bool {
+    let one = below_by_name(t, mut w, owner)
+    let other = below_by_name(t, mut w, h)
+    if one.len() > MAX_BELOW || other.len() > MAX_BELOW { return true }
+    let at: u64 = 0
+    let beside: u64 = 0
+    while at < one.len() && beside < other.len() {
+        if one[at] == other[beside] { return true }
+        if one[at] < other[beside] { at += 1 } else { beside += 1 }
+    }
+    false
+}
+
+/// What is below a declaration as the names of the written supertypes tell it, sorted; more than
+/// `MAX_BELOW` of them are not all. Two types of one name are taken to be one, and nothing is
+/// resolved, so that what it says depends on neither the asker nor the order of the files.
+priv fn below_by_name(t: Table, mut w: Work, s: u64) -> Vec<u64> {
+    if !w.has_by_supertype {
+        w.has_by_supertype = true
+        for one in 0..t.symbols.len() { enter_supertypes(t, mut w, one) }
+    }
+    if w.below.get_cloned(s) is .Some(known) { return known }
+    let found: Vec<u64> = []
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let asked: std.BTreeSet<str> = std.BTreeSet.new()
+    let names: Vec<str> = [t.symbols[s].name.clone()]
+    let _ = asked.insert(t.symbols[s].name.clone())
+    let at: u64 = 0
+    while at < names.len() && found.len() <= MAX_BELOW {
+        if w.by_supertype.get_view(names[at]) is .Some(group) {
+            for i in 0..group.len() {
+                if found.len() > MAX_BELOW { break }
+                let id = group[i]
+                if !seen.insert(id) { continue }
+                found.push(id)
+                let name = t.symbols[id].name.clone()
+                if name != "" && asked.insert(name.clone()) { names.push(name) }
+            }
+        }
+        at += 1
+    }
+    found.sort()
+    w.below.insert(s, found.clone())
+    found
+}
+
+/// What a declaration writes as its supertypes, or an alias as what it stands for.
+priv fn enter_supertypes(t: Table, mut w: Work, s: u64) {
+    if t.symbols[s].is_alias {
+        if t.symbols[s].result is .Some(written) { enter_below(t, mut w, s, written) }
+        return
+    }
+    for written in t.symbols[s].supertypes { enter_below(t, mut w, s, written) }
+}
+
+priv fn enter_below(t: Table, mut w: Work, s: u64, written: u64) {
+    if t.types[written].sort != .Named { return }
+    let parts = t.types[written].name.len()
+    if parts == 0 { return }
+    let name = t.types[written].name[parts - 1].clone()
+    keep_below(mut w, name, s)
+    if parts > 1 { return }
+    // Under a name the file imports, also what the import names: it may be another one.
+    if t.files[t.symbols[s].file].imports.get_view(name) is .Some(named) {
+        for i in 0..named.len() { keep_below(mut w, last_of(named[i].full), s) }
+    }
+}
+
+priv fn keep_below(mut w: Work, name: str, s: u64) {
+    let held = w.by_supertype.remove(name) ?? []
+    held.push(s)
+    w.by_supertype.insert(name.clone(), held)
+}
+
+priv fn last_of(full: str) -> str {
+    let last = ""
+    for part in full.split(".") { last = part.clone() }
+    last
 }
 
 /// The type of the repository a written type is a value of.
