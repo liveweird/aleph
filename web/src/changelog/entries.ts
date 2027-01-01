@@ -10,6 +10,34 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.20.0",
+    date: "2027-01-01",
+    en: `**Whole paths of endpoints, and more of Panache**
+
+- **Paths written with constants.** An endpoint such as \`@RequestMapping(Paths.ORDERS)\` shows its whole path instead of \`…\`,
+  in Java and Kotlin, also where the constant stands in another file. Only the path is kept, no other constant.
+- **Panache imported as a whole.** Its types are known under \`import io.quarkus.hibernate.orm.panache.*\`, so more links are
+  certain. In Kotlin, a bare \`find(..)\` in the companion of an entity leads to the table.
+- **\`findByIdOrNull\`** on a repository of Spring Data counts as reading the table.
+- **References to methods of a repository,** such as \`repository::save\`, lead to the table too.
+
+Projects need to be indexed again to get this. **The address of an endpoint holds its path, so it changes once where the path
+was not read before:** a saved link to it stops working, and a comparison with an older revision shows it as removed and added.
+Its history stays.`,
+    pl: `**Pełne ścieżki endpointów i więcej z Panache**
+
+- **Ścieżki zapisane stałymi.** Endpoint taki jak \`@RequestMapping(Paths.ORDERS)\` pokazuje całą ścieżkę zamiast \`…\`, w Javie
+  i Kotlinie, także wtedy, gdy stała jest w innym pliku. Zapamiętywana jest tylko ścieżka, żadna inna stała.
+- **Panache importowane w całości.** Jego typy są znane przy \`import io.quarkus.hibernate.orm.panache.*\`, więc więcej linków
+  jest pewnych. W Kotlinie samo \`find(..)\` w obiekcie towarzyszącym encji prowadzi do tabeli.
+- **\`findByIdOrNull\`** na repozytorium Spring Data liczy się jako odczyt tabeli.
+- **Referencje do metod repozytorium,** na przykład \`repository::save\`, także prowadzą do tabeli.
+
+Projekty trzeba zindeksować ponownie. **Adres endpointu zawiera jego ścieżkę, więc zmieni się jednorazowo tam, gdzie ścieżka
+nie była wcześniej odczytana:** zapisany link do niego przestanie działać, a porównanie ze starszą rewizją pokaże go jako
+usunięty i dodany. Jego historia pozostaje.`,
+  },
+  {
     version: "0.19.0",
     date: "2027-01-01",
     en: `**Fewer gaps in which code reads and writes a table**
