@@ -19,14 +19,14 @@ priv fn comes_to(h: Handing, lead: Lead, in_test: bool) -> (Vec<str>, bool, bool
     (out, found.stopped, found.over)
 }
 
-priv fn of(element: u64) -> Bearer { Bearer { element, passed: false } }
+priv fn of(element: u64) -> Bearer { Bearer { element, position: 0 } }
 
 /// A place of the function of `element`, at `path`.
-priv fn at_root(mut h: Handing, element: u64, path: str) { h.hand(of(element), [.Part(path.clone())], false) }
+priv fn at_root(mut h: Handing, element: u64, path: str) { h.hand(of(element), [.Part(path.clone())], "", false) }
 
 /// A place of the function of `element`, under what the function of `below` is handed.
 priv fn under(mut h: Handing, element: u64, below: u64, path: str) {
-    h.hand(of(element), [.Handed(of(below)), .Part(path.clone())], false)
+    h.hand(of(element), [.Handed(of(below)), .Part(path.clone())], "", false)
 }
 
 test "two parts of a path have one slash between them, and nothing else is changed" {
@@ -47,9 +47,9 @@ test "a function hands its routes one path for each place, each once, and one th
     let (names, stopped, over) = comes_to(h, lead, false)
     assert names == ["GET /a/login", "GET /b/login"] && !stopped && !over
     // A place that is passed the route hands it to the parameter, and not to the receiver.
-    h.hand(Bearer { element: 1, passed: true }, [.Part("/c")], false)
+    h.hand(Bearer { element: 1, position: 1 }, [.Part("/c")], "", false)
     assert comes_to(h, lead, false).0 == ["GET /a/login", "GET /b/login"]
-    assert comes_to(h, waiting([.Handed(Bearer { element: 1, passed: true }), .Part("/x")]), false).0 == ["GET /c/x"]
+    assert comes_to(h, waiting([.Handed(Bearer { element: 1, position: 1 }), .Part("/x")]), false).0 == ["GET /c/x"]
     // A lead whose name is there stays what it is.
     let read = waiting([])
     read.pending = .None
@@ -59,7 +59,7 @@ test "a function hands its routes one path for each place, each once, and one th
 
 test "a place in the code of a test hands nothing to other code" {
     let h = Handing.new()
-    h.hand(of(1), [.Part("/probe")], true)
+    h.hand(of(1), [.Part("/probe")], "", true)
     let lead = waiting([.Handed(of(1)), .Part("/x")])
     assert comes_to(h, lead, false).0 == ["GET /…/x"]
     assert comes_to(h, lead, true).0 == ["GET /probe/x"]
@@ -173,11 +173,87 @@ test "a call of a function is an endpoint only where the function makes one of i
     assert comes_to(h, lead, false).0.len() == 0
 }
 
+test "a lead with no word takes the method of the places that hand it its path, the nearest first, or any" {
+    let h = Handing.new()
+    let lead = Lead {
+        declaration: 0, kind: "some.endpoint", name: "", line: 1, evidence: "handle()", needs: [],
+        pending: .Some(Pending { word: "", path: [.Handed(of(1)), .Part("/x")] }),
+    }
+    assert comes_to(h, lead, false).0 == ["ANY /…/x"]
+    h.hand(of(1), [.Part("/a")], "POST", false)
+    h.hand(of(1), [.Part("/a")], "GET", false)
+    // Of another function, under a place that says its own, and under one that says none.
+    h.hand(of(2), [.Handed(of(1)), .Part("/b")], "PUT", false)
+    h.hand(of(3), [.Handed(of(1)), .Part("/c")], "", false)
+    assert comes_to(h, lead, false).0 == ["GET /a/x", "POST /a/x"]
+    lead.pending = .Some(Pending { word: "", path: [.Handed(of(2))] })
+    assert comes_to(h, lead, false).0 == ["PUT /a/b"]
+    lead.pending = .Some(Pending { word: "", path: [.Handed(of(3)), .Root, .Part("/r")] })
+    assert comes_to(h, lead, false).0 == ["GET /r", "POST /r"]
+    // A lead with a word of its own keeps it.
+    assert comes_to(h, waiting([.Handed(of(1))]), false).0 == ["GET /a"]
+}
+
+test "an argument that is passed by name may be that of any parameter, and not of the receiver" {
+    let h = Handing.new()
+    let second = Bearer { element: 1, position: 2 }
+    h.hand(Bearer { element: 1, position: 2 }, [.Part("/two")], "", false)
+    assert comes_to(h, waiting([.Handed(second), .Part("/x")]), false).0 == ["GET /two/x"]
+    h.hand(Bearer { element: 1, position: UNPLACED }, [.Part("/named")], "", false)
+    assert comes_to(h, waiting([.Handed(second), .Part("/x")]), false).0 == ["GET /two/x", "GET /…/x"]
+    at_root(mut h, 1, "/own")
+    assert comes_to(h, waiting([.Handed(of(1))]), false).0 == ["GET /own"]
+}
+
+test "a lead in what a function of the repository is given is one only where that takes it, and else is counted" {
+    let h = Handing.new()
+    let lead = waiting([.Part("/a")])
+    lead.pending = .Some(Pending { word: "GET", path: [.Part("/a")], taken_by: .Some(1) })
+    for share in [Share.Unproven, Share.Under { part: "/c", above: [], unsure: false }] {
+        let other = Handing.new()
+        other.share(1, share.clone())
+        let found = other.expand(lead, false)
+        assert found.leads.len() == 1 && found.leads[0].doubted && found.leads[0].name == ""
+    }
+    assert h.expand(lead, false).leads[0].doubted
+    h.share(1, .Takes)
+    assert comes_to(h, lead, false).0 == ["GET /a"]
+    let passing = Handing.new()
+    passing.share(1, .Passes([]))
+    assert comes_to(passing, lead, false).0 == ["GET /a"]
+}
+
+/// A lead of what `places` places of one function hand it, with `parts` parts after that.
+priv fn long_lead(mut h: Handing, places: u64, parts: u64) -> Lead {
+    for i in 0..places { at_root(mut h, 1, "/p${100 + i}") }
+    let path: Vec<PathPiece> = [.Handed(of(1))]
+    for _ in 0..parts { path.push(.Part("/x")) }
+    waiting(path)
+}
+
+test "where the steps of one lead run out it is said, and a path that is not read stands for what is left" {
+    // The steps end between two ways of one part: those that were made are given, and it is said.
+    let h = Handing.new()
+    let partly = long_lead(mut h, MOST_HANDED, 122)
+    let (some, stopped, over) = comes_to(h, partly, false)
+    assert some.len() > 0 && some.len() < MOST_HANDED && !stopped && over
+    // They end before the first way of the last part: nothing of it is made.
+    let other = Handing.new()
+    let none = long_lead(mut other, 16, 239)
+    let (names, cut_off, cut) = comes_to(other, none, false)
+    assert names == ["GET /…"] && !cut_off && cut
+}
+
 test "the elements that nothing is said of are told, each once" {
     let h = Handing.new()
-    h.hand(of(1), [.Of(20)], false)
+    h.hand(of(1), [.Of(20)], "", false)
     h.share(2, class("/a", [21, 22]))
     h.share(22, .Passes([.Of(23)]))
     let leads: Vec<Lead> = [waiting([.Of(2), .Of(24), .Of(20)])]
-    assert h.lacking(leads.view_of()) == [20, 21, 23, 24]
+    // Of every file at once, also what a lead only has to be given to.
+    let given = waiting([])
+    given.pending = .Some(Pending { word: "GET", path: [], taken_by: .Some(25) })
+    let others: Vec<Lead> = [given]
+    let files: Vec<Vec<Lead>> = [leads, others]
+    assert h.lacking(files.view_of()) == [20, 21, 23, 24, 25]
 }

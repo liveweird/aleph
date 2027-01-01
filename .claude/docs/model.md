@@ -61,6 +61,9 @@ endpoints of one function share that function's history, so a file of routes in 
 An endpoint of a function that is mounted in several places is one element for each path, and one that a helper
 makes is on the lines of the call of the helper, not of the handler inside it. Both follow what a client sees, an
 address, more than what is written once: the number of endpoints can be larger than the number of routes in the code.
+A route that is written where nothing says that a route receives it, as in a wrapper of a library, is counted and not
+made, so the number can be smaller too. About 21 endpoints of the owner's projects write their path with a template of
+constants, which is read; none of this is measured yet.
 
 **Certainty under imports of all (2027-01-01).** Some `kotlin.calls` that were candidates are exact now, chiefly in
 routing code: a function of Ktor's routing that only one of the packages imported whole declares

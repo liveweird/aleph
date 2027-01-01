@@ -8,7 +8,7 @@ object Held {
     const val UNNAMED = "/CANARY-unnamed"
     val LATE = "/CANARY-late"
     const val RENAMED = "/CANARY-renamed"
-    const val SECRET = "/CANARY-secret"
+    const val SECRET = "/secret?token=CANARY-secret"
     const val TEMPLATE = "$SECRET/t"
     const val LONG = "/CANARY-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     const val MEDIA = "/CANARY-media"

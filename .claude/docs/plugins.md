@@ -27,7 +27,7 @@ the code serves, and `jakarta` which tables its classes are mapped to and which 
 `kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
 queries that are written as text read and write. `jakarta` tells the same of what an `EntityManager` is handed, and
 `spring` and `quarkus` of repositories, Spring Data's and Panache's. `ktor`, on `kotlin`, tells the endpoints of
-Ktor's routes, as far as one file says them.
+Ktor's routes, also where their paths are put together from several files.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -525,7 +525,9 @@ file, or a pair that both the code and the framework join is counted twice.
     `jakarta` the `value` of `@Path`. The readers tell them only in the files that are read again at the join
     (`TextAsks.following`), by the references that read their names (`Given.Joined`), also where the file declares
     none of the names; of a file that declares a wanted constant they copy the constants of those names, Kotlin's
-    only the `const val`s.
+    only the `const val`s. There, and in what a followed call is given first, a template of Kotlin that only names
+    are put into (`"$PREFIX/start"`, `"${Paths.X}/{id}"`) is read as the text with those names; with anything else
+    put in, as a call, `?.` or `this`, the whole text is not read.
   - **The calls that are followed.** A framework names in its manifest calls, as they are written (`followed_calls`),
     with the packages that a file must import from, by a name or by `*`, to be asked at all, so that `map.get(KEY)`
     elsewhere costs nothing. Only a file that is read again at the join is asked (`TextAsks.following`), so neither the
@@ -546,8 +548,8 @@ file, or a pair that both the code and the framework join is counted twice.
     call may mean is such a function, the platform types what is written before the call, also after all links are
     settled (`FileResolution.receiver_types`), with whether that is sure. A call with nothing before it, and a method
     reference, are not typed.
-  - Not read: a text with a `$` template; a call or a number among the parts, or a name of anything but such a
-    constant; a field that is none, a parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
+  - Not read: a text with a `$` template, save as above where values are followed; a call or a number among the
+    parts, or a name of anything but such a constant; a field that is none, a parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
     text over 8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
   - Not read either, so that no shorter or other text is taken for the one the program has: what stands where the
     parser could not take something beside it (an `ERROR` among the arguments of the call, the values of the
@@ -1562,8 +1564,9 @@ stop working and a comparison across the upgrade shows it gone and new, while it
   static import, a wildcard, the same package, or a class around or above. The constant is, in Java, a field that is
   final, or of an interface, of type `String`, and in Kotlin a `const val` at the top of a file, in an `object` or in
   a companion; it has its text where it is declared, alone or put together with others, and what it all comes to is at
-  most 256 bytes. A `val` without `const`, a template (`"$BASE/x"`) and a constant imported under another name are
-  not read. `…` stands for it where the platform does not link the name exactly and alone, where a name stands
+  most 256 bytes. A template that only such constants are put into (`"$BASE/x"`) is put together like the rest. A
+  `val` without `const`, a template with anything else put in and a constant imported under another name are not
+  read. `…` stands for it where the platform does not link the name exactly and alone, where a name stands
   inside the body of a class that takes over a type from outside, or one that cannot be told apart, as one that two
   declarations may be (a member of that type may be meant: a bare name is
   read only if that class or one inside it declares it, a qualified one only if one of them declares its first name;
@@ -1593,7 +1596,11 @@ text of a class under that of another. One mechanism of the core holds all of th
 framework. A file that is read again answers `Toolbox.follow` with its leads, its **sites** (a place that hands a
 function what stands around it, `Site`) and its **shares** (what a function or class of it is to the paths of others,
 `Share`). A lead whose path needs another file keeps its parts (`Lead.pending`). When every file has been read,
-`Joining.finish` puts the paths together: one lead becomes one for each path, or none where it is a call of a function
+`Joining.finish` puts the paths together. A site may also say a method: a lead with no word of its own takes that of
+the site nearest to it, one lead for each that differs, and `ANY` where none says one. A function is handed by
+position, as what it is called on or as one of its parameters; an argument passed by name may be any parameter's, so
+that each then also has a path that is not read. A lead may depend on its function being given to one that takes
+such a function (`Share.Takes` or `Share.Passes`, `Pending.taken_by`); else it is counted. So one lead becomes one for each path, or none where it is a call of a function
 that turns out to make nothing. No file is read a further time for it, and nothing depends on which file was read first.
 
 - **Bounds:** 32 paths handed to one function and 32 paths of one lead, the first in their order; 8 functions and
@@ -1613,44 +1620,67 @@ A route of Ktor is a call, so a file that imports from `io.ktor.server.routing`,
 that may serve a route, and the join reads the file again and asks the platform what each call certainly means.
 
 - **What is an endpoint.** A call of `delete`, `get`, `head`, `options`, `patch`, `post` or `put` that certainly means
-  the function of Ktor's routing or resources, that declares a route and is given what serves it; and a `handle`.
-  Its path is in the call or in the `@Resource` class of its type argument.
-  - **On a route:** nothing is written before the call, or `this`, or a value whose written type is certainly Ktor's
-    `Route`, `Routing`, `RoutingRoot` or `RoutingNode`. The platform links a member of a type from outside to a verb
-    that the file imports, so the call alone does not show it: `row.get("id")` on a `JsonObject` is nothing. Where the
-    type of what is written before is not known and the call is given a function, it is counted.
+  the function of Ktor's routing or resources, that is made on a route, that declares a route and is given what serves
+  it; and a `handle`. Its path is in the call or in the `@Resource` class of its type argument.
+  - **A written receiver** is `this` or a value whose written type is certainly Ktor's `Route`, `Routing`,
+    `RoutingRoot` or `RoutingNode`. The platform links a member of a type from outside to a verb that the file
+    imports, so the call alone does not show it: `row.get("id")` on a `JsonObject` is nothing. Where the type of what
+    is written before is not known and the call is given a function, it is counted.
+  - **With nothing or `this` before it** the call is made on what the nearest function around it receives, and an
+    import of a verb also covers `put("key", value)` on a map. So it is a route only where that function is certainly
+    one of a route: it is given to `routing`, `route`, `method`, `resource`, `authenticate`, `rateLimit` or what only
+    chooses requests, to `with`, `apply` or `run` of a certain route, or to a function of the repository that takes a
+    function on `Route` last; or the call stands in a function on `Route` (blocks of Kotlin that bring no receiver and
+    local functions without one change nothing). In what serves a request nothing is made. Anywhere else, as in
+    `buildMap`, `buildJsonObject`, `apply` on a map, a function that is given to no call, or a function of the program
+    that takes a plain block, the call is counted and nothing is made, so that no key of a map becomes a path.
+  - **`this` with a label** is what is here only where the label names the nearest function that may receive
+    something; else it is counted, and what is handed `this@outer` gets a path that is not read.
   - **Served:** a function is written after it, or it is given a second argument (`get("/x", handler)`); a typed route
     may be given its one handler. A call on a route with one argument that is no text is counted, as it may be the
-    handler.
+    handler. More than one argument before the function, or more than two in all, is counted: a function of the
+    program with the name of a verb may put the route elsewhere.
 - **`handle`** is a member of a route, so it is Ktor's where the function right around it is given to a call that is
-  certainly `route`, `method`, `resource` or `routing`: the member comes before every other function. Not where
-  another function stands between (`forEach`, `with`), where one of the name is declared inside, or with a type
-  argument. Its method is the one said around it, else `ANY`.
+  certainly `route`, `method`, `resource` or `routing`, or brings a certain route: the member comes before every
+  other function. Not where another function stands between (`forEach`), where one of the name is declared inside,
+  or with a type argument. Its method is the one said around it, also at the places that hand the path on, else
+  `ANY`.
 - **Name.** `METHOD /path`, from what stands around the call: `routing` is the root, `route` adds a path and may say
   the method, `method` says it, `resource<T>` adds the path of the class; `authenticate`, `rateLimit`, the calls that
   only choose requests and the blocks of Kotlin that bring no receiver add nothing. At the top of the function stands
-  what the function is handed. After anything else, what stands before is not known and the path starts with `/…`.
+  what the function is handed. Where the route is certain and its mounting is not known, the path starts with `/…`.
+- **Typed or plain.** A function of resources with one type argument and empty parentheses, or with its one handler in
+  them, takes the path of the class. One without a type argument whose function declares what it takes
+  (`get { users: Users -> }`) has `…`. Where a file imports both `routing.get` and `resources.get` by name, and so
+  for each verb, the shape decides which is meant: a path in the parentheses, or nothing to say a class, is the
+  routing's. A verb, `route` or `routing` imported under another name is read as what it is.
 - **What a function is handed.** A route in a function on `Route` or `Routing` (`fun Route.users()`) has one endpoint
-  for each different path of the places that call it: a call of it with nothing or `this` before it, in a route. The
-  same holds for `with(route) { .. }` on a parameter of type `Route`, where the places are the calls that are passed
-  `this` (`routes.register(this)`). Constructors and other calls in routes are noted too, and read by no one.
+  for each different path and method of the places that call it: a call of it with nothing or `this` before it, in a
+  route. The same holds for `with(route) { .. }` on a parameter of type `Route`, where the places are the calls that
+  pass `this` at that parameter's position (`routes.register(this)`). Constructors and other calls in routes are
+  noted too, and read by no one.
 - **A wrapper** is a function of the repository whose last parameter is a function on `Route`
   (`fun Route.heavyReads(build: Route.() -> Unit)`), given after the parentheses. It adds what its body puts around
-  that parameter, where the body uses it once, by calling it or by passing it to `rateLimit`, `route` or another
-  wrapper, inside the function's own route or `routing`. The name never says anything.
+  that parameter, where the body uses it once: by calling it with nothing or `this`, or by passing it last and not by
+  name to `rateLimit`, `route` or another wrapper, inside the function's own route or `routing`. The name never says
+  anything. One that is not proven so gives `/…`.
 - **A helper that passes its type on** (`inline fun <reified R : Any> Route.reportGet(..) { get<R> { .. } }`) makes an
   endpoint at each place that calls it, with the method of its verb and the path of the class that the call gives, on
-  the lines of the call and under the function that it is written in. The verb inside the helper is none. The body has
-  exactly one verb call typed by a type parameter of the helper, in the helper's own route; else no endpoint is made,
-  and the calls are counted.
+  the lines of the call and under the function that it is written in. Where the call gives the type only by the
+  function written after it, the path has `…`. The verb inside the helper is none. The body has exactly one verb call
+  typed by a type parameter of the helper, in the helper's own route; else no endpoint is made, and the calls are
+  counted.
 - **Resource classes** are read across files: the parent is the property whose written type is a resource, wherever it
-  is declared. A class with two, with a property whose type is not told, or with a parent in a file that was not read,
-  starts with `/…`. A path of `@Resource` or of a call may be a constant of another file.
+  is declared. A property with a getter and no value, a delegated one and one with `@Transient` of
+  `kotlinx.serialization` is none. A class with two, with a property whose type is not told or is another name of a
+  type (`typealias`), with a parent in a file that was not read, or that takes over a class, starts with `/…`. A path
+  of `@Resource` or of a call may be a constant of another file.
 - **Where it is.** Under the function that the route is written in, over the lines of the call with what it is given.
   The evidence is `get()` or `@Resource, get()`, and at a call of a helper `@Resource, reportGet()`. Equal names in one
   function are one.
-- **Not made.** A call that is not certain to be Ktor's is counted; one that means the program's own makes nothing of
-  itself. Static serving makes no endpoint.
+- **Not made.** A call that is not certain to be Ktor's is counted, and so is a route that stands in no function
+  (`val routes: Route.() -> Unit = { .. }`, an `init` block, `embeddedServer(..) { routing { .. } }` at the top of a
+  file). One that means the program's own makes nothing of itself. Static serving makes no endpoint.
 - **Paths** are kept as `framework/routes` keeps one, and its rule for a router that marks a name that may be left out
   (`path_of_marked`) also keeps the `?` of `{id?}`; `{path...}`, `{...}` and `*` are kept as written.
 - **What gives `/…` or nothing, without a count of its own.**
@@ -1658,12 +1688,10 @@ that may serve a route, and the join reads the file again and asks the platform 
     (`::login`), a call with something else before it than `this` (`other.users()`), a call that the platform does not
     link exactly, and a site in a file that has a syntax error or is over the bound of files. Where other places are
     found, their paths are the only ones shown.
-  - A wrapper that is not proven: it uses its parameter twice or not at all, passes it to something else, says a
-    method, takes it in another place than last, or is given it inside the parentheses.
   - A helper that nothing calls, or that is called with something before it, makes no endpoint.
-  - A verb on a value of another type, or on a route without a handler, is no endpoint.
+  - A verb on a value of another type, on a route without a handler, or inside what serves a request, is no endpoint.
 - **Not followed yet:** a route on a parameter of type `Route` (`route.get("/x")`) has `/…`; a `handle<T>` of
-  resources.
+  resources, and a `handle` that stands in the body of a function on `Route` with no function around it (counted).
 
 ### `jakarta`: tables, shipped, on `java` and `kotlin`
 

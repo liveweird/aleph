@@ -24,8 +24,13 @@ priv const MOST_STEPS: u64 = 4_096
 @derive(Eq, Show, Copy)
 pub struct Bearer {
     pub element: u64,
-    pub passed: bool,
+    /// 0 for what it is called on, else which of its parameters, from 1; [[UNPLACED]] for an argument that is
+    /// passed by name, which may be any of them.
+    pub position: u64,
 }
+
+/// The position of an argument that is not told which parameter it is; also of one past it.
+pub const UNPLACED: u64 = 62
 
 /// A part of a path, in a list that goes from the start of the path to its end.
 @derive(Eq, Show)
@@ -47,6 +52,9 @@ pub enum Share {
     Under { part: str, above: Vec<u64>, unsure: bool }
     /// A function that passes on the function it is handed: what it puts around it.
     Passes(Vec<PathPiece>)
+    /// A function that is handed a function on what stands around it, and what it puts around that is not
+    /// proven.
+    Takes
     /// A function that makes one thing of a type that it is handed as the type argument at `type_argument`:
     /// `word` names it, at what stands `around` and then at the text of the type.
     Makes { type_argument: u64, word: str, around: Vec<PathPiece> }
@@ -61,12 +69,15 @@ pub struct Site {
     pub declaration: u64,
     pub bearer: Bearer,
     pub path: Vec<PathPiece>,
+    /// What the place says of the method beside the path; empty where it says nothing.
+    pub method: str = "",
 }
 
 /// On a lead whose name is not there yet: what it is put together from once every file is read.
 @derive(Eq, Show)
 pub struct Pending {
-    /// What the name starts with, before the path; empty where `made_by` says it.
+    /// What the name starts with, before the path; empty where `made_by` says it, and else where the places
+    /// that hand the path on do, with `ANY` where they say nothing.
     pub word: str,
     pub path: Vec<PathPiece>,
     /// The lead is of a call of this function, and is one only where the function makes something of a type
@@ -74,6 +85,9 @@ pub struct Pending {
     pub made_by: Option<u64> = .None,
     /// On such a lead: the text of each type argument of the call.
     pub types: Vec<Vec<PathPiece>> = [],
+    /// The lead is written in the function that a call of this one is given, and is one only where that is
+    /// a function that takes such a one ([[Share.Takes]], [[Share.Passes]]); else it is counted.
+    pub taken_by: Option<u64> = .None,
 }
 
 /// What a file that is read again says of paths.
@@ -90,6 +104,7 @@ pub fn Followed.none() -> Followed { Followed { leads: [], sites: [], shares: []
 /// A place as it is held.
 priv struct HandingPlace {
     path: Vec<PathPiece>,
+    method: str,
     in_test: bool,
 }
 
@@ -106,20 +121,33 @@ pub fn Handing.new() -> Handing {
     Handing { places: std.BTreeMap.new(), shares: std.BTreeMap.new(), more: std.BTreeSet.new() }
 }
 
-priv fn key_of(bearer: Bearer) -> u64 { bearer.element * 4 + if bearer.passed { 1 } else { 0 } }
+/// Of the keys of one element the one past those of the positions stands for what the element's file says.
+priv const KEYS: u64 = 64
+
+priv fn key_of(bearer: Bearer) -> u64 {
+    bearer.element * KEYS + if bearer.position < UNPLACED { bearer.position } else { UNPLACED }
+}
 
 /// Keeps a place of a function, once however often it is said. Code of a test is said to be so, and hands
 /// nothing to code that is none.
-pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, in_test: bool) {
+pub fn Handing.hand(mut h: Handing, bearer: Bearer, move path: Vec<PathPiece>, method: str, in_test: bool) {
     let key = key_of(bearer)
     if !h.places.contains(key) && h.places.len() >= MOST_BEARERS {
         let _ = h.more.insert(key)
         return
     }
     let held = h.places.remove(key) ?? []
-    let there = for one in held { if one.in_test == in_test && one.path == path { break true } } else { false }
+    let there = for one in held {
+        if one.in_test == in_test && one.method == method && one.path == path { break true }
+    } else {
+        false
+    }
     if !there {
-        if held.len() >= MOST_SITES { let _ = h.more.insert(key) } else { held.push(HandingPlace { path: move path, in_test }) }
+        if held.len() >= MOST_SITES {
+            let _ = h.more.insert(key)
+        } else {
+            held.push(HandingPlace { path: move path, method: method.clone(), in_test })
+        }
     }
     h.places.insert(key, move held)
 }
@@ -135,13 +163,16 @@ pub fn Handing.share(mut h: Handing, element: u64, move share: Share) {
 
 /// The elements that a held part names and that nothing is said of, so that whoever read the files can say
 /// of which of them that means nothing and of which it is not known.
-pub fn Handing.lacking(h: Handing, leads: [Lead]) -> Vec<u64> {
+pub fn Handing.lacking(h: Handing, files: [Vec<Lead>]) -> Vec<u64> {
     let named: std.BTreeSet<u64> = std.BTreeSet.new()
-    for i in 0..leads.len() {
-        let .Some(pending) = leads[i].pending else { continue }
-        if pending.made_by is .Some(element) { let _ = named.insert(element) }
-        note_named(pending.path.view_of(), mut named)
-        for one in pending.types { note_named(one.view_of(), mut named) }
+    for f in 0..files.len() {
+        for lead in files[f] {
+            let .Some(pending) = lead.pending else { continue }
+            if pending.made_by is .Some(element) { let _ = named.insert(element) }
+            if pending.taken_by is .Some(element) { let _ = named.insert(element) }
+            note_named(pending.path.view_of(), mut named)
+            for one in pending.types { note_named(one.view_of(), mut named) }
+        }
     }
     for key in h.places.keys_cloned() {
         let .Some(places) = h.places.get_view(key) else { continue }
@@ -185,70 +216,90 @@ priv struct Walked {
     over: bool,
 }
 
-/// The first `MOST_HANDED` of the paths, in their order.
-priv fn first_of(paths: std.BTreeSet<str>, mut walked: Walked) -> Vec<str> {
-    let out = paths.to_vec_cloned()
-    if out.len() > MOST_HANDED {
-        walked.over = true
-        out.truncate(MOST_HANDED)
+/// A path, and what was said of the method beside it; empty where nothing was.
+priv struct Way {
+    path: str,
+    method: str,
+}
+
+/// The first `MOST_HANDED` of the ways, in their order.
+priv fn first_of(ways: std.BTreeSet<(str, str)>, mut walked: Walked) -> Vec<Way> {
+    let out: Vec<Way> = []
+    for (path, method) in ways.to_vec_cloned() {
+        if out.len() >= MOST_HANDED {
+            walked.over = true
+            break
+        }
+        out.push(Way { path: path.clone(), method: method.clone() })
     }
     out
 }
 
-/// Each of `starts` with each of `ends` under it.
-priv fn joined_to(starts: [str], ends: [str], mut walked: Walked) -> Vec<str> {
-    let out: std.BTreeSet<str> = std.BTreeSet.new()
+priv fn unread_way() -> Vec<Way> { [Way { path: UNREAD_PART.clone(), method: "" }] }
+
+/// Where every walk starts: nothing, of no method.
+priv fn nowhere() -> Vec<Way> { [Way { path: "", method: "" }] }
+
+/// Each of `starts` with each of `ends` under it; what is said of the method nearer the end holds.
+priv fn joined_to(starts: [Way], ends: [Way], mut walked: Walked) -> Vec<Way> {
+    let out: std.BTreeSet<(str, str)> = std.BTreeSet.new()
     for s in 0..starts.len() {
         for e in 0..ends.len() {
             walked.steps += 1
-            if walked.steps > MOST_STEPS { break }
-            let _ = out.insert(under_path(starts[s], ends[e]))
+            if walked.steps > MOST_STEPS {
+                walked.over = true
+                break
+            }
+            let method = if ends[e].method != "" { ends[e].method.clone() } else { starts[s].method.clone() }
+            let _ = out.insert((under_path(starts[s].path, ends[e].path), method))
         }
     }
+    // Nothing fitted the bound: the path is there and is not read.
+    if out.len() == 0 && starts.len() > 0 && ends.len() > 0 { return unread_way() }
     first_of(out, mut walked)
 }
 
 /// The paths that `pieces` come to after each of `from`, for a lead of code that is a test's or not.
 /// `above` are the functions and classes that they are a part of.
 priv fn Handing.paths(
-    h: Handing, pieces: [PathPiece], in_test: bool, from: [str], mut above: Vec<u64>, mut walked: Walked,
-) -> Vec<str> {
-    let out: Vec<str> = []
-    for i in 0..from.len() { out.push(from[i].clone()) }
+    h: Handing, pieces: [PathPiece], in_test: bool, move from: Vec<Way>, mut above: Vec<u64>, mut walked: Walked,
+) -> Vec<Way> {
+    let out = from
     for i in 0..pieces.len() {
         walked.steps += 1
         if walked.steps > MOST_STEPS {
             walked.stopped = true
-            return [UNREAD_PART.clone()]
+            return unread_way()
         }
         match pieces[i] {
             .Part(part) => {
-                let ends: Vec<str> = [part.clone()]
+                let ends: Vec<Way> = [Way { path: part.clone(), method: "" }]
                 out = joined_to(out.view_of(), ends.view_of(), mut walked)
             },
-            .Root => { out = [""] },
+            // What was said of the method further out holds all the same.
+            .Root => { for at in 0..out.len() { out[at].path = "" } },
             .Handed(bearer) => {
                 let ends = h.handed(bearer, in_test, mut above, mut walked)
                 out = joined_to(out.view_of(), ends.view_of(), mut walked)
             },
             .Of(element) => {
-                let key = element * 4 + 2
+                let key = element * KEYS + KEYS - 1
                 if above.contains(key) || above.len() >= MOST_HANDED_DEPTH {
                     walked.stopped = true
-                    out = [UNREAD_PART.clone()]
+                    out = unread_way()
                     continue
                 }
                 above.push(key)
                 match h.shares.get_cloned(element) {
                     .Some(.Passes(around)) => {
-                        out = h.paths(around.view_of(), in_test, out.view_of(), mut above, mut walked)
+                        out = h.paths(around.view_of(), in_test, move out, mut above, mut walked)
                     },
                     .Some(.Under { part, above: parents, unsure }) => {
                         let ends = h.class_text(part, parents.view_of(), unsure, in_test, mut above, mut walked)
                         out = joined_to(out.view_of(), ends.view_of(), mut walked)
                     },
                     // Nothing is known of it: what stands before it is not known either.
-                    _ => { out = [UNREAD_PART.clone()] },
+                    _ => { out = unread_way() },
                 }
                 above.truncate(above.len() - 1)
             },
@@ -257,29 +308,33 @@ priv fn Handing.paths(
     out
 }
 
-/// The paths that the places of the function hand it; one that is not read where it has none.
+/// The paths that the places of the function hand it; one that is not read where it has none. A place that
+/// passes an argument by name may hand it to any parameter, so that a path of each is not read then.
 priv fn Handing.handed(
     h: Handing, bearer: Bearer, in_test: bool, mut above: Vec<u64>, mut walked: Walked,
-) -> Vec<str> {
+) -> Vec<Way> {
     let key = key_of(bearer)
     if above.contains(key) || above.len() >= MOST_HANDED_DEPTH {
         walked.stopped = true
-        return [UNREAD_PART.clone()]
+        return unread_way()
     }
     if h.more.contains(key) { walked.over = true }
-    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    let out: std.BTreeSet<(str, str)> = std.BTreeSet.new()
+    if bearer.position > 0 && h.places.contains(bearer.element * KEYS + UNPLACED) {
+        let _ = out.insert((UNREAD_PART.clone(), ""))
+    }
     if h.places.get_view(key) is .Some(places) {
         above.push(key)
-        let start: Vec<str> = [""]
         for one in places {
             if one.in_test && !in_test { continue }
-            for path in h.paths(one.path.view_of(), in_test, start.view_of(), mut above, mut walked) {
-                let _ = out.insert(path.clone())
+            for way in h.paths(one.path.view_of(), in_test, nowhere(), mut above, mut walked) {
+                let method = if one.method != "" { one.method.clone() } else { way.method.clone() }
+                let _ = out.insert((way.path.clone(), method))
             }
         }
         above.truncate(above.len() - 1)
     }
-    if out.len() == 0 { return [UNREAD_PART.clone()] }
+    if out.len() == 0 { return unread_way() }
     first_of(out, mut walked)
 }
 
@@ -287,7 +342,7 @@ priv fn Handing.handed(
 priv fn Handing.class_text(
     h: Handing, part: str, parents: [u64], unsure: bool, in_test: bool, mut above: Vec<u64>,
     mut walked: Walked,
-) -> Vec<str> {
+) -> Vec<Way> {
     let found: Vec<u64> = []
     let lost = unsure
     for i in 0..parents.len() {
@@ -297,18 +352,15 @@ priv fn Handing.class_text(
             _ => {},
         }
     }
-    let start: Vec<str> = []
+    let start = nowhere()
     // Two parents are an error of the framework, and what cannot be told may be a second one.
     if lost || found.len() > 1 {
-        start.push(UNREAD_PART.clone())
+        start = unread_way()
     } else if found.len() == 1 {
         let parent: Vec<PathPiece> = [.Of(found[0])]
-        let from: Vec<str> = [""]
-        start = h.paths(parent.view_of(), in_test, from.view_of(), mut above, mut walked)
-    } else {
-        start.push("")
+        start = h.paths(parent.view_of(), in_test, nowhere(), mut above, mut walked)
     }
-    let ends: Vec<str> = [part.clone()]
+    let ends: Vec<Way> = [Way { path: part.clone(), method: "" }]
     joined_to(start.view_of(), ends.view_of(), mut walked)
 }
 
@@ -326,6 +378,16 @@ pub struct Expanded {
 pub fn Handing.expand(h: Handing, lead: Lead, in_test: bool) -> Expanded {
     let .Some(pending) = lead.pending else { return Expanded { leads: [lead.clone()], stopped: false, over: false } }
     let word = pending.word.clone()
+    // It is counted and not made: it may be something, and what is not known.
+    let unnamed = lead.clone()
+    unnamed.pending = .None
+    unnamed.name = ""
+    if pending.taken_by is .Some(element) {
+        if !(h.shares.get_cloned(element) is .Some(.Passes(_) | .Takes)) {
+            unnamed.doubted = true
+            return Expanded { leads: [unnamed], stopped: false, over: false }
+        }
+    }
     let pieces: Vec<PathPiece> = []
     for one in pending.path { pieces.push(one.clone()) }
     if pending.made_by is .Some(element) {
@@ -339,23 +401,22 @@ pub fn Handing.expand(h: Handing, lead: Lead, in_test: bool) -> Expanded {
                     pieces.push(.Part(UNREAD_PART.clone()))
                 }
             },
-            // It is counted and not made: it may be something, and what is not known.
-            .Some(.Unproven) => {
-                let unnamed = lead.clone()
-                unnamed.pending = .None
-                return Expanded { leads: [unnamed], stopped: false, over: false }
-            },
+            .Some(.Unproven) => return Expanded { leads: [unnamed], stopped: false, over: false },
             _ => return Expanded { leads: [], stopped: false, over: false },
         }
     }
     let walked = Walked { steps: 0, stopped: false, over: false }
     let above: Vec<u64> = []
-    let from: Vec<str> = [""]
     let out: Vec<Lead> = []
-    for path in h.paths(pieces.view_of(), in_test, from.view_of(), mut above, mut walked) {
+    // Ways that differ only in what is not used of them are one lead.
+    let named: std.BTreeSet<str> = std.BTreeSet.new()
+    for way in h.paths(pieces.view_of(), in_test, nowhere(), mut above, mut walked) {
+        let said = if word != "" { word.clone() } else if way.method != "" { way.method.clone() } else { "ANY" }
+        let name = if way.path.starts_with("/") { "$said ${way.path}" } else { "$said /${way.path}" }
+        if !named.insert(name.clone()) { continue }
         let one = lead.clone()
         one.pending = .None
-        one.name = if path.starts_with("/") { "$word $path" } else { "$word /$path" }
+        one.name = name
         out.push(one)
     }
     Expanded { leads: move out, stopped: walked.stopped, over: walked.over }

@@ -29,7 +29,7 @@ fn written(calls: Calls, type_ref: u64) -> Written {
             .Elsewhere(element)
         },
         .Outside(_) => .Library,
-        .Open => .Open,
+        .OneOf(_) | .Open => .Open,
     }
 }
 
@@ -77,23 +77,55 @@ priv fn resource_of(
     constants: aleph.framework.facts.Constants, held: std.BTreeMap<u64, Vec<u64>>, declaration: u64,
 ) -> Option<Resource> {
     let part = own_path(facts, marks, calls, constants, declaration)?
-    let out = Resource { part, here: [], elsewhere: [], unsure: false }
     let members = held.get_cloned(declaration) ?? []
+    // The properties of a class that is taken over are read with it, and may name a parent.
+    let out = Resource { part, here: [], elsewhere: [], unsure: takes_over_class(facts, members.view_of(), declaration) }
     for member in members {
         if facts.declarations[member].kind != "kotlin.property" { continue }
         if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
+        // What is not written for a class that is serialized names no parent.
+        if facts.shapes[member].is_computed || is_transient(marks, calls, facts, member) { continue }
         let .Some(type_ref) = facts.shapes[member].result else {
             out.unsure = true
             continue
         }
         match written(calls, type_ref) {
-            .Here(other) => if resource_mark(marks, other) is .Some(_) { out.here.push(other) },
+            .Here(other) => if other < facts.shapes.len() && facts.shapes[other].is_alias {
+                // Another name of a type may stand for a resource.
+                out.unsure = true
+            } else if resource_mark(marks, other) is .Some(_) {
+                out.here.push(other)
+            },
             .Elsewhere(element) => out.elsewhere.push(element),
             .Open => { out.unsure = true },
             .Library => {},
         }
     }
     .Some(out)
+}
+
+/// Whether the class takes over a class, and not only contracts: one is written with what its constructor is
+/// handed, or else the class has constructors of its own that hand it over.
+priv fn takes_over_class(facts: aleph.core.FileFacts, members: [u64], declaration: u64) -> bool {
+    for reference in facts.references {
+        if reference.source == .Some(declaration) && reference.kind == "kotlin.extends" { return true }
+    }
+    if declaration >= facts.shapes.len() || facts.shapes[declaration].supertypes.len() == 0 { return false }
+    for i in 0..members.len() {
+        let member = members[i]
+        if facts.declarations[member].kind != "kotlin.constructor" || member >= facts.shapes.len() { continue }
+        if !facts.shapes[member].is_primary { return true }
+    }
+    false
+}
+
+/// Whether the property is left out of what is serialized.
+priv fn is_transient(
+    marks: aleph.framework.facts.Marks, calls: Calls, facts: aleph.core.FileFacts, member: u64,
+) -> bool {
+    let .Some(mark) = marks.first(member, ["Transient"]) else { return false }
+    if mark.annotation >= facts.annotations.len() { return false }
+    calls.meaning(facts.annotations[mark.annotation].reference) == .Outside("kotlinx.serialization.Transient")
 }
 
 /// The path of the class at `declaration`, through its parents in the file. Where one of them may have a

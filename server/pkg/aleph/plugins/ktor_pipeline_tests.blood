@@ -86,14 +86,13 @@ test "a route with a path in its call is an endpoint, named by what stands aroun
             "plain: PATCH /api/v1 patch() 52-52",
             // Twice in one function is one endpoint, the first.
             "plain: GET /api/v1/twice get() 53-53",
-            // A function of the repository around a route: what it does is not read.
-            "plain: GET /…/wrapped get() 55-55",
             "plain: PUT /body/{path...} put() 57-57",
             // What a function is handed is not followed.
             "outside: GET /…/login get() 62-62",
             "outside: GET /…/users/{id} get() 64-64",
         ]
-        assert found.notes == ["1 $REPEATED"] && found.cut == 0
+        // The route in a function of the repository that says nothing of receiving one is counted.
+        assert found.notes == ["1 $UNSURE", "1 $REPEATED"] && found.cut == 0
     }
 }
 
@@ -140,6 +139,25 @@ test "a request of a client, a function of the program and a path that is not re
         // another type that is named as a verb, and a verb that is given nothing to serve it, make nothing
         // and are not counted.
         assert found.notes == ["1 $UNSURE", "3 $REPEATED"]
+    }
+}
+
+test "a template of constants is the path it writes, and both functions of one name are told apart by the call" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_template_routes"), of_main("ktor_template_paths")])?
+        assert found.rows == [
+            // Constants of another file, one written with another, also an `internal` one.
+            "templates: GET /api/login/mfa get() 15-15",
+            "templates: POST /sso/start post() 16-16",
+            "templates: GET /conformance/due get() 17-17",
+            "templates: GET /users/{id} get() 18-18",
+            "templates: GET /api/v2/x get() 20-20",
+            // A text that holds more than a path, and what is put together with a parameter: one name.
+            "templates: GET /… get() 22-22",
+            // A resource class whose text is a template. `get` is imported from both packages.
+            "templates: GET /api/things @Resource, get() 24-24",
+        ]
+        assert found.notes == ["1 $REPEATED"] && found.cut == 0
     }
 }
 
@@ -299,5 +317,126 @@ test "a parent and a constant of another file name a typed route, whichever file
         )?
         // A parent in a file with a syntax error is not known.
         in_every_order([["ktor_res_one", "ktor_res_broken"]], names, [])?
+    }
+}
+
+/// What one or more samples come to, as a test says it: the endpoints, the notes, and nothing cut.
+priv fn comes_out(names: [str], rows: [str], counted: u64) needs { std.sys.Fs, std.test.Asserts } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let files: Vec<(str, str)> = []
+    for i in 0..names.len() { files.push(of_main(names[i])) }
+    let found = routed(files)?
+    let want: Vec<str> = []
+    for i in 0..rows.len() { want.push(rows[i].clone()) }
+    let notes: Vec<str> = []
+    if counted > 0 { notes.push("$counted $UNSURE") }
+    assert found.rows == want
+    assert found.notes == notes && found.cut == 0
+}
+
+test "a function of a verb's name on a map, a builder of JSON or a client makes no endpoint, and its key is nowhere" {
+    provide { std.sys.SystemFs } {
+        // Those that are given two things or a function are counted, each: a text alone serves nothing.
+        comes_out(["ktor_review_receivers"], [
+            "receivers: PUT /x put() 18-18", "receivers: GET /y get() 19-22",
+            // On a route that a block is given, and in a block that brings nothing.
+            "held: GET /…/applied get() 60-60", "held: GET /…/brought get() 61-61", "held: GET /…/run get() 62-62",
+        ], 8)?
+    }
+}
+
+test "`this` with a label is what is here only where it names what is nearest" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_labels"], [
+            "api: GET /direct get() 29-29",
+            // Passed under the name of the route it stands in, and under that of one further out.
+            "users: GET /v2/users get() 33-33", "users: GET /…/users get() 33-33", "orders: GET /…/orders get() 37-37",
+        ], 4)?
+    }
+}
+
+test "a wrapper puts nothing around only what it calls on the same route and gives last" {
+    provide { std.sys.SystemFs } {
+        // A function that is written inside the parentheses of a call of the program's is counted.
+        comes_out(["ktor_review_wrappers"], [
+            "wrapping: GET /…/a get() 11-11", "wrapping: GET /…/b get() 12-12", "wrapping: GET /same/c get() 13-13",
+            "wrapping: GET /…/d get() 14-14", "wrapping: GET /second/e get() 15-15",
+        ], 1)?
+    }
+}
+
+test "the method around a call goes with the path that the call hands on, one endpoint for each" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_methods"], [
+            "hooks: GET /g/h handle() 23-23", "hooks: POST /h handle() 23-23", "hooks: ANY /n/h handle() 23-23",
+            "inner: PUT /o/i handle() 31-31", "deeper: DELETE /w/wrapped/x handle() 39-39",
+            "patched: PATCH /p handle() 44-44",
+        ], 0)?
+    }
+}
+
+test "each parameter that is a route has the places that pass it" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_places"], [
+            "mount: GET /pub/open get() 18-18", "mount: GET /…/admin get() 19-19",
+            "swapped: GET /…/swapped-open get() 24-24", "swapped: GET /…/swapped-admin get() 25-25",
+        ], 0)?
+    }
+}
+
+test "a parent that may be hidden is not read, and what is not serialized is none" {
+    provide { std.sys.SystemFs } {
+        for order in every_order(["ktor_review_resources", "ktor_review_alias"]) {
+            comes_out(order.view_of(), [
+                // Another name of a type, here and in another file, and a class that is taken over.
+                "resources: GET /…/alias/{id} @Resource, get() 69-69", "resources: GET /…/far/{id} @Resource, get() 70-70",
+                "resources: GET /…/inherited @Resource, get() 71-71",
+                "resources: GET /…/constructed @Resource, get() 72-72",
+                // A contract has nothing that is written.
+                "resources: GET /users/tagged @Resource, get() 73-73",
+                "resources: GET /computed @Resource, get() 74-74", "resources: GET /left @Resource, get() 75-75",
+                "resources: GET /lazy @Resource, get() 76-76", "resources: GET /users/stored @Resource, get() 77-77",
+                // The one handler that a typed route is given.
+                "handled: GET /users @Resource, get() 83-83",
+            ], 0)?
+        }
+    }
+}
+
+test "a class that a function declares and no type argument says is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_inferred"], ["inferred: GET /v2/… get() 9-9", "inferred: GET /v3 get() 10-10"], 0)?
+    }
+}
+
+test "where a file imports both functions of one verb, the shape of each call says which it is" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_both"], [
+            "bare: GET /bare get() 15-15", "pathed: GET /pathed/p get() 19-19",
+            "typed: GET /typed/accounts @Resource, get() 23-23", "taking: GET /taking/… get() 27-27",
+        ], 0)?
+    }
+}
+
+test "a function of the program that takes more than one of Ktor's of its name is counted, and its route not made" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_verbs"], ["get: GET /…/secured/… get() 13-13"], 2)?
+    }
+}
+
+test "a function under another name is what it is declared as, and a type that is not written is not read" {
+    provide { std.sys.SystemFs } {
+        comes_out(["ktor_review_names"], [
+            "renamed: GET /a/x get() 21-21", "renamed: GET /named @Resource, get() 22-22",
+            "renamed: GET /b/… @Resource, reportGet() 23-23",
+        ], 0)?
+    }
+}
+
+test "a route that stands in no function is counted" {
+    provide { std.sys.SystemFs } {
+        let none: Vec<str> = []
+        comes_out(["ktor_review_outside"], none.view_of(), 3)?
     }
 }

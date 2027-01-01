@@ -109,6 +109,9 @@ priv struct Build {
     /// (`MAX_FOLLOWED_TEXTS`). Then how far down the calls reach, and how many are past the bound of that.
     followed: std.BTreeSet<str>,
     followed_passed: std.BTreeSet<u64>,
+    /// The properties with a getter that has a body or with a delegate, and those with a value of their own.
+    computed: std.BTreeSet<u64>,
+    stored: std.BTreeSet<u64>,
     followed_texts: u64,
     spans: Vec<aleph.core.Span>,
     unspanned: u64,
@@ -185,7 +188,7 @@ priv struct Build {
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
-        parameters: std.BTreeMap.new(), passed: [], followed: std.BTreeSet.new(), followed_passed: std.BTreeSet.new(), followed_texts: 0, spans: [], unspanned: 0, literals: [], given_to: std.BTreeMap.new(), annotation: (0, 0), asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), passed: [], followed: std.BTreeSet.new(), followed_passed: std.BTreeSet.new(), computed: std.BTreeSet.new(), stored: std.BTreeSet.new(), followed_texts: 0, spans: [], unspanned: 0, literals: [], given_to: std.BTreeMap.new(), annotation: (0, 0), asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
         by_local: [], written: std.BTreeSet.new(), reference_of: [], named_places: [], fields: [], captured: [],
         capturing: std.BTreeSet.new(), class_floor: 0, unheld: false, loose: 0, term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
@@ -847,6 +850,9 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
         // A wildcard import has no other name, so the path is looked at before its `.*` is added.
         let alias = facts.imports[i].alias.clone()
         if alias != "" {
+            // A call that is followed is followed under its other name too.
+            let path = facts.imports[i].path.view_of()
+            if path.len() > 0 && b.followed.contains(path[path.len() - 1]) { let _ = b.followed.insert(alias.clone()) }
             if unit.asks.may_name(name) { let _ = b.asked_aliases.insert(alias.clone()) }
             let follows = unit.asks.follows(name)
             if follows.len() > 0 { b.followed_aliases.insert(alias, follows) }
@@ -880,6 +886,9 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
             note_given_locals(unit, mut b)
             facts.written = written_texts(unit, b.literals.view_of(), b.given_to, mut b.refused)
         }
+    }
+    for declared in b.computed.to_vec_cloned() {
+        if declared < b.shapes.len() && !b.stored.contains(declared) { b.shapes[declared].is_computed = true }
     }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
@@ -1478,6 +1487,8 @@ priv fn property_term(unit: Unit, b: Build, node: u64) -> Option<u64> {
 priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build) {
     let term = property_term(unit, b, node)
     if nodes.get_cloned(node) is .Some(first) {
+        if unit.child(node, .PropertyDelegate) is .Some(_) { let _ = b.computed.insert(first) }
+        if after_equals(unit, node) is .Some(_) { let _ = b.stored.insert(first) }
         // A getter on the line of the property has been read by now. What it told stays, unless the
         // property has a value of its own.
         if term is .Some(_) && b.shapes[first].result is .None && variables_of(unit, node).len() == 1 {
@@ -1533,6 +1544,9 @@ priv fn enter_accessor(
     unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let declared = nodes.get_cloned(node)
+    if declared is .Some(p) {
+        if unit.node(node) == .Getter && unit.child(node, .FunctionBody) is .Some(_) { let _ = b.computed.insert(p) }
+    }
     let owner = either_of(declared, ctx.owner)
     let scope = new_scope(mut b, ctx.scope, owner, .None)
     let inside = ReferenceContext { scope, owner, in_body: true, initializing: .None }
@@ -1988,9 +2002,9 @@ priv fn fill_local_texts(unit: Unit, mut b: Build) {
 /// The names of the values that a text at `node` reads, where it is literals and names that `+` puts
 /// together and each name is read by a reference: a local, a parameter and a name that nothing may be
 /// said of make none. `it` may be the parameter of a lambda that no name is bound for.
-priv fn names_read(unit: Unit, b: Build, node: u64) -> Vec<str> {
+priv fn names_read(unit: Unit, b: Build, node: u64, templates: bool) -> Vec<str> {
     let out: Vec<str> = []
-    let .Some(names) = names_in(unit, node) else { return out }
+    let .Some(names) = names_in(unit, node, templates) else { return out }
     for name in names {
         let held = b.reference_of.get_cloned(name) ?? 0
         if held == 0 || held > b.references.len() || b.references[held - 1].name == "it" { return [] }
@@ -2000,8 +2014,8 @@ priv fn names_read(unit: Unit, b: Build, node: u64) -> Vec<str> {
 }
 
 /// The text at `node` with the references that read its names.
-priv fn joined_of(unit: Unit, b: Build, node: u64) -> Option<aleph.core.Given> {
-    let .Some(parts) = named_parts(unit, node) else { return .None }
+priv fn joined_of(unit: Unit, b: Build, node: u64, templates: bool) -> Option<aleph.core.Given> {
+    let .Some(parts) = named_parts(unit, node, templates) else { return .None }
     let out: Vec<aleph.core.TextPiece> = []
     for part in parts {
         match part {
@@ -2081,7 +2095,8 @@ priv fn constant_fields(
 /// other constant. A followed value (`TextAsks.followed`), and what a followed call is given first
 /// (`TextAsks.followed_calls`), is told by its references also where the file declares none of its names: what they
 /// mean may be in another file. A file that is read for what is followed has only its `const val`s copied, as
-/// only those may stand in what an annotation is given.
+/// only those may stand in what an annotation is given; there, and only there, a literal that only names are put
+/// into (`"$PREFIX/start"`) is a text with those names.
 ///
 /// Each constant that is told spends one text of the file, and so does each place that is given a text or a
 /// further copy of what another place is given. Each value is walked once, each name sought once. The first
@@ -2103,7 +2118,7 @@ priv fn fill_constants(
     for i in 0..b.named_places.len() {
         let node = b.named_places[i].1
         if at_node.contains(node) { continue }
-        let names = names_read(unit, b, node)
+        let names = names_read(unit, b, node, follows)
         for name in names {
             if sought.insert(name.clone()) { next.push(name.clone()) }
         }
@@ -2127,8 +2142,8 @@ priv fn fill_constants(
                 if follows && !declarations[declared].modifiers.contains("const") { continue }
                 let .Some(value) = after_equals(unit, node) else { continue }
                 // Nothing is copied unless each part is a literal or a name that a reference reads.
-                let .Some(found) = names_in(unit, value) else { continue }
-                let names = names_read(unit, b, value)
+                let .Some(found) = names_in(unit, value, follows) else { continue }
+                let names = names_read(unit, b, value, follows)
                 if names.len() != found.len() { continue }
                 if b.asked >= aleph.core.MAX_ASKED_PER_FILE {
                     b.asked += 1
@@ -2138,7 +2153,7 @@ priv fn fill_constants(
                 let text: aleph.core.Given = if item is .Text(_) {
                     item
                 } else {
-                    let .Some(joined) = joined_of(unit, b, value) else { continue }
+                    let .Some(joined) = joined_of(unit, b, value, follows) else { continue }
                     joined
                 }
                 b.asked += 1
@@ -2176,7 +2191,7 @@ priv fn fill_constants(
             let names = at_node.get_cloned(node) ?? []
             let named_here = for n in 0..names.len() { if told_names.contains(names[n]) { break true } } else { false }
             if named_here || (follows && names.len() > 0) {
-                if joined_of(unit, b, node) is .Some(joined) {
+                if joined_of(unit, b, node, follows) is .Some(joined) {
                     charges.push(sizes.charge(joined, b.references.view_of()))
                     joins.push(joined)
                     at = joins.len()
