@@ -124,22 +124,13 @@ pub fn Resolver.types_of(mut r: Resolver, at: u64, declaration: u64) -> aleph.co
 /// table took, has all its references unresolved.
 pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -> aleph.core.FileResolution {
     let out = aleph.core.FileResolution { outcomes: [], links: [] }
-    let file = (r.numbers.get_cloned(at) ?? .None) ?? r.table.files.len()
-    if file >= r.table.files.len() || r.table.files[file].declarations != facts.declarations.len() {
+    let .Some(file) = r.taken(facts, at) else {
         for _ in 0..facts.references.len() {
             out.outcomes.push(aleph.core.Outcome { bucket: .Unresolved, reason: .Some(.NotFound) })
         }
         return out
     }
-    let loaded = r.table.load(facts, file)
-    r.work.start_file(facts.references.len(), loaded.terms)
-    // Before any reference, so that no result depends on which asks first.
-    if !is_phased(r.table, file) && writes_unread_type(r.table, mut r.work, file, loaded.types) {
-        r.work.unread = .Some(file)
-    }
-    let library = r.table.files[file].library
-    let no_values = library < r.table.libraries.len() && r.table.libraries[library].types_are_no_values
-    r.outside.start_file(facts, library, no_values)
+    let loaded = begin(mut r.table, mut r.work, mut r.outside, facts, file)
     // By reference, the place in `facts.passed` of each call whose argument may be typed, and the places of
     // those that lead to an asked member.
     let asked: std.BTreeMap<u64, u64> = std.BTreeMap.new()
@@ -162,23 +153,12 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     for level in outside_in(facts) {
         for i in level {
             r.work.start_reference()
-            let hit = look_up(r.table, mut r.work, facts, i, loaded)
+            let hit = looked_up(r.table, mut r.work, facts, i, loaded)
             let use_as = facts.references[i].use_as
-            if use_as == .Write || use_as == .Update { hit = assigned_to(hit, use_as == .Update) }
             let from = found.len()
             let place: Option<u64> = if asked.len() > 0 && use_as == .Call { asked.get_cloned(i) } else { .None }
             let leads = place is .Some(_) && leads_to_asked(r.typed, hit)
-            // What was found before the steps ran out may be only a part of what fits.
-            let outcome = if r.work.exhausted() {
-                missed(.TooMany)
-            } else {
-                // Nor is anything certain that was found past a bound or in a circle.
-                if r.work.cut {
-                    hit.sure = false
-                    hit.inside = .None
-                }
-                settle(r.table, mut r.outside, facts, i, hit, mut found)
-            }
+            let outcome = concluded(r.table, mut r.work, mut r.outside, facts, i, move hit, mut found)
             r.work.end_reference()
             out.outcomes[i] = outcome
             spans[i] = (from, found.len())
@@ -211,6 +191,115 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     r.table.unload(loaded)
     if imported.len() > 0 { out.links = in_order(out.links.view_of(), imported.view_of()) }
     out
+}
+
+/// For each of `references` of the file at `at`, read again in full: the element that the second reading
+/// will link it to exactly and alone, or none. Only a value that is read is told. A name alone is told of
+/// none also where a class around it takes over a type from outside, whose member of that name would come
+/// first, unless what was found is declared in that class or one inside it. Makes no element and no link.
+pub fn Resolver.exactly(mut r: Resolver, facts: aleph.core.FileFacts, at: u64, references: [u64]) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..references.len() {
+        out.push(.None)
+        places.insert(references[i], i)
+    }
+    let .Some(file) = r.taken(facts, at) else { return out }
+    // What the names from outside would make goes here and is thrown away.
+    let scratch = new_externals(r.outside.base)
+    let loaded = begin(mut r.table, mut r.work, mut scratch, facts, file)
+    // In the order of `resolve`, so that one is worked out from another in the same way.
+    for level in outside_in(facts) {
+        for i in level {
+            let .Some(place) = places.get_cloned(i) else { continue }
+            if facts.references[i].use_as != .Value { continue }
+            r.work.start_reference()
+            let hit = looked_up(r.table, mut r.work, facts, i, loaded)
+            let symbols = hit.symbols.clone()
+            let found: Vec<aleph.core.Link> = []
+            let outcome = concluded(r.table, mut r.work, mut scratch, facts, i, move hit, mut found)
+            if outcome.bucket == .Exact && found.len() == 1 && found[0].certainty == .Exact
+                && unhidden(r.table, mut r.work, facts, i, loaded, symbols.view_of(), found[0].target) {
+                out[place] = .Some(found[0].target)
+            }
+            r.work.end_reference()
+        }
+    }
+    r.table.unload(loaded)
+    out
+}
+
+/// The table's number of the file at `at` in the list given to `build`; none for one that was left out, or
+/// whose declarations are not those the table took.
+priv fn Resolver.taken(r: Resolver, facts: aleph.core.FileFacts, at: u64) -> Option<u64> {
+    let file = (r.numbers.get_cloned(at) ?? .None)?
+    if file >= r.table.files.len() || r.table.files[file].declarations != facts.declarations.len() { return .None }
+    .Some(file)
+}
+
+/// Loads a file and starts on it what looking its names up works with. The table unloads it.
+priv fn begin(mut t: Table, mut w: Work, mut x: Externals, facts: aleph.core.FileFacts, file: u64) -> Loaded {
+    let loaded = t.load(facts, file)
+    w.start_file(facts.references.len(), loaded.terms)
+    // Before any reference, so that no result depends on which asks first.
+    if !is_phased(t, file) && writes_unread_type(t, mut w, file, loaded.types) { w.unread = .Some(file) }
+    let library = t.files[file].library
+    let no_values = library < t.libraries.len() && t.libraries[library].types_are_no_values
+    x.start_file(facts, library, no_values)
+    loaded
+}
+
+/// What the name of the reference at `i` means where it stands and is used as it is.
+priv fn looked_up(t: Table, mut w: Work, facts: aleph.core.FileFacts, i: u64, loaded: Loaded) -> Hit {
+    let hit = look_up(t, mut w, facts, i, loaded)
+    let use_as = facts.references[i].use_as
+    if use_as == .Write || use_as == .Update { return assigned_to(hit, use_as == .Update) }
+    hit
+}
+
+/// The bucket and the links that a reference comes to.
+priv fn concluded(
+    t: Table, mut w: Work, mut x: Externals, facts: aleph.core.FileFacts, i: u64, move hit: Hit,
+    mut links: Vec<aleph.core.Link>,
+) -> aleph.core.Outcome {
+    // What was found before the steps ran out may be only a part of what fits.
+    if w.exhausted() { return missed(.TooMany) }
+    // Nor is anything certain that was found past a bound or in a circle.
+    if w.cut {
+        hit.sure = false
+        hit.inside = .None
+    }
+    settle(t, mut x, facts, i, hit, mut links)
+}
+
+/// Whether nothing that a type takes over from outside may stand before the declaration at `element`,
+/// which is among `symbols`, where the reference at `i` reads it by its name alone: from there outwards the
+/// type that declares it comes before every type that takes one over.
+priv fn unhidden(
+    t: Table, mut w: Work, facts: aleph.core.FileFacts, i: u64, loaded: Loaded, symbols: [u64], element: u64,
+) -> bool {
+    let .Some(term) = facts.references[i].term else { return false }
+    let id = loaded.terms + term
+    if id >= t.terms.len() { return false }
+    if t.terms[id].sort != .Name { return true }
+    let owners: Vec<u64> = []
+    for k in 0..symbols.len() {
+        if t.symbols[symbols[k]].element != element { continue }
+        if t.symbols[symbols[k]].owner is .Some(owner) { owners.push(owner) }
+    }
+    let at: Option<u64> = .Some(t.terms[id].scope)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return !w.exhausted() && !w.cut }
+        if f >= t.frames.len() || !w.spend(1) { return false }
+        if t.frames[f].symbol is .Some(s) {
+            if is_type(t, s) {
+                for k in 0..owners.len() { if owners[k] == s { return !w.exhausted() && !w.cut } }
+                if ancestry(t, mut w, s).outside { return false }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    false
 }
 
 /// Whether every name the call may mean is a member that was asked for, and none is the repository's.

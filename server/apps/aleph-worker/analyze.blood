@@ -262,12 +262,18 @@ pub fn Outlining.project_files<T: aleph.plugins.Toolbox>(o: Outlining, tools: T)
     out
 }
 
-/// The first pass put together, before the elements of frameworks are made and numbered.
+/// The first pass put together, before the elements of frameworks are made and numbered. A path of an endpoint
+/// that a constant gives is followed here: the files that `asks` names are read again, and given to `take`,
+/// round by round until it names none.
 pub struct Following {
     priv commit: Commit,
     priv plugins: Vec<aleph.core.Plugin>,
     priv found: Outlines,
     priv joining: aleph.plugins.Joining,
+    /// What this round reads again.
+    priv again: Vec<aleph.plugins.Again>,
+    /// The places of its files that have not come.
+    priv due: std.BTreeSet<u64>,
     priv notes: Vec<str>,
     priv note_reasons: std.BTreeMap<str, u64>,
 }
@@ -329,12 +335,82 @@ pub fn Outlining.assemble<T: aleph.plugins.Toolbox>(
     }
     let joining = aleph.plugins.start(mut tools, move texts, commit.project.view_of(), move outlined)
     if joining.over_limit() is .Some(what) { fail Oversize { what: what.clone() } }
-    Following { commit, plugins, found, joining, notes, note_reasons }
+    let out = Following {
+        commit, plugins, found, joining, again: [], due: std.BTreeSet.new(), notes, note_reasons,
+    }
+    out.next_round()
+    out
+}
+
+priv fn Following.next_round(mut f: Following) {
+    f.again = f.joining.again()
+    f.due = std.BTreeSet.new()
+    for one in f.again { let _ = f.due.insert(one.file) }
+}
+
+/// The files that this round reads again; none when the rounds are over.
+pub fn Following.asks(f: Following) -> Vec<Ask> {
+    let places: Vec<u64> = []
+    for one in f.again { places.push(one.file) }
+    asks_of(f.plugins, f.commit.files, places)
+}
+
+/// The names of the constants that are wanted of the files of this round, for the languages that are opened
+/// for it.
+pub fn Following.wanted(f: Following) -> Vec<aleph.core.WantedConstants> {
+    let out: Vec<aleph.core.WantedConstants> = []
+    for one in f.again {
+        if one.names.len() == 0 { continue }
+        out.push(aleph.core.WantedConstants { path: f.commit.files[one.file].path.clone(), names: one.names.clone() })
+    }
+    out
+}
+
+/// The place of a file that is read again, if this round awaits it.
+priv fn Following.awaited(mut f: Following, language: str, path: str) -> Option<u64> {
+    if f.found.at.get_cloned(path) is .Some(i) {
+        if f.found.languages[i] == language && f.due.remove(i) { return .Some(i) }
+    }
+    note_fault(mut f.found.faults, mut f.found.fault_reasons, "TREES", "a tree came that was not asked for")
+    .None
+}
+
+/// One file of the language and grammar last opened in `tools`, read again in full. Nothing of it is kept
+/// but what the join takes.
+pub fn Following.take<T: aleph.plugins.Toolbox>(
+    mut f: Following, mut tools: T, language: str, grammar_name: str, move read: Read,
+) fails { aleph.plugins.ToolboxError } {
+    match move read {
+        .Parsed { path, source, tree } => {
+            let .Some(i) = f.awaited(language, path) else { return }
+            let facts = tools.read(language, grammar_name, path, move source, move tree)?
+            note_faults(mut f.found.faults, mut f.found.fault_reasons, "FILE_FACTS", aleph.core.check_file(f.plugins.view_of(), facts))
+            f.joining.take(mut tools, i, .Some(facts))
+        },
+        .Skipped { path, source: _, reason: _ } => {
+            let .Some(i) = f.awaited(language, path) else { return }
+            f.joining.take(mut tools, i, .None)
+        },
+    }
+}
+
+/// Ends a round. A file that never came is a fault of whoever gave the trees.
+pub fn Following.turn(mut f: Following) {
+    if f.due.len() > 0 {
+        note_fault(mut f.found.faults, mut f.found.fault_reasons, "TREES", "no tree came for a file that was read again")
+    }
+    f.joining.turn()
+    f.next_round()
 }
 
 /// Puts the elements of the revision together, those of frameworks with them, and numbers them.
 pub fn Following.join<T: aleph.plugins.Toolbox>(move f: Following, mut tools: T) -> Linking {
-    let Following { commit, plugins, found, joining, notes, note_reasons } = move f
+    let Following { commit, plugins, found, joining, again: _, due: _, notes, note_reasons } = move f
+    let cut = joining.cut_files()
+    if cut > 0 {
+        count_reason(mut note_reasons, "PATH_CONSTANTS_CUT", cut)
+        notes.push("some paths of endpoints that constants give were not followed, for $cut files")
+    }
     let (joined, assembly) = joining.finish(mut tools)
     count_reason(mut note_reasons, "BUILD_NOT_FOLLOWED", assembly.unfollowed)
     count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed_notes))

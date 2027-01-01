@@ -1,0 +1,155 @@
+/// The texts of constants that the paths of endpoints name in other files. A constant is held by its
+/// element, at most [[MAX_HELD_TEXT]] bytes of it, from the round of the join that reads it to the end of
+/// the join. Like what an annotation is given, it may hold a secret (`aleph.core.Given`), so no type here
+/// that holds one is shown.
+namespace aleph.core
+
+/// The most files with a path that is not read that are read again for it.
+pub const MAX_FOLLOWED_FILES: u64 = 1_024
+/// The most constants whose text is held.
+pub const MAX_HELD_CONSTANTS: u64 = 4_096
+/// The longest text, in bytes, that is held of one: what a path may be written with where it stands
+/// ([[MAX_ANNOTATION_TEXT]]).
+pub const MAX_HELD_TEXT: u64 = 256
+/// The most rounds that read the files that declare constants, one for each file that a constant leads
+/// through.
+pub const MAX_CONSTANT_ROUNDS: u64 = 3
+
+/// A reference of a file and the element that it certainly and alone means.
+@derive(Copy)
+pub struct Referred {
+    pub reference: u64,
+    pub element: u64,
+}
+
+/// What is kept of a constant that was asked for. It is not shown.
+pub enum Kept {
+    Text(str)
+    /// It is no constant whose text is read.
+    Refused
+    /// A bound stood in the way.
+    Cut
+}
+
+/// It is not shown.
+pub struct HeldTexts {
+    priv by: std.BTreeMap<u64, Kept>,
+    /// How many of them are texts.
+    priv texts: u64,
+}
+
+pub fn HeldTexts.new() -> HeldTexts { HeldTexts { by: std.BTreeMap.new(), texts: 0 } }
+
+/// Whether the constant has been answered for, with its text or without.
+pub fn HeldTexts.knows(h: HeldTexts, element: u64) -> bool { h.by.contains(element) }
+
+pub fn HeldTexts.text(h: HeldTexts, element: u64) -> Option<str> {
+    match h.by.get_cloned(element) {
+        .Some(.Text(text)) => .Some(text.clone()),
+        _ => .None,
+    }
+}
+
+pub fn HeldTexts.was_cut(h: HeldTexts, element: u64) -> bool {
+    match h.by.get_cloned(element) {
+        .Some(.Cut) => true,
+        _ => false,
+    }
+}
+
+/// Keeps what the constant at `element` comes to: none and a text over [[MAX_HELD_TEXT]] bytes as refused,
+/// and a text past [[MAX_HELD_CONSTANTS]] of them as cut. One that two declarations give different answers
+/// for is refused.
+pub fn HeldTexts.keep(mut h: HeldTexts, element: u64, move text: Option<str>) {
+    let kept: Kept = match text {
+        .Some(one) => if one.len() > MAX_HELD_TEXT {
+            .Refused
+        } else if h.texts >= MAX_HELD_CONSTANTS {
+            .Cut
+        } else {
+            .Text(one.clone())
+        },
+        .None => .Refused,
+    }
+    if h.by.contains(element) {
+        let same = match (h.by.get_cloned(element), kept) {
+            (.Some(.Text(before)), .Text(now)) => before == now,
+            _ => false,
+        }
+        if !same { h.by.insert(element, .Refused) }
+        return
+    }
+    if kept is .Text(_) { h.texts += 1 }
+    h.by.insert(element, move kept)
+}
+
+/// Keeps that a bound stood in the way of the constant, where nothing else is known of it.
+pub fn HeldTexts.cut(mut h: HeldTexts, element: u64) {
+    if !h.by.contains(element) { h.by.insert(element, .Cut) }
+}
+
+/// What a file that was read again at the join gives.
+pub struct Followed {
+    /// Its leads, as the frameworks make them with the constants that are known.
+    pub leads: Vec<Lead>,
+    /// The text of each declaration that was wanted of it, where it is a constant whose text is read.
+    pub texts: Vec<Option<str>>,
+}
+
+/// Where a walk stands: in which constant of the file, none for what was given, at which piece, and how
+/// many constants deep.
+@derive(Copy)
+priv struct Place {
+    of: Option<u64>,
+    next: u64,
+    depth: u64,
+}
+
+/// The part at `next` of what is put together; none past its end, and of what is not put together.
+priv fn piece_at(given: Given, next: u64) -> Option<TextPiece> {
+    let .Joined(held) = given else { return .None }
+    held.get_cloned(next)
+}
+
+/// The elements of other files that `roots` come to: from each name, through the constants of this file that
+/// the names mean, by element and never by name, within [[MAX_CONSTANT_DEPTH]] and [[MAX_CONSTANT_PIECES]].
+/// `declarations` are the elements that the declarations of the file became.
+pub fn reached(facts: FileFacts, declarations: [u64], meant: [Referred], roots: [Given]) -> Vec<u64> {
+    // The constants of this file by their element, and the other declarations with none.
+    let own: std.BTreeMap<u64, Option<u64>> = std.BTreeMap.new()
+    for d in 0..declarations.len() { own.insert(declarations[d], .None) }
+    for i in 0..facts.constants.len() {
+        let at = facts.constants[i].declaration
+        if at < declarations.len() { own.insert(declarations[at], .Some(i)) }
+    }
+    let by_reference: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..meant.len() { by_reference.insert(meant[i].reference, meant[i].element) }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let out: Vec<u64> = []
+    for r in 0..roots.len() {
+        let pieces: u64 = 0
+        let stack: Vec<Place> = [Place { of: .None, next: 0, depth: 0 }]
+        while stack.len() > 0 && pieces < MAX_CONSTANT_PIECES {
+            let place = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            let found: Option<TextPiece> = if place.of is .Some(at) {
+                piece_at(facts.constants[at].text, place.next)
+            } else {
+                piece_at(roots[r], place.next)
+            }
+            let .Some(piece) = found else { continue }
+            pieces += 1
+            stack.push(Place { of: place.of, next: place.next + 1, depth: place.depth })
+            let .Named(reference) = piece else { continue }
+            let .Some(element) = by_reference.get_cloned(reference) else { continue }
+            if own.get_cloned(element) is .Some(constant) {
+                if constant is .Some(at) && place.depth < MAX_CONSTANT_DEPTH {
+                    stack.push(Place { of: .Some(at), next: 0, depth: place.depth + 1 })
+                }
+            } else if seen.insert(element) {
+                out.push(element)
+            }
+        }
+    }
+    out
+}

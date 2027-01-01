@@ -585,7 +585,8 @@ pub enum Given {
     /// Anything else, or over a bound.
     Unread
     /// Texts and names with `+` between them, told only of what a framework asked for and only where the
-    /// file declares a constant of one of the names ([[Constant]]).
+    /// file declares a constant of one of the names ([[Constant]]), and of a value that is followed, whatever
+    /// its names are.
     Joined(Vec<TextPiece>)
 }
 
@@ -687,9 +688,67 @@ pub struct TextAsks {
     /// Names of calls, as written, of which the type of what they are given first is asked for, each once. No
     /// text is read for them.
     pub typed: Vec<str> = [],
+    /// For a file that is read again at the join: the annotation values that are followed. Of them the texts
+    /// are told, and every name by its reference.
+    pub followed: Vec<FollowedAnnotation> = [],
+    /// For the same reading: the constants that other files name, by file and sorted by path.
+    pub constants: Vec<WantedConstants> = [],
+}
+
+/// The names of the constants of one file that are wanted of it. Which of the constants of a name is meant
+/// is not settled by it: it only decides what is copied.
+@derive(Eq, Show)
+pub struct WantedConstants {
+    pub path: str,
+    pub names: Vec<str>,
 }
 
 pub fn TextAsks.none() -> TextAsks { TextAsks { calls: [], annotations: [], typed: [] } }
+
+/// What a file that is read again at the join is asked for: the followed values and the wanted constants,
+/// and nothing of what the second reading asks.
+pub fn TextAsks.following(plugins: [Plugin], move constants: Vec<WantedConstants>) -> TextAsks {
+    let out = TextAsks.none()
+    for p in plugins {
+        for one in p.followed { out.followed.push(one.clone()) }
+    }
+    out.constants = constants
+    out
+}
+
+/// The names of the values that are followed of an annotation written so, by the rule of [[may_name]].
+pub fn TextAsks.follows(asks: TextAsks, written: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // Every annotation of every file comes here, as for `may_name`.
+    if asks.followed.len() == 0 { return out }
+    let tail = ".$written"
+    for one in asks.followed {
+        if !(one.annotation == written || one.annotation.ends_with(tail)) { continue }
+        for value in one.values { if !out.contains(value) { out.push(value.clone()) } }
+    }
+    out
+}
+
+/// Every reference by which a name stands in an annotation value or a constant of the file, each once.
+pub fn named_in(facts: FileFacts) -> Vec<u64> {
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let out: Vec<u64> = []
+    for annotation in facts.annotations {
+        for value in annotation.values {
+            for item in value.items { named_of(item, mut seen, mut out) }
+        }
+    }
+    for constant in facts.constants { named_of(constant.text, mut seen, mut out) }
+    out
+}
+
+priv fn named_of(given: Given, mut seen: std.BTreeSet<u64>, mut out: Vec<u64>) {
+    let .Joined(pieces) = given else { return }
+    for piece in pieces {
+        let .Named(reference) = piece else { continue }
+        if seen.insert(reference) { out.push(reference) }
+    }
+}
 
 /// All that the plugins ask for.
 pub fn TextAsks.of(plugins: [Plugin]) -> TextAsks {

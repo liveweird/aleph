@@ -4,23 +4,25 @@ namespace aleph.lang.java
 
 /// The values of the annotation at `node`, each with its name, and whether some were left out. With
 /// `wanted`, a framework asked for the annotation: each value is read as [[one_item]] reads it, which
-/// counts in `texts`, and one that the parser may have cut short is not read. `named` gets the value, the
-/// item and the node of each item of such an annotation in which a constant may stand.
+/// counts in `texts`, and one that the parser may have cut short is not read; so are the values named in
+/// `follows`, of an annotation that is followed. `named` gets the value, the item and the node of each item
+/// of such a value in which a constant may stand.
 fn given_values(
-    unit: Unit, node: u64, wanted: bool, mut texts: u64, mut named: Vec<(u64, u64, u64)>,
+    unit: Unit, node: u64, wanted: bool, follows: [str], mut texts: u64, mut named: Vec<(u64, u64, u64)>,
 ) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     for list in unit.children(node) {
         if unit.node(list) is .Identifier | .ScopedIdentifier || is_token(unit, list) { continue }
-        let broken = wanted && has_error(unit, list)
+        let broken = has_error(unit, list)
         for c in unit.children(list) {
             if !is_given(unit, c) { continue }
             if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
             if unit.node(c) != .ElementValuePair {
-                let items: Vec<aleph.core.Given> = if broken {
+                let read = wanted || is_followed(follows, "value")
+                let items: Vec<aleph.core.Given> = if read && broken {
                     [aleph.core.Given.Unread]
                 } else {
-                    items_of(unit, c, wanted, mut texts, out.len(), mut named)
+                    items_of(unit, c, read, mut texts, out.len(), mut named)
                 }
                 out.push(aleph.core.AnnotationValue { name: "value", items })
                 continue
@@ -28,15 +30,22 @@ fn given_values(
             let parts = unit.children(c)
             if parts.len() == 0 { continue }
             let value = parts[parts.len() - 1]
-            let items: Vec<aleph.core.Given> = if broken || (wanted && has_error(unit, c)) {
+            let name = unit.own_name(c)
+            let read = wanted || is_followed(follows, name)
+            let items: Vec<aleph.core.Given> = if read && (broken || has_error(unit, c)) {
                 [aleph.core.Given.Unread]
             } else {
-                items_of(unit, value, wanted, mut texts, out.len(), mut named)
+                items_of(unit, value, read, mut texts, out.len(), mut named)
             }
-            out.push(aleph.core.AnnotationValue { name: unit.own_name(c), items })
+            out.push(aleph.core.AnnotationValue { name, items })
         }
     }
     (out, false)
+}
+
+priv fn is_followed(follows: [str], name: str) -> bool {
+    for i in 0..follows.len() { if follows[i] == name { return true } }
+    false
 }
 
 /// Whether a child of a list of values is one of them: no bracket, comma or comment.

@@ -8,24 +8,93 @@ priv fn a_value(name: str, move items: Vec<aleph.core.Given>) -> aleph.core.Anno
     aleph.core.AnnotationValue { name: name.clone(), items }
 }
 
+/// A file with one name, `P`, that reads a value.
+priv fn naming_file() -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    facts.references.push(aleph.core.Reference {
+        kind: "java.reads", type_kind: "", value_kind: "", source: .None, name: "P", use_as: .Value,
+        term: .None, type_ref: .None, scope: .None, import: .None, line: 1,
+    })
+    facts
+}
+
+/// `P` means a constant of another file, whose text is `held`.
+priv fn knowing(text: str) -> aleph.framework.facts.Constants {
+    let held = aleph.core.HeldTexts.new()
+    held.keep(7, .Some(text.clone()))
+    aleph.framework.facts.Constants.bound(naming_file(), [], [aleph.core.Referred { reference: 0, element: 7 }], held)
+}
+
+/// The paths of an annotation where no name is known.
+priv fn unknown_paths(given: aleph.core.Annotation, names: [str]) -> Paths {
+    paths(naming_file(), aleph.framework.facts.Constants.none(), given, names)
+}
+
 test "the paths of an annotation are those of the names asked for, each once" {
     let given = with_paths([
         a_value("value", [.Text("/a"), .Text("/a"), .Text("/{b:x}")]), a_value("produces", [.Text("CANARY")]),
     ], false)
-    assert paths(given, ["value", "path"]) == ["/a", "/{b}"]
-    assert paths(given, ["path"]) == [""]
+    assert unknown_paths(given, ["value", "path"]).paths == ["/a", "/{b}"]
+    assert unknown_paths(given, ["path"]).paths == [""]
+    assert !unknown_paths(given, ["value"]).open
 }
 
 test "what is not read says so, and is not taken for no path" {
-    assert paths(with_paths([a_value("value", [.Name("CANARY")])], false), ["value"]) == [UNREAD]
-    assert paths(with_paths([a_value("value", [.Unread, .Text("#{CANARY}")])], false), ["value"]) == [UNREAD]
-    assert paths(with_paths([], true), ["value"]) == [UNREAD]
-    assert paths(with_paths([a_value("value", [])], false), ["value"]) == [""]
+    assert unknown_paths(with_paths([a_value("value", [.Name("CANARY")])], false), ["value"]).paths == [UNREAD]
+    let both = with_paths([a_value("value", [.Unread, .Text("#{CANARY}")])], false)
+    assert unknown_paths(both, ["value"]).paths == [UNREAD]
+    assert unknown_paths(with_paths([], true), ["value"]).paths == [UNREAD]
+    assert unknown_paths(with_paths([a_value("value", [])], false), ["value"]).paths == [""]
+}
+
+test "a path that names a constant is read where the constant is known, and is open where it is not" {
+    let named = with_paths([a_value("value", [.Joined([.Named(0)])])], false)
+    let known = paths(naming_file(), knowing("/api/{id}"), named, ["value"])
+    assert known.paths == ["/api/{id}"] && !known.open
+    let unknown = unknown_paths(named, ["value"])
+    assert unknown.paths == [UNREAD] && unknown.open
+    for item in [aleph.core.Given.Name("P"), aleph.core.Given.Unread] {
+        let one = unknown_paths(with_paths([a_value("value", [item.clone()])], false), ["value"])
+        assert one.paths == [UNREAD] && one.open
+    }
+    // One of two is read, and the annotation stays open for the other.
+    let half = with_paths([a_value("value", [.Text("/x"), .Joined([.Named(5)])])], false)
+    let half_read = paths(naming_file(), knowing("/api"), half, ["value"])
+    assert half_read.paths == ["/x", UNREAD] && half_read.open
+    // What no name is asked for in is not open.
+    assert !unknown_paths(named, ["path"]).open
+}
+
+test "a literal that is no path is not open" {
+    for item in [aleph.core.Given.Text("#{CANARY}"), aleph.core.Given.Truth(true), aleph.core.Given.Joined([.Text("/a?b=c")])] {
+        let read = unknown_paths(with_paths([a_value("value", [item.clone()])], false), ["value"])
+        assert read.paths == [UNREAD] && !read.open
+    }
+    let cut = unknown_paths(with_paths([], true), ["value"])
+    assert cut.paths == [UNREAD] && !cut.open
+}
+
+test "a path that is put together is taken by the rule whole, and over the bound it is not read" {
+    let put = with_paths([a_value("value", [.Joined([.Text("/a/"), .Named(0)])])], false)
+    assert paths(naming_file(), knowing("{id:[0-9]+}"), put, ["value"]).paths == ["/a/{id}"]
+    // Each half is a path, and together they are none.
+    let slashes = paths(naming_file(), knowing("/b"), put, ["value"])
+    assert slashes.paths == [UNREAD] && !slashes.open
+    let query = paths(naming_file(), knowing("x?token=CANARY"), put, ["value"])
+    assert query.paths == [UNREAD] && !query.open
+    let most = "a".repeat(aleph.core.MAX_HELD_TEXT - 3)
+    assert paths(naming_file(), knowing(most), put, ["value"]).paths == ["/a/$most"]
+    assert paths(naming_file(), knowing("a$most"), put, ["value"]).paths == [UNREAD]
+    let written = with_paths([a_value("value", [.Text("/${"a".repeat(aleph.core.MAX_HELD_TEXT)}")])], false)
+    assert unknown_paths(written, ["value"]).paths == [UNREAD]
 }
 
 test "every method goes with every path, each name once and at most a bounded number" {
     let out: Vec<aleph.core.Lead> = []
-    leads_of(3, "toy.door", 7, ["GET", "PUT"], ["/a", "/b"], ["", "c"], "@Door", [], mut out)
+    leads_of(3, "toy.door", 7, ["GET", "PUT"], ["/a", "/b"], ["", "c"], "@Door", [], false, mut out)
     let names: Vec<str> = []
     for lead in out { names.push(lead.name.clone()) }
     assert names == ["GET /a", "GET /a/c", "GET /b", "GET /b/c", "PUT /a", "PUT /a/c", "PUT /b", "PUT /b/c"]
@@ -33,6 +102,6 @@ test "every method goes with every path, each name once and at most a bounded nu
     let many: Vec<str> = []
     for i in 0..200 { many.push("/$i") }
     let bounded: Vec<aleph.core.Lead> = []
-    leads_of(0, "toy.door", 1, ["GET"], many, ["", "/x"], "@Door", [], mut bounded)
+    leads_of(0, "toy.door", 1, ["GET"], many, ["", "/x"], "@Door", [], false, mut bounded)
     assert bounded.len() == MOST_ROUTES
 }

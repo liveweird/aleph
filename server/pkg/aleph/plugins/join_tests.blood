@@ -154,6 +154,8 @@ impl Toolbox for WithLingo {
 
     fn asking(mut t: Self, asked: bool) { t.shipped.asking(asked) }
 
+    fn following(mut t: Self, move wanted: Vec<aleph.core.WantedConstants>) { t.shipped.following(wanted) }
+
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { ToolboxError } {
@@ -220,6 +222,17 @@ impl Toolbox for WithLingo {
             out.links.push(aleph.core.Link { reference: i, target, kind: "lingo.calls", certainty: .Exact })
         }
         out
+    }
+
+    fn exactly(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64]) -> Vec<Option<u64>> {
+        t.shipped.exactly(platform, at, facts, references)
+    }
+
+    fn follow(
+        t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
+        held: aleph.core.HeldTexts, wanted: [u64],
+    ) -> aleph.core.Followed {
+        t.shipped.follow(facts, declarations, meant, held, wanted)
     }
 
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
@@ -516,5 +529,43 @@ test "the types of arguments are in the revision's numbers, as the links are" {
             "java.class Customer false true", "java.class Invoice false true", "java.class Stock false true",
             "java.class Order true true",
         ]
+    }
+}
+
+/// So many files, each with a function that a lead stands on.
+priv fn lead_files(count: u64, open: bool) -> Vec<Outlined> {
+    let out: Vec<Outlined> = []
+    for i in 0..count {
+        let lead = aleph.core.Lead {
+            declaration: 0, kind: "spring.endpoint", name: "GET /…", line: 1, evidence: "@RestController", needs: [], open,
+        }
+        out.push(Outlined { language: "lingo", facts: lingo_facts("$i.lingo", "fn serve"), leads: [lead] })
+    }
+    out
+}
+
+test "with no open lead no file is asked for again" {
+    let tools = with_lingo()
+    let joining = start(mut tools, [], [], lead_files(3, false))
+    assert joining.again().len() == 0 && joining.cut_files() == 0
+}
+
+test "past the most files the rest keep their paths and are counted" {
+    let tools = with_lingo()
+    let joining = start(mut tools, [], [], lead_files(aleph.core.MAX_FOLLOWED_FILES + 1, true))
+    let again = joining.again()
+    assert again.len() == aleph.core.MAX_FOLLOWED_FILES && joining.cut_files() == 1
+    assert again[0].file == 0 && again[0].names.len() == 0
+    assert again[again.len() - 1].file == aleph.core.MAX_FOLLOWED_FILES - 1
+}
+
+test "the files asked for are those with an open lead, then those that declare what they name, then the first again" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str, str)> = [
+            ("java", "paths_constants.java", CONTROLLER), ("java", "paths_constants_holder.java", HOLDER),
+        ]
+        let found = rounds_of(files, [], true)?
+        assert found.read == ["paths_constants.java", "paths_constants_holder.java", "paths_constants.java"]
+        assert found.cut == 0
     }
 }

@@ -35,6 +35,11 @@ priv struct Script {
     /// By the path: why the first pass, and the second, get no tree.
     first_skips: std.BTreeMap<str, str>,
     second_skips: std.BTreeMap<str, str>,
+    /// Why a file that is read again for the paths of endpoints gets no tree, and those that were asked for.
+    again_skips: std.BTreeMap<str, str>,
+    again: Vec<str>,
+    /// A path that is never handed out when it is asked for again.
+    again_silent: str,
     /// Paths never handed out, and a path handed out though nobody asked.
     silent: Vec<str>,
     unasked: str,
@@ -46,7 +51,8 @@ priv struct Script {
 
 priv fn script_of(move trees: Vec<Tree>) -> Script {
     Script {
-        trees, first_skips: std.BTreeMap.new(), second_skips: std.BTreeMap.new(), silent: [], unasked: "",
+        trees, first_skips: std.BTreeMap.new(), second_skips: std.BTreeMap.new(), again_skips: std.BTreeMap.new(),
+        again: [], again_silent: "", silent: [], unasked: "",
         linked: [], dependencies: [], unresolved: [],
     }
 }
@@ -98,6 +104,24 @@ priv fn analyzed_by<T: aleph.plugins.Toolbox>(
         }
     }
     let following = outlining.assemble(mut tools, move texts)?
+    loop {
+        let asks = following.asks()
+        if asks.len() == 0 { break }
+        tools.following(following.wanted())
+        for ask in asks {
+            let handed: Vec<str> = []
+            for path in ask.paths {
+                script.again.push(path.clone())
+                if path != script.again_silent { handed.push(path.clone()) }
+            }
+            tools.open(ask.reader.plugin, ask.reader.grammar, script.trees[0].grammar.clone())?
+            for read in move answers(script, handed.view_of(), script.again_skips) {
+                following.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)?
+            }
+        }
+        following.turn()
+    }
+    tools.asking(true)
     let linking = following.join(mut tools)
     for ask in linking.asks() {
         for path in ask.paths { script.linked.push(path.clone()) }
@@ -321,6 +345,8 @@ impl aleph.plugins.Toolbox for Astray {
 
     fn asking(mut t: Self, asked: bool) { t.inner.asking(asked) }
 
+    fn following(mut t: Self, move wanted: Vec<aleph.core.WantedConstants>) { t.inner.following(wanted) }
+
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { aleph.plugins.ToolboxError } {
@@ -360,6 +386,17 @@ impl aleph.plugins.Toolbox for Astray {
             links.push(aleph.core.Link { reference: link.reference, target, kind: link.kind.clone(), certainty: link.certainty })
         }
         aleph.core.FileResolution { outcomes: out.outcomes.clone(), links }
+    }
+
+    fn exactly(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64]) -> Vec<Option<u64>> {
+        t.inner.exactly(platform, at, facts, references)
+    }
+
+    fn follow(
+        t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
+        held: aleph.core.HeldTexts, wanted: [u64],
+    ) -> aleph.core.Followed {
+        t.inner.follow(facts, declarations, meant, held, wanted)
     }
 
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
@@ -490,6 +527,8 @@ impl aleph.plugins.Toolbox for NamesNone {
 
     fn asking(mut t: Self, asked: bool) { t.inner.asking(asked) }
 
+    fn following(mut t: Self, move wanted: Vec<aleph.core.WantedConstants>) { t.inner.following(wanted) }
+
     fn read(
         t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { aleph.plugins.ToolboxError } {
@@ -525,6 +564,17 @@ impl aleph.plugins.Toolbox for NamesNone {
 
     fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
         t.inner.resolve(platform, at, facts)
+    }
+
+    fn exactly(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64]) -> Vec<Option<u64>> {
+        t.inner.exactly(platform, at, facts, references)
+    }
+
+    fn follow(
+        t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
+        held: aleph.core.HeldTexts, wanted: [u64],
+    ) -> aleph.core.Followed {
+        t.inner.follow(facts, declarations, meant, held, wanted)
     }
 
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> { t.inner.outside(platform) }
@@ -586,5 +636,92 @@ test "a file whose language reads no names has no fan numbers, and its flow is c
             if node.cognitive is .Some(points) { numbered += 1; flowing += points }
         }
         assert numbered > 0 && flowing > 0
+    }
+}
+
+priv const JAVA: str = "app/src/main/java/shop"
+
+/// A file of the Java corpus, at a path.
+priv fn java_tree(path: str, name: str) -> Tree needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound,
+} {
+    let corpus = "pkg/aleph/lang/java/testdata"
+    let source = std.sys.Fs.read("$corpus/corpus/${name}.java")?
+    let stream = std.sys.Fs.read("$corpus/golden/header.syntax")?
+    for b in std.sys.Fs.read("$corpus/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let tree = done.pop()?
+    Tree { path: path.clone(), source, tree, grammar: reader.grammar.clone() }
+}
+
+/// A controller, three files whose constants its paths name, and one that has nothing to do with them.
+priv fn constant_trees() -> Script needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError, std.NotFound } {
+    script_of([
+        java_tree("$JAVA/paths/Paths.java", "paths_constants_holder")?,
+        java_tree("$JAVA/paths/wild/Wild.java", "paths_constants_wild")?,
+        java_tree("$JAVA/web/Near.java", "paths_constants_near")?,
+        java_tree("$JAVA/web/OrderController.java", "paths_constants")?,
+        java_tree("$JAVA/web/Other.java", "paths_canary_twice")?,
+    ])
+}
+
+priv fn java_commit_of(script: Script) -> Commit {
+    let out = Commit { files: [], project: ["settings.gradle.kts", "app/build.gradle.kts"] }
+    for i in 0..script.trees.len() {
+        out.files.push(SourceFile { path: script.trees[i].path.clone(), language: "java" })
+    }
+    out
+}
+
+priv fn endpoint_names(done: Analysis) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in done.elements { if e.kind.ends_with(".endpoint") { out.push(e.name.clone()) } }
+    out
+}
+
+test "a revision whose endpoints name constants reads only those files again, and the files of the constants" {
+    provide { std.sys.SystemFs } {
+        let script = constant_trees()?
+        let commit = java_commit_of(script)
+        let done = analyzed(mut script, move commit)?
+        assert std.text.join(done.faults, "; ") == ""
+        assert done.note_reasons.entries_cloned() == []
+        let controller = "$JAVA/web/OrderController.java"
+        assert std.text.join(script.again, "|") == "$controller|$JAVA/paths/Paths.java|$JAVA/paths/wild/Wild.java|$JAVA/web/Near.java|$controller"
+        let names = endpoint_names(done)
+        assert names.contains("GET /api/own") && names.contains("GET /api/orders") && names.contains("GET /api/stock")
+        assert script.linked.len() == 5
+    }
+}
+
+test "a file that is skipped when it is read again keeps its path, and the revision counts it" {
+    provide { std.sys.SystemFs } {
+        let script = constant_trees()?
+        script.again_skips.insert("$JAVA/paths/Paths.java", "TIMEOUT")
+        let commit = java_commit_of(script)
+        let done = analyzed(mut script, move commit)?
+        assert std.text.join(done.faults, "; ") == ""
+        // The file that was lost, and the controller whose paths name its constants.
+        assert done.note_reasons.entries_cloned() == [("PATH_CONSTANTS_CUT", 2)]
+        assert done.notes == ["some paths of endpoints that constants give were not followed, for 2 files"]
+        let names = endpoint_names(done)
+        assert names.contains("GET /…/own") && names.contains("GET /…/stock") && !names.contains("GET /api/own")
+        // The second reading reads it as any other.
+        assert script.linked.len() == 5
+
+        let silent = constant_trees()?
+        silent.again_silent = "$JAVA/paths/wild/Wild.java"
+        let of_silent = java_commit_of(silent)
+        let without = analyzed(mut silent, move of_silent)?
+        // Wanted in each round that reads files of constants, and then cut.
+        assert without.fault_reasons.entries_cloned() == [("TREES", 3)]
+        assert without.faults.contains("no tree came for a file that was read again")
+        assert without.note_reasons.entries_cloned() == [("PATH_CONSTANTS_CUT", 1)]
+        assert !endpoint_names(without).contains("GET /api/stock") && endpoint_names(without).contains("GET /api/items")
     }
 }

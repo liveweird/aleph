@@ -393,7 +393,8 @@ numbers it was built over, and the join (`plugins/join.blood`) translates every 
 the numbering may move without any platform noticing.
 
 The join of the platforms has two halves, so that files can be read between them: `start` assembles and links every
-platform, which can then say what names mean, and `Joining.finish` does steps 3 to 4. Nothing is read between them today.
+platform, which can then say what names mean, and `Joining.finish` does steps 3 to 4. Between them the files with a
+path that a constant gives are read again (step 2b).
 
 **Every element of a framework exists before the numbering; its dependencies come after it.**
 
@@ -403,7 +404,8 @@ platform, which can then say what names mean, and `Joining.finish` does steps 3 
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
 | 1c. In the same pass | A lead that says what a declaration is `called` makes no element: the join keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
-| 3. Elements | The join asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
+| 2b. Constants of paths | A lead whose path is written with a name says that it is `open`. Its file is read again in full, the platform says which declaration each name in a followed value means (`Resolver.exactly`), and the files that declare those are read for their constants, in at most `MAX_CONSTANT_ROUNDS` rounds; then the leads of the first files are made again with the texts (`Joining.again`, `take`, `turn`). With no open lead no file is read | `GET /api/orders` for `@GetMapping(Paths.ORDERS)` |
+| 3. Elements | The join asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | The join keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. The join translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
@@ -415,8 +417,8 @@ Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration o
 file, or a pair that both the code and the framework join is counted twice.
 
 - **Nothing is renumbered after a row is written**, and no room is left in the numbering: ids stay dense.
-- What only pass 2 would reveal is missed, not inserted later. So a constant given as a path, or an annotation of the
-  repository that carries one of the framework's, makes no element today.
+- What only pass 2 would reveal is missed, not inserted later. So an annotation of the repository that carries one of
+  the framework's makes no element today. A constant given as a path is read before the numbering, by step 2b.
 - One exception: an element inside an element from outside (a bean that a library declares) has no range to be in. It
   may be added with the outside ones, at any time.
 - A resolver never links to a framework's element, because no name in the code means one. So a platform's numbers need
@@ -483,13 +485,19 @@ file, or a pair that both the code and the framework join is counted twice.
     - What the calls and values of one file may put together from constants is bounded as well: 4,194,304 bytes and parts
       (`MAX_PUT_TOGETHER`, 512 x 8,192). Each is charged with the largest constant of each name that it writes, before it
       is told. One that no longer fits is not told and is counted into `QUERY_TEXTS_CUT`; a smaller one after it is.
-    - Not read: a constant of another file, a link that is not exact, a name that in Kotlin is a parameter of the
+    - Not read for a query: a constant of another file, a link that is not exact, a name that in Kotlin is a parameter of the
       constructor where it stands, `.formatted(..)`, `String.format`, a number among
       the parts, a template of Kotlin, `NAME.trimIndent()` at the call, and every constant of a file that the parser did
       not take whole.
     - In Kotlin a name inside a class that takes over a type from outside, or under a receiver that nothing shows, is
       linked to the file's own declaration, as every name is. Where that type has a member of the name, the text read is
       the wrong one.
+  - **The values that are followed.** A framework also names in its manifest the annotations, and of each the values,
+    whose names it follows to constants of any file (`followed`): `spring` the `value` and `path` of its six mappings,
+    `jakarta` the `value` of `@Path`. The readers tell them only in the files that are read again at the join
+    (`TextAsks.following`), by the references that read their names (`Given.Joined`), also where the file declares
+    none of the names; of a file that declares a wanted constant they copy the constants of those names. Java's reader
+    does; Kotlin's tells nothing of this yet.
   - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
     `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
@@ -1455,14 +1463,24 @@ handler's said again (`frequency.blood`; the API lists the handler's commits), r
 - **Only a class that is not abstract** has endpoints. An interface with the same annotations may as well describe the
   requests that a program sends, as every such interface with Jakarta's does in the projects measured.
 - **What is kept of a path** is in `path.blood` ([security.md](security.md)): names of variables without their patterns,
-  names of placeholders without their defaults. `…` stands for a part that is not read: a constant, an expression, or a
-  text that is no path.
+  names of placeholders without their defaults. `…` stands for a part that is not read: a name that is not followed
+  (below), an expression, or a text that is no path.
+- **A path that is written with a name** is read where the name surely means a constant, of the same file or another
+  one, in Java (step 2b of "A framework and the numbering"; Kotlin's are not read yet): by an import, a static import,
+  a wildcard, the same package, or a class around or above. The constant is a field that is final, or of an interface,
+  of type `String`, with its text where it is declared, alone or put together with others, and what it all comes to is
+  at most 256 bytes. `…` stands for it where the platform does not link the name exactly and alone, where a bare name
+  stands in a class that takes over a type from outside, where the file that declares it has a syntax error or cannot
+  be read again, and past the bounds: 1,024 files with such a path, 4,096 constants, four constants deep in one file,
+  three rounds of files that declare them. Where one constant takes its text from a constant of another file, it is
+  followed; with two such steps only where the order of the files allows it; with more, never. The revision counts the
+  files that a bound or a failed reading kept from being followed (`PATH_CONSTANTS_CUT`).
 - **A class with no mapping of its own that takes something over** has paths that start with `/…`: Spring takes the mapping
   of a type above it, which may be in any file. Of the 703 endpoints of Spring measured 14 are so,
   nine of them in a class whose interface the build generates.
 - **Bounds:** at most 32 endpoints on one declaration. Equal names on one handler are one.
 - **Not followed:** handlers in interfaces and abstract classes, and those a class takes over; annotations of the program
-  that carry one of these; constants; what goes before every path (`server.servlet.context-path`, `@ApplicationPath`,
+  that carry one of these; what goes before every path (`server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`); a Jakarta method with `@Path` alone, which hands on to another resource; `params`, `headers` and
   media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`,
   Ktor's `routing`), Quarkus' `@Route`, `@MessageMapping` and GraphQL.

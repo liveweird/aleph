@@ -1,0 +1,81 @@
+namespace aleph.core
+
+test "a text over the bound is kept as refused" {
+    let held = HeldTexts.new()
+    held.keep(1, .Some("a".repeat(MAX_HELD_TEXT)))
+    held.keep(2, .Some("a".repeat(MAX_HELD_TEXT + 1)))
+    assert held.text(1) == .Some("a".repeat(MAX_HELD_TEXT))
+    assert held.knows(2) && held.text(2) is .None && !held.was_cut(2)
+}
+
+test "past the most constants nothing more is kept, and it says that it was cut" {
+    let held = HeldTexts.new()
+    // One that is refused holds no text and takes no room.
+    held.keep(MAX_HELD_CONSTANTS + 7, .None)
+    for i in 0..MAX_HELD_CONSTANTS { held.keep(i, .Some("/a")) }
+    assert held.text(MAX_HELD_CONSTANTS - 1) == .Some("/a")
+    held.keep(MAX_HELD_CONSTANTS, .Some("/a"))
+    assert held.knows(MAX_HELD_CONSTANTS) && held.text(MAX_HELD_CONSTANTS) is .None && held.was_cut(MAX_HELD_CONSTANTS)
+}
+
+test "a constant that was refused is known and has no text" {
+    let held = HeldTexts.new()
+    assert !held.knows(3)
+    held.keep(3, .None)
+    assert held.knows(3) && held.text(3) is .None && !held.was_cut(3)
+    // What is known is not cut afterwards, and what is cut says so.
+    held.cut(3)
+    held.cut(4)
+    assert !held.was_cut(3) && held.was_cut(4) && held.knows(4)
+    // Two answers for one element are no answer.
+    held.keep(5, .Some("/a"))
+    held.keep(5, .Some("/a"))
+    assert held.text(5) == .Some("/a")
+    held.keep(5, .Some("/b"))
+    assert held.knows(5) && held.text(5) is .None
+}
+
+priv fn held_facts(move constants: Vec<Constant>) -> FileFacts {
+    FileFacts {
+        path: "a", file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [], lines: 1,
+        origin: .Written, status: .Parsed, constants,
+    }
+}
+
+priv fn one_constant(declaration: u64, move text: Given) -> Constant {
+    Constant { declaration, text, inlined: true }
+}
+
+priv fn referred(reference: u64, element: u64) -> Referred { Referred { reference, element } }
+
+test "what a text comes to is found through the constants of its file, by element" {
+    // Declaration 0 is element 10, a constant made of what reference 1 means; 1 is element 11, no constant.
+    let facts = held_facts([one_constant(0, .Joined([.Named(1), .Text("x")]))])
+    let meant: Vec<Referred> = [referred(0, 10), referred(1, 20), referred(2, 11), referred(3, 30)]
+    let root: Given = .Joined([.Named(0), .Text("/"), .Named(2), .Named(3), .Named(4), .Named(3)])
+    assert reached(facts, [10, 11], meant.view_of(), [root]) == [20, 30]
+    // What is no name leads nowhere.
+    let plain: Vec<Given> = [.Text("a"), .Name("B"), .Unread]
+    assert reached(facts, [10, 11], meant.view_of(), plain.view_of()) == []
+}
+
+test "a circle of constants and a chain past the depth end the walk" {
+    let circle = held_facts([one_constant(0, .Joined([.Named(0), .Named(1)]))])
+    let meant: Vec<Referred> = [referred(0, 10), referred(1, 20)]
+    let root: Given = .Joined([.Named(0)])
+    assert reached(circle, [10], meant.view_of(), [root.clone()]) == [20]
+    // Element 10 + i is a constant that names the next; what the fifth names is not looked at.
+    let constants: Vec<Constant> = []
+    let chain: Vec<Referred> = []
+    let declarations: Vec<u64> = []
+    for i in 0..(MAX_CONSTANT_DEPTH + 1) {
+        constants.push(one_constant(i, .Joined([.Named(i + 1), .Named(100 + i)])))
+        declarations.push(10 + i)
+    }
+    for i in 0..(MAX_CONSTANT_DEPTH + 2) {
+        chain.push(referred(i, 10 + i))
+        chain.push(referred(100 + i, 200 + i))
+    }
+    let found = reached(held_facts(move constants), declarations.view_of(), chain.view_of(), [root])
+    assert found == [203, 202, 201, 200]
+}
