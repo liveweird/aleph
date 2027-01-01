@@ -24,3 +24,69 @@ test "the types of a repository and of an entity that is its own are those of fo
     }
     for name in repositories { assert !records.contains(name) && !name.contains("mongodb") }
 }
+
+/// The targets and certainties of the rows of one `find(Q)` of a repository whose entity's table is element 0,
+/// with the constant `Q` as element 50 and the name linked to `target`. A statement of the text names the
+/// table element 1.
+priv fn found_with_constant(target: u64) -> Vec<str> {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], lines: 9, origin: .Written,
+        status: .Parsed,
+        declarations: [aleph.core.Declaration {
+            kind: "java.field", parent: .None, name: "Q", signature: aleph.core.Signature.none(), modifiers: [],
+            properties: aleph.core.Properties {}, origin: .Written, line_start: 1, line_end: 1,
+        }],
+    }
+    facts.references = [
+        aleph.core.Reference {
+            kind: "java.calls", type_kind: "", value_kind: "", source: .None, name: "find", use_as: .Call,
+            term: .None, type_ref: .None, scope: .None, import: .None, line: 2,
+        },
+        aleph.core.Reference {
+            kind: "java.reads", type_kind: "", value_kind: "", source: .None, name: "Q", use_as: .Value,
+            term: .None, type_ref: .None, scope: .None, import: .None, line: 2,
+        },
+    ]
+    facts.passed = [aleph.core.Passed { reference: 0, text: .Joined([.Named(1)]) }]
+    facts.constants = [aleph.core.Constant { declaration: 0, text: .Text("from Other"), inlined: true }]
+    let resolved = aleph.core.FileResolution {
+        outcomes: [
+            aleph.core.Outcome { bucket: .Container, reason: .None },
+            aleph.core.Outcome { bucket: .Exact, reason: .None },
+        ],
+        links: [aleph.core.Link { reference: 1, target, kind: "java.reads", certainty: .Exact }],
+    }
+    let table = aleph.core.Element {
+        kind: "jakarta.table", name: "other", qualified_name: "other", key: "other", detail: "", modifiers: [],
+        parent: .None, file: .None, line_start: 1, line_end: 1, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+    let catalog = aleph.framework.queries.Catalog.new(
+        [table.clone(), table], [aleph.framework.queries.Entity {
+            element: 1, name: .Some("Other"), class: "p.Other", table: .Some(1),
+        }],
+    )
+    let reads = aleph.framework.facts.Rows.new("x.reads_table")
+    let writes = aleph.framework.facts.Rows.new("x.writes_table")
+    let untold: u64 = 0
+    add_call(
+        catalog, facts, 7, [50], arguments_of(facts), aleph.framework.facts.Constants.of(facts, [50], resolved),
+        aleph.framework.repositories.Call {
+            reference: 0, source: 7, line: 2, name: "find", changes: false, table: .Some(0), certainty: .Exact,
+        },
+        false, mut reads, mut writes, mut untold,
+    )
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    let _ = reads.into(mut out)
+    let rows: Vec<str> = []
+    for d in out.dependencies { rows.push("${d.target} ${"${d.certainty}".replace("Certainty.", "")}") }
+    rows
+}
+
+test "a member that is given a constant of its file is told by the constant's text" {
+    assert found_with_constant(50) == ["1 Exact"]
+}
+
+test "a constant that is not followed leaves the entity's table possible" {
+    assert found_with_constant(51) == ["0 Candidate"]
+}

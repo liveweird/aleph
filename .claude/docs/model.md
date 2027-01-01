@@ -136,6 +136,12 @@ the 321 calls that should give a row Aleph has 319, each to the entity that `jav
 beside them. The two missed are `em.remove(em.find(..))`. No other dependency, element or unresolved name of the ten
 projects changed, but for the use counts of the tables and of the classes around.
 
+**Queries held in constants, measured** on the same ten projects (2027-01-01): 36 more dependencies and 22 more names
+without a table, all in GeoPulse. `javac` was asked for the text that it makes of each constant, and a parser of SQL for
+the tables in it: 47 texts, of which 38 are put together within one file, and Aleph names the same tables for each of
+those, and no other. Of the rest six are `EXPLAIN` with a constant of another file, and three name no table. Nothing else
+changed in the ten projects but the use counts that follow.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 

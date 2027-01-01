@@ -1,0 +1,61 @@
+namespace aleph.core
+
+/// A constant's declaration of this name.
+priv fn summed_declaration(name: str) -> Declaration {
+    Declaration {
+        kind: "lang.field", parent: .None, name: name.clone(), signature: Signature.none(), modifiers: [],
+        properties: Properties {}, origin: .Written, line_start: 1, line_end: 1,
+    }
+}
+
+/// A reference that reads this name.
+priv fn summed_read(name: str) -> Reference {
+    Reference {
+        source: .None, scope: .None, use_as: .Value, kind: "lang.reads", type_kind: "", value_kind: "",
+        name: name.clone(), term: .None, type_ref: .None, import: .None, line: 1,
+    }
+}
+
+priv fn summed_constant(declaration: u64, move text: Given) -> Constant {
+    Constant { declaration, text, inlined: true }
+}
+
+test "a constant is charged its bytes and pieces, with those of the constants that it names" {
+    let declarations: Vec<Declaration> = [summed_declaration("A"), summed_declaration("B"), summed_declaration("A")]
+    let references: Vec<Reference> = [summed_read("A"), summed_read("B"), summed_read("elsewhere")]
+    let constants: Vec<Constant> = [
+        summed_constant(0, .Text("ab")), summed_constant(1, .Joined([.Text("xyz"), .Named(0)])),
+        summed_constant(2, .Text("abcdef")),
+    ]
+    let sizes = Sizes.of(constants.view_of(), declarations.view_of(), references.view_of())
+    // Of two of one name the larger one counts.
+    let one: Given = .Joined([.Named(0)])
+    assert sizes.charge(one, references.view_of()) == 6 + 2
+    // "xyz", the name and what stands for it, and the name of the call.
+    let nested: Given = .Joined([.Named(1)])
+    assert sizes.charge(nested, references.view_of()) == 9 + 4
+    // A name that no constant of the file has is one piece, and so is a name that no reference reads.
+    let unknown: Given = .Joined([.Named(2), .Named(9), .Text("q")])
+    assert sizes.charge(unknown, references.view_of()) == 1 + 3
+    let none: Given = .Name("A")
+    assert sizes.charge(none, references.view_of()) == 0
+}
+
+test "what is charged for one text stops where putting it together does, and a circle ends" {
+    let declarations: Vec<Declaration> = [summed_declaration("A"), summed_declaration("E")]
+    let references: Vec<Reference> = [summed_read("A"), summed_read("E")]
+    let long: Vec<TextPiece> = [.Text("0123456789"), .Named(0), .Named(0)]
+    let empty: Vec<TextPiece> = []
+    for _ in 0..2_000 { empty.push(.Named(1)) }
+    let constants: Vec<Constant> = [summed_constant(0, .Joined(long)), summed_constant(1, .Text(""))]
+    let sizes = Sizes.of(constants.view_of(), declarations.view_of(), references.view_of())
+    let circle: Given = .Joined([.Named(0)])
+    assert sizes.charge(circle, references.view_of()) <= MAX_ASKED_TEXT + MAX_CONSTANT_PIECES
+    // Names of an empty constant are no bytes, and pieces all the same.
+    let many: Given = .Joined(empty)
+    assert sizes.charge(many, references.view_of()) == MAX_CONSTANT_PIECES
+}
+
+test "as much is put together as the most texts of a file come to" {
+    assert MAX_PUT_TOGETHER == MAX_ASKED_PER_FILE * MAX_ASKED_TEXT
+}

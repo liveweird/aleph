@@ -19,3 +19,72 @@ test "a query of @Query is JPQL unless nativeQuery says SQL, and is not read whe
     assert language_of_query(annotation_with([native([.Unread])], false)) is .None
     assert language_of_query(annotation_with([native([])], false)) is .None
 }
+
+priv fn outside_element(kind: str, name: str, qualified_name: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: qualified_name.clone(), key: qualified_name.clone(),
+        detail: "", modifiers: [], parent: .None, file: .None, line_start: 1, line_end: 1,
+        properties: aleph.core.Properties {}, origin: .Synthesized, is_test: false, evidence: "",
+    }
+}
+
+/// The targets of the rows of a file whose one method has `@Query(value = Q, nativeQuery = true)`, with `Q`
+/// linked to `target` and the constant `Q` as element 50.
+priv fn annotated_constant(target: u64) -> Vec<u64> {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], lines: 9, origin: .Written,
+        status: .Parsed,
+        declarations: [
+            aleph.core.Declaration {
+                kind: "java.field", parent: .None, name: "Q", signature: aleph.core.Signature.none(), modifiers: [],
+                properties: aleph.core.Properties {}, origin: .Written, line_start: 1, line_end: 1,
+            },
+            aleph.core.Declaration {
+                kind: "java.method", parent: .None, name: "find", signature: aleph.core.Signature.none(),
+                modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: 2, line_end: 2,
+            },
+        ],
+    }
+    facts.references = [
+        aleph.core.Reference {
+            kind: "java.annotated_with", type_kind: "", value_kind: "", source: .Some(1), name: "Query",
+            use_as: .Type, term: .None, type_ref: .None, scope: .None, import: .None, line: 2,
+        },
+        aleph.core.Reference {
+            kind: "java.reads", type_kind: "", value_kind: "", source: .Some(1), name: "Q", use_as: .Value,
+            term: .None, type_ref: .None, scope: .None, import: .None, line: 2,
+        },
+    ]
+    facts.annotations = [aleph.core.Annotation {
+        reference: 0,
+        values: [
+            aleph.core.AnnotationValue { name: "value", items: [.Joined([.Named(1)])] },
+            aleph.core.AnnotationValue { name: "nativeQuery", items: [.Truth(true)] },
+        ],
+    }]
+    facts.constants = [aleph.core.Constant { declaration: 0, text: .Text("select * from a"), inlined: true }]
+    let resolved = aleph.core.FileResolution {
+        outcomes: [
+            aleph.core.Outcome { bucket: .External, reason: .None },
+            aleph.core.Outcome { bucket: .Exact, reason: .None },
+        ],
+        links: [
+            aleph.core.Link { reference: 0, target: 9, kind: "java.annotated_with", certainty: .Exact },
+            aleph.core.Link { reference: 1, target, kind: "java.reads", certainty: .Exact },
+        ],
+    }
+    let q = Queries.new("x.reads_table", "x.writes_table")
+    q.known.notice([outside_element("jvm.external_type", "Query", "org.springframework.data.jpa.repository.Query")], 9)
+    let catalog = aleph.framework.queries.Catalog.new([outside_element("jakarta.table", "a", "a")], [])
+    let constants = aleph.framework.facts.Constants.of(facts, [50, 51], resolved)
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    q.derive(catalog, facts, 7, [50, 51], resolved, [], 10, constants, mut out)
+    let targets: Vec<u64> = []
+    for d in out.dependencies { targets.push(d.target) }
+    targets
+}
+
+test "a query of @Query that is a constant of its file is the constant's, and one that is not followed is none" {
+    assert annotated_constant(50) == [0]
+    assert annotated_constant(52) == []
+}

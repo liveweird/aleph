@@ -51,8 +51,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   repositories and `EntityManager` alike.
 - [new] **Tell calls on a mock from real ones:** `when(em.find(X.class, 1L))` is told as a read by the test.
 - [todo] **Follow a method reference to a repository** (`forEach(repo::save)`) and Kotlin's `findByIdOrNull`.
-- [todo] **Read a query that is a constant or is put together with one.** Only a literal, a text block and such texts
-  joined by `+` are read, and a local of a method.
+- [new] **Read a query that is a constant of another file** (`@Query(Queries.FIND)`). Constants of the same file are read.
+  Their texts would have to be held in memory between the files, which the owner decides; nothing more would be stored.
+  None of the ten test projects needs it for its queries but in tests (`"EXPLAIN " + CoverageRepository.CELLS_SQL`).
+- [new] **Read a Kotlin template in a query** (`"select $COLUMNS from t"`), where it names constants only.
 - [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate, the `exec` of Exposed,
   `@NamedQuery` with `createNamedQuery`, Hibernate's `Session`, `countQuery`, `@NativeQuery` and the `@Query` of the
   other modules of Spring Data.
@@ -84,7 +86,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
 - [todo] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 204 of 1,072
-  endpoints have a part that is not read, 111 of Conductor's 198, most of them for this.
+  endpoints have a part that is not read, 111 of Conductor's 198, most of them for this. 29 of the 42
+  annotations name a constant of another file, whose texts would have to be held between files, which the owner decides.
+  An endpoint is an element, made before the platform links the names of values.
 - [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`. The first is a setting's value, which is never stored, so it needs the owner's word.
 - [new] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,
