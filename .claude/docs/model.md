@@ -59,8 +59,10 @@ ten changed.
 that was not read now have their whole path, 111 in Conductor, 60 in GeoPulse and 19 in Komga. The other 14 (13 in Apollo,
 1 in Komga) stand in a class that may take a path over from a type outside. `javac` was asked for the value of each
 mapping: all 165 Java handlers whose path names a constant have the path that it gives, and no handler has another one.
-Komga's, in Kotlin, were put together by hand. In five made programs every one of 280 endpoints was as it should be: read,
-or `…` where the name may mean something else or the text is no path. Nothing else of the ten projects changed.
+Komga's, in Kotlin, were put together by hand. In five made programs every one of 284 endpoints was as it should be: read,
+or `…` where the name may mean something else or the text is no path. Nothing else of the ten projects changed. Indexing
+takes at most a second or two longer: the fastest of three runs each was 22.0 and 22.9 s for Conductor, 14.0 and 15.6 for
+GeoPulse, 6.2 and 6.7 for Komga, 12.3 and 11.4 for Toadie.
 
 **Injections, measured** on the same ten projects (2026-12-31): 5,868 links from what is given an object to what provides
 it, 3,916 exact and 1,952 candidate, in the seven projects that use Spring or Jakarta: GeoPulse 2,175, Conductor 1,747,
