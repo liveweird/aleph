@@ -400,3 +400,164 @@ test "a nest of functions deeper than the bound on what is followed is read from
         assert unsure.candidate == depth + 1
     }
 }
+
+/// A framework that asks for the type of what two members of a type from outside are given.
+priv fn asking_plugin() -> aleph.core.Plugin {
+    aleph.core.Plugin {
+        id: "asker", role: .Framework, version: 1, builds_on: ["toy"], file_extensions: [], element_kinds: [],
+        dependency_kinds: [], syntax: .None, typed_calls: ["lib.Db.save", "lib.Db.load"],
+    }
+}
+
+/// A file of a type `Order` and a function `run`, in whose scope `db` is a value of `lib.Db`; returns the term
+/// of `db`.
+priv fn asking_file() -> (aleph.core.FileFacts, u64) {
+    let file = toy_file("a.toy", "shop", [("toy.type", .None, "Order"), ("toy.callable", .None, "run")])
+    toy_import(mut file, ["lib", "Db"], false)
+    let db = typed_value(mut file, "Db")
+    (file, db)
+}
+
+/// A value of the written type, in the scope of `run`.
+priv fn typed_value(mut facts: aleph.core.FileFacts, name: str) -> u64 {
+    let written = toy_type(mut facts, name, 2)
+    let term = toy_term(mut facts, .Typed, "", .None, 2)
+    facts.terms[term].type_ref = .Some(written)
+    term
+}
+
+/// A call from `run` that is given the value, or the type as a class.
+priv fn asked_call(
+    mut facts: aleph.core.FileFacts, name: str, of: Option<u64>, value: Option<u64>, class: Option<u64>,
+) {
+    toy_call(mut facts, name, of, 2)
+    facts.passed.push(aleph.core.Passed {
+        reference: facts.references.len() - 1, text: .Unread, value, class,
+    })
+}
+
+/// Resolves the files, checking every one; returns what the last one came to, and the names of the types
+/// that it was told, as `reference target class sure`.
+priv fn typed_resolve(
+    plugins: [aleph.core.Plugin], files: Vec<aleph.core.FileFacts>,
+) -> (aleph.core.FileResolution, Vec<str>) {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let done = assemble(plugins, [], [], outlines)
+    let elements = done.elements.clone()
+    let resolver = Resolver.build([aleph.core.Library.empty("toy.file")], plugins, elements, done.files, outlines)
+    let checker = aleph.core.Checker.new(plugins)
+    checker.add(elements)
+    let last = aleph.core.FileResolution { outcomes: [], links: [] }
+    let rows: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let outside = resolver.take_external_elements()
+        checker.add(outside)
+        for e in outside { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        rows = []
+        for one in resolved.passed_types {
+            let name = files[i].references[one.reference].name.clone()
+            rows.push("$name ${elements[one.target].qualified_name} ${one.names_class} ${one.sure}")
+        }
+        last = resolved
+    }
+    (last, rows)
+}
+
+priv fn asking_plugins() -> Vec<aleph.core.Plugin> {
+    let out = toy_plugins()
+    out.push(asking_plugin())
+    out
+}
+
+test "the first argument of a call that leads to an asked member is typed: a value by its type, a named class by itself" {
+    let (a, db) = asking_file()
+    let order = typed_value(mut a, "Order")
+    let written = toy_type(mut a, "Order", 2)
+    asked_call(mut a, "save", .Some(db), .Some(order), .None)
+    asked_call(mut a, "load", .Some(db), .None, .Some(written))
+    let (resolved, rows) = typed_resolve(asking_plugins(), [a])
+    assert rows == ["save shop.Order false true", "load shop.Order true true"]
+    // In the order of what was told of the arguments.
+    assert resolved.passed_types[0].reference < resolved.passed_types[1].reference
+}
+
+test "a call of the same name that leads elsewhere, or to a member nobody asked for, is typed for nobody" {
+    let (a, db) = asking_file()
+    let order = typed_value(mut a, "Order")
+    toy_import(mut a, ["lib", "Other"], false)
+    let other = typed_value(mut a, "Other")
+    // A member nobody asked for, the same name on another type, a function of the repository, and a call
+    // on what is not known.
+    asked_call(mut a, "forget", .Some(db), .Some(order), .None)
+    asked_call(mut a, "save", .Some(other), .Some(order), .None)
+    asked_call(mut a, "run", .None, .Some(order), .None)
+    let unknown = toy_term(mut a, .Unknown, "", .None, 2)
+    asked_call(mut a, "save", .Some(unknown), .Some(order), .None)
+    assert typed_resolve(asking_plugins(), [a]).1 == []
+}
+
+test "what is no one type of the repository gives no type" {
+    let (a, db) = asking_file()
+    toy_import(mut a, ["lib", "Other"], false)
+    let outside = typed_value(mut a, "Other")
+    let unknown = toy_term(mut a, .Unknown, "", .None, 2)
+    let text = toy_term(mut a, .Literal, "lib.Text", .None, 2)
+    let nowhere = toy_type(mut a, "Nowhere", 2)
+    let away = toy_type(mut a, "Other", 2)
+    for value in [outside, unknown, text] { asked_call(mut a, "save", .Some(db), .Some(value), .None) }
+    for written in [nowhere, away] { asked_call(mut a, "load", .Some(db), .None, .Some(written)) }
+    // Neither, and places that are none.
+    asked_call(mut a, "save", .Some(db), .None, .None)
+    asked_call(mut a, "save", .Some(db), .Some(1_000), .None)
+    asked_call(mut a, "load", .Some(db), .None, .Some(1_000))
+    assert typed_resolve(asking_plugins(), [a]).1 == []
+}
+
+test "a guessed type is told as not sure" {
+    let (a, db) = asking_file()
+    let order = typed_value(mut a, "Order")
+    let unknown = toy_term(mut a, .Unknown, "", .None, 2)
+    let either = toy_term(mut a, .Either, "", .Some(order), 2)
+    a.terms[either].other = .Some(unknown)
+    asked_call(mut a, "save", .Some(db), .Some(either), .None)
+    assert typed_resolve(asking_plugins(), [a]).1 == ["save shop.Order false false"]
+}
+
+test "typing the arguments changes no outcome and no link" {
+    let (a, db) = asking_file()
+    let order = typed_value(mut a, "Order")
+    let written = toy_type(mut a, "Order", 2)
+    asked_call(mut a, "save", .Some(db), .Some(order), .None)
+    asked_call(mut a, "load", .Some(db), .None, .Some(written))
+    toy_call(mut a, "run", .None, 2)
+    let (without, none) = typed_resolve(toy_plugins(), [a.clone()])
+    let (with, rows) = typed_resolve(asking_plugins(), [a])
+    assert none == [] && rows.len() == 2
+    assert with.outcomes == without.outcomes && with.links == without.links
+}
+
+test "an argument that costs too much is left out, and the file stays bounded" {
+    let (a, db) = asking_file()
+    // A choice between choices, each of values of its own: more of them than one reference may look at.
+    let row: Vec<u64> = []
+    for _ in 0..16_384 { row.push(typed_value(mut a, "Order")) }
+    while row.len() > 1 {
+        let above: Vec<u64> = []
+        for i in 0..row.len() / 2 {
+            let either = toy_term(mut a, .Either, "", .Some(row[2 * i]), 2)
+            a.terms[either].other = .Some(row[2 * i + 1])
+            above.push(either)
+        }
+        row = above
+    }
+    asked_call(mut a, "save", .Some(db), .Some(row[0]), .None)
+    let cheap = typed_value(mut a, "Order")
+    asked_call(mut a, "save", .Some(db), .Some(cheap), .None)
+    let (resolved, rows) = typed_resolve(asking_plugins(), [a])
+    assert rows == ["save shop.Order false true"]
+    assert resolved.passed_types.len() == 1 && resolved.outcomes.len() == 3
+}

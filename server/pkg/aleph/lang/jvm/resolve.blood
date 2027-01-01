@@ -11,11 +11,14 @@ pub struct Resolver {
     numbers: Vec<Option<u64>>,
     work: Work,
     outside: Externals,
+    /// The full names of the members from outside whose first argument a framework asked the type of
+    /// (`Plugin.typed_calls`).
+    typed: std.BTreeSet<str>,
 }
 
 /// `repository` is how many elements the revision has before those from outside are added.
 pub fn Resolver.new(move table: Table, repository: u64) -> Resolver {
-    Resolver { table, numbers: [], work: new_work(), outside: new_externals(repository) }
+    Resolver { table, numbers: [], work: new_work(), outside: new_externals(repository), typed: std.BTreeSet.new() }
 }
 
 /// Builds the symbol table of a revision and the resolver over it, letting go of each file's
@@ -38,6 +41,9 @@ pub fn Resolver.build(
     add_made(mut table)
     let out = Resolver.new(table, elements.len())
     out.numbers = numbers
+    for plugin in plugins {
+        for name in plugin.typed_calls { let _ = out.typed.insert(name.clone()) }
+    }
     out
 }
 
@@ -130,6 +136,17 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     let library = r.table.files[file].library
     let no_values = library < r.table.libraries.len() && r.table.libraries[library].types_are_no_values
     r.outside.start_file(facts, library, no_values)
+    // By reference, the place in `facts.passed` of each call whose argument may be typed, and the places of
+    // those that lead to an asked member.
+    let asked: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    if r.typed.len() > 0 {
+        for i in 0..facts.passed.len() {
+            if facts.passed[i].value is .Some(_) || facts.passed[i].class is .Some(_) {
+                asked.insert(facts.passed[i].reference, i)
+            }
+        }
+    }
+    let led: Vec<u64> = []
     // Where the links of each reference start and end, as they are not found in their order.
     let found: Vec<aleph.core.Link> = []
     let spans: Vec<(u64, u64)> = []
@@ -145,6 +162,8 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
             let use_as = facts.references[i].use_as
             if use_as == .Write || use_as == .Update { hit = assigned_to(hit, use_as == .Update) }
             let from = found.len()
+            let place: Option<u64> = if asked.len() > 0 && use_as == .Call { asked.get_cloned(i) } else { .None }
+            let leads = place is .Some(_) && leads_to_asked(r.typed, hit)
             // What was found before the steps ran out may be only a part of what fits.
             let outcome = if r.work.exhausted() {
                 missed(.TooMany)
@@ -159,6 +178,9 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
             r.work.end_reference()
             out.outcomes[i] = outcome
             spans[i] = (from, found.len())
+            if leads && outcome.bucket == .External {
+                if place is .Some(told) { led.push(told) }
+            }
         }
     }
     for span in spans {
@@ -172,9 +194,50 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
         r.work.end_reference()
         out.outcomes[i] = outcome
     }
+    // Typed last, so that what is typed changes nothing that was resolved. The references were taken level by
+    // level, and the list is told in the order of the facts.
+    led.sort()
+    for place in led {
+        r.work.start_reference()
+        let told = passed_type(r.table, mut r.work, facts.passed[place], loaded.types, loaded.terms)
+        let spent = r.work.exhausted()
+        r.work.end_reference()
+        if !spent && told is .Some(one) { out.passed_types.push(one) }
+    }
     r.table.unload(loaded)
     if imported.len() > 0 { out.links = in_order(out.links.view_of(), imported.view_of()) }
     out
+}
+
+/// Whether every name the call may mean is a member that was asked for, and none is the repository's.
+priv fn leads_to_asked(typed: std.BTreeSet<str>, hit: Hit) -> bool {
+    if hit.symbols.len() > 0 || hit.crowded || hit.outside.len() == 0 { return false }
+    for i in 0..hit.outside.len() {
+        if !typed.contains(hit.outside[i]) { return false }
+    }
+    true
+}
+
+/// The class that the argument names, or the type of its value; none where that is no one type of the
+/// repository. `types` and `terms` are where those of the file were loaded.
+priv fn passed_type(
+    t: Table, mut w: Work, passed: aleph.core.Passed, types: u64, terms: u64,
+) -> Option<aleph.core.PassedType> {
+    let names_class = passed.class is .Some(_)
+    let found: Option<u64> = if passed.class is .Some(written) {
+        written_type(t, mut w, types + written)
+    } else if passed.value is .Some(term) {
+        type_of(t, mut w, terms + term)
+    } else {
+        .None
+    }
+    let .Some(at) = found else { return .None }
+    if at >= w.tys.len() || w.tys[at].sort != .Instance { return .None }
+    let symbol = w.tys[at].symbol
+    let sure = w.tys[at].sure && !w.cut
+    .Some(aleph.core.PassedType {
+        reference: passed.reference, target: t.symbols[symbol].element, names_class, sure,
+    })
 }
 
 /// The references of a file but its imports, by how many functions written in place that have a
