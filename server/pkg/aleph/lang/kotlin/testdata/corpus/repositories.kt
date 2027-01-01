@@ -11,7 +11,7 @@ class Ticket
 interface TicketRepository : JpaRepository<Ticket, Long> {
     fun clean() {
         this.deleteAllInBatch()
-        // With nothing before it, a call of Kotlin is linked to nothing.
+        // With nothing before it, the call is still the repository's own.
         deleteAll()
     }
 }

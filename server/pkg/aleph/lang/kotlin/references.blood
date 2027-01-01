@@ -106,6 +106,9 @@ priv struct Build {
     /// Whether a class was met that is no declaration, as an object in a statement of a script: it sets no
     /// floor, so from there on no local is read.
     unheld: bool,
+    /// The functions around that are written in place and have no scope with a receiver: anonymous
+    /// ones, and those in braces that no call is given.
+    loose: u64,
     /// By node: the term of an expression and the written type, each one more than its place.
     term_of: Vec<u64>,
     type_of: Vec<u64>,
@@ -142,7 +145,7 @@ priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
         parameters: std.BTreeMap.new(), passed: [], asked: 0, asked_aliases: std.BTreeSet.new(),
-        by_local: [], written: std.BTreeSet.new(), class_floor: 0, unheld: false, term_of: [], type_of: [], taken: [],
+        by_local: [], written: std.BTreeSet.new(), class_floor: 0, unheld: false, loose: 0, term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
         type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
         cast_names: std.BTreeMap.new(), casts: [],
@@ -1506,6 +1509,8 @@ priv fn enter_lambda(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build,
         b.terms[receiver].argument = argument
         b.terms[receiver].name = named.clone()
         scope = new_scope(mut b, ctx.scope, .None, .Some(receiver))
+    } else {
+        b.loose += 1
     }
     let inside = ReferenceContext { scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
     if unit.child(node, .LambdaParameters) is .Some(list) {
@@ -1559,6 +1564,9 @@ priv fn enter_anonymous(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bui
             declare_local(mut b, unit.name_in(p, .SimpleIdentifier), term)
         }
     }
+    // Neither what it writes before its name nor what the place it is passed to gives it has a scope.
+    b.loose += 1
+    jobs.push(job(node, inside, .Leave))
     jobs.push(frame)
     push_jobs(jobs, mut stack)
 }
@@ -1684,6 +1692,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let .Some(term) = term_at(b, node) else { return }
     let shape = call_shape(unit, mut b, node, ctx)
     b.terms[term].call = .Some(shape)
+    b.terms[term].in_loose_function = b.loose > 0
     let parts = parts_of(unit, node)
     if parts.len() == 0 { return }
     let callee = parts[0]
@@ -2218,7 +2227,9 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Referen
         },
         .PropertyDeclaration => leave_property(unit, nodes, node, ctx, mut b),
         .Parameter => {},
+        .AnonymousFunction => if b.loose > 0 { b.loose -= 1 },
         .Lambda => {
+            if !b.lambdas.contains(node) && b.loose > 0 { b.loose -= 1 }
             if unit.child(node, .Statements) is .Some(body) {
                 if last_value(unit, b, body) is .Some(t) { b.results.insert(node, t) }
             }

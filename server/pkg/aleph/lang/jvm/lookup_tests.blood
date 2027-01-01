@@ -183,6 +183,34 @@ test "a type alias and a renamed import pass a type below on" {
     }
 }
 
+test "a bare call under a declaration that is given something without writing it is not claimed" {
+    // Nothing is given, then the function, then the type around it.
+    let places: [Option<u64>; 3] = [.None, .Some(1), .Some(0)]
+    for given in places {
+        let a = toy_file("a.toy", "p", [("toy.type", .None, "Owner"), ("toy.callable", .Some(0), "run")])
+        a.shapes[0].supertypes = [toy_type(mut a, "Gone", 0)]
+        if given is .Some(at) { a.declarations[at].signature.context = ["Logger"] }
+        toy_call(mut a, "save", .None, 2)
+        let expected = if given is .None { "Container toy.calls p.Owner Container" } else { "Unresolved NotFound" }
+        assert toy_resolve([a])[0] == [expected]
+    }
+}
+
+test "a receiver chain that is cut short claims nothing" {
+    // The type that would be claimed is the nearest; what is around it may be deeper than is followed.
+    for depth in [3u64, 70] {
+        let declared: Vec<(str, Option<u64>, str)> = [("toy.callable", .None, "outer0")]
+        for i in 1..depth { declared.push(("toy.callable", .Some(i - 1), "outer$i")) }
+        declared.push(("toy.type", .Some(depth - 1), "Owner"))
+        declared.push(("toy.callable", .Some(depth), "run"))
+        let a = toy_file("a.toy", "p", declared)
+        a.shapes[depth].supertypes = [toy_type(mut a, "Gone", 0)]
+        toy_call(mut a, "save", .None, depth + 2)
+        let row = toy_resolve([a])[0][0].clone()
+        assert "$depth: ${row.starts_with("Container ")}" == "$depth: ${depth < 64}"
+    }
+}
+
 test "a name that needs no import stays certain beside a wildcard import where both would not compile" {
     for strict in [true, false] {
         let user = strict_file("User.x", "q", [])

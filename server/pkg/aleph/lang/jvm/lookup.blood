@@ -105,6 +105,8 @@ priv struct Call {
     meant: aleph.core.Meant = .Any,
     /// Made by what takes the created type over (`CallShape.from_below`).
     from_below: bool = false,
+    /// Written inside a function that no call is given (`Term.in_loose_function`).
+    in_loose_function: bool = false,
 }
 
 priv fn any_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true } }
@@ -1442,6 +1444,8 @@ priv struct Implicit {
     hidden: bool,
     /// Those of the receivers, by place, that are a guess: what they have is one too.
     guesses: Vec<u64>,
+    /// Every frame around was looked at, so that no receiver is left out.
+    whole: bool,
 }
 
 /// A receiver of a known type.
@@ -1461,7 +1465,7 @@ priv fn receiving(t: Table, mut w: Work, mut out: Implicit, ty: u64, frame: u64)
 }
 
 priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
-    let out = Implicit { receivers: [], types: [], hidden: false, guesses: [] }
+    let out = Implicit { receivers: [], types: [], hidden: false, guesses: [], whole: false }
     let at: Option<u64> = .Some(frame)
     // Past a type that has no value of the type around it, only what its name reaches is left.
     let outer_values = true
@@ -1519,6 +1523,7 @@ priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
         }
         at = t.frames[f].parent
     }
+    out.whole = at is .None
     out
 }
 
@@ -1701,9 +1706,98 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         return found
     }
     let given = library_call(t, mut w, file, name)
-    if is_empty(given) { return if g.refused.len() > 0 { settled(g) } else { given } }
+    if is_empty(given) {
+        if g.refused.len() > 0 { return settled(g) }
+        // Nothing declares the name and no import gives it: a value around may have taken it over.
+        if taken_over_bare(t, mut w, around, name, call, frame, file) is .Some(holder) { return found_inside(holder) }
+        return given
+    }
     if g.refused.len() > 0 { given.sure = false }
     given
+}
+
+/// The one type around a bare call whose value may have taken the name over from outside, where
+/// every other receiver is known not to have it. The call is then inside that type, as `this.name()`
+/// is. Nothing is claimed where two could have it, or where a receiver cannot be told.
+priv fn taken_over_bare(
+    t: Table, mut w: Work, around: Implicit, name: str, call: Call, frame: u64, file: u64,
+) -> Option<u64> {
+    if call.is_reference || capitalized(name) || w.doubted || w.guessed || !around.whole { return .None }
+    // A function that no call is given may receive a value that nothing shows.
+    if call.in_loose_function { return .None }
+    if from_any(t, file, name) is .Some(_) || is_given_context(t, frame) { return .None }
+    let holders: Vec<u64> = []
+    for i in 0..around.receivers.len() {
+        if !w.spend(1) { return .None }
+        let one = around.receivers[i]
+        if one.offers == .Hidden { return .None }
+        if one.offers == .Outside {
+            let .Some(ty) = one.ty else { return .None }
+            if !silent(t, mut w, file, ty, name) { return .None }
+        } else if one.offers == .Members {
+            if !may_answer(t, mut w, one.holder, name, file, mut holders) { return .None }
+        } else if !statics_may_answer(t, mut w, around, one.holder, name, file, mut holders) {
+            return .None
+        }
+    }
+    if holders.len() == 1 { .Some(holders[0]) } else { .None }
+}
+
+/// Whether some declaration around is given something that its calls do not write.
+priv fn is_given_context(t: Table, frame: u64) -> bool {
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return false }
+        if f >= t.frames.len() { break }
+        if t.frames[f].symbol is .Some(s) {
+            if t.symbols[s].has_context { return true }
+        }
+        at = t.frames[f].parent
+    }
+    true
+}
+
+/// False where a value of the type may have the name and that cannot be claimed. A type that takes
+/// it over from outside is kept among the holders.
+priv fn may_answer(t: Table, mut w: Work, h: u64, name: str, file: u64, mut holders: Vec<u64>) -> bool {
+    if generates(t, h, name) { return false }
+    if t.mixed && (is_made(t, mut w, h) || may_be_unseen(t, mut w, h, name, true, file)) { return false }
+    let above = ancestry(t, mut w, h)
+    if above.unclear { return false }
+    if !above.outside { return true }
+    // An object is its own value: no check can show it to be more.
+    let sort: Sort = if t.symbols[h].is_singleton { .Static } else { .Instance }
+    if !lands_inside(t, mut w, h, sort, name, file) { return false }
+    if !holders.contains(h) { holders.push(h) }
+    true
+}
+
+/// The same for what the name of a type around brings into scope: the companions of it and of what
+/// it takes over. A type whose values are out of reach and that takes something over from outside
+/// may bring in what is not known.
+priv fn statics_may_answer(
+    t: Table, mut w: Work, around: Implicit, of: u64, name: str, file: u64, mut holders: Vec<u64>,
+) -> bool {
+    let above = ancestry(t, mut w, of)
+    if above.unclear { return false }
+    if above.outside && !has_value_around(around, of) { return false }
+    // What the language writes into the type is reached from what is inside its name too.
+    if generates(t, of, name) { return false }
+    let places: Vec<u64> = [of]
+    for up in above.ids { places.push(up) }
+    for place in places {
+        for companion in t.symbols[place].companions {
+            if !w.spend(1) || !may_answer(t, mut w, companion, name, file, mut holders) { return false }
+        }
+    }
+    true
+}
+
+priv fn has_value_around(around: Implicit, of: u64) -> bool {
+    for one in around.receivers {
+        if one.offers == .Members && one.holder == of { return true }
+    }
+    false
 }
 
 /// A function a language gives without an import, or one a wildcard import from outside may give.
@@ -2065,7 +2159,7 @@ priv fn on_declared(
     if from_any(t, file, name) is .Some(full) { return found_outside(full, sure && g.refused.len() == 0) }
     if g.refused.len() > 0 { return after_receiver(t, g, sure, is_call) }
     if sort == .Super && direct_supertypes(t, mut w, owner).ids.len() == 0 { return unbound(.ReceiverUnknown) }
-    not_held(t, mut w, name, is_call, owner, sort, sure, file)
+    not_held(t, mut w, name, is_call, call.is_reference, owner, sort, sure, file)
 }
 
 priv fn member_name_at(
@@ -2092,7 +2186,8 @@ priv fn member_name_at(
 /// where the text shows why: the language writes it there, or the type takes something over from
 /// outside. Else it may be a member of a type below after a check, or an extension from outside.
 priv fn not_held(
-    t: Table, mut w: Work, name: str, is_call: bool, owner: u64, sort: Sort, sure: bool, file: u64,
+    t: Table, mut w: Work, name: str, is_call: bool, is_reference: bool, owner: u64, sort: Sort, sure: bool,
+    file: u64,
 ) -> Hit {
     if import_gone(t, mut w, name, file) { return unbound(.NotFound) }
     if sure && (lands_inside(t, mut w, owner, sort, name, file) || (t.mixed && is_made(t, mut w, owner))) { return found_inside(owner) }
@@ -2108,7 +2203,26 @@ priv fn not_held(
             return hit
         }
     }
+    // A call on the name of a class reaches what its companion has, also what that takes over.
+    if is_call && !is_reference && sure && sort == .Static && !t.symbols[owner].is_singleton {
+        if companion_that_takes(t, mut w, owner, name, file) is .Some(companion) { return found_inside(companion) }
+    }
     unbound(.NotFound)
+}
+
+/// The one companion of the type, where it takes the name over from outside. Not where a type of
+/// the program above it declares the name, which this lookup does not read.
+priv fn companion_that_takes(t: Table, mut w: Work, owner: u64, name: str, file: u64) -> Option<u64> {
+    if t.symbols[owner].companions.len() != 1 || !w.spend(1) { return .None }
+    let companion = t.symbols[owner].companions[0]
+    if generates(t, companion, name) { return .None }
+    if t.mixed && may_be_unseen(t, mut w, companion, name, true, file) { return .None }
+    if !lands_inside(t, mut w, companion, .Static, name, file) { return .None }
+    let wants: [Want; 2] = [.Callables, .Values]
+    for want in wants {
+        if !is_empty(instance_hit(t, mut w, companion, name, file, want, any_call())) { return .None }
+    }
+    .Some(companion)
 }
 
 /// Whether the type, or one it takes over, gets members that no text shows.
