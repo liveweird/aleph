@@ -190,6 +190,13 @@ priv struct Rounds {
 priv fn rounds_of(files: Vec<(str, str, str)>, lost: [str], follow: bool) -> Rounds needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
 } {
+    rounds_with(files, lost, follow, 0)?
+}
+
+/// The same, with `answered` constants held before the first round.
+priv fn rounds_with(
+    files: Vec<(str, str, str)>, lost: [str], follow: bool, answered: u64,
+) -> Rounds needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError } {
     let tools = Shipped.new()
     tools.asking(false)
     let outlined: Vec<Outlined> = []
@@ -201,6 +208,7 @@ priv fn rounds_of(files: Vec<(str, str, str)>, lost: [str], follow: bool) -> Rou
     }
     let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
     let joining = start(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    for i in 0..answered { joining.held.keep(1_000_000 + i, .Refused) }
     let out = Rounds { endpoints: [], others: [], read: [], cut: 0, shown: "" }
     loop {
         let again = joining.again()
@@ -340,7 +348,18 @@ test "a file that cannot be read again keeps the endpoints of its first reading"
         assert lacking(first.endpoints, ["own: GET /…/…", "plain: GET /…/plain"]) == ""
         let holder = rounds_of(path_files(), [HOLDER], true)?
         assert lacking(holder.endpoints, ["own: GET /…/own", "wildcard: GET /…/stock"]) == ""
-        assert holder.cut > 0
+        assert holder.cut == 2
+    }
+}
+
+test "past the most constants that are held no more are asked for, and the files that needed one are counted" {
+    provide { std.sys.SystemFs } {
+        let all_followed = rounds_of(path_files(), [], true)?
+        let one = rounds_with(path_files(), [], true, aleph.core.MAX_HELD_CONSTANTS - 1)?
+        assert all_followed.cut == 1 && one.cut == 1
+        // The class's own `Paths.API` takes the one place; what is its own needs none.
+        assert lacking(one.endpoints, ["own: GET /api/own", "put: GET /api/api/count", "imported: GET /api/…"]) == ""
+        assert lacking(all_followed.endpoints, ["imported: GET /api/orders"]) == ""
     }
 }
 
@@ -407,6 +426,11 @@ priv fn marked_files() -> Vec<(str, str, str)> {
         ("java", "paths_canary_twice.java", "$java/held/Twice.java"),
         ("java", "paths_canary_twice.java", "$java/held/TwiceAgain.java"),
         ("java", "paths_canary_broken.java", "$java/held/Broken.java"),
+        ("java", "paths_canary_far.java", "$java/held/Far.java"),
+        // Two declarations of the type that a controller takes over.
+        ("java", "paths_canary_base.java", "$java/base/Base.java"),
+        ("java", "paths_canary_base.java", "$java/base/BaseAgain.java"),
+        ("kotlin", "paths_canary_holder.kt", "app/src/main/kotlin/shop/marked/kt/held/Held.kt"),
     ]
 }
 
@@ -418,7 +442,12 @@ test "no text of a constant is in an element, a note or anything that is shown" 
             "late: GET /…", "twice: GET /…", "tooLong: GET /…", "broken: GET /…", "produced: GET /shown",
             "get: GET /${"$"}{api.base}/x",
         ]) == ""
-        assert found.endpoints.len() == 10
+        // A chain that ends in what is refused, a text over the bound by what is added to it, a `val` of
+        // Kotlin, and a name that a type taken over, which may be one of two, may hide.
+        assert lacking(found.endpoints, [
+            "chained: GET /…", "cut: GET /…", "kotlins: GET /…", "across: GET /…", "hidden: GET /…/…",
+        ]) == ""
+        assert found.endpoints.len() == 15
         let lowered = ""
         for c in found.shown.chars() { std.text.push_char(mut lowered, std.text.lower_char(c)) }
         assert !lowered.contains("canary")
@@ -434,6 +463,8 @@ priv fn marked_kotlin_files() -> Vec<(str, str, str)> {
         ("kotlin", "paths_canary_twice.kt", "$kotlin/held/Twice.kt"),
         ("kotlin", "paths_canary_twice.kt", "$kotlin/held/TwiceAgain.kt"),
         ("kotlin", "paths_canary_broken.kt", "$kotlin/held/Broken.kt"),
+        ("java", "paths_canary_holder.java", "app/src/main/java/shop/marked/held/Held.java"),
+        ("java", "paths_canary_far.java", "app/src/main/java/shop/marked/held/Far.java"),
     ]
 }
 
@@ -446,7 +477,9 @@ test "no text of a constant of Kotlin is in an element, a note or anything that 
             "twice: GET /…", "tooLong: GET /…", "broken: GET /…", "produced: GET /shown",
             "get: GET /${"$"}{api.base}/x",
         ]) == ""
-        assert found.endpoints.len() == 14
+        // A field of Java that is not final, and a chain of Java that ends in one.
+        assert lacking(found.endpoints, ["javas: GET /…", "chain: GET /…"]) == ""
+        assert found.endpoints.len() == 16
         let lowered = ""
         for c in found.shown.chars() { std.text.push_char(mut lowered, std.text.lower_char(c)) }
         assert !lowered.contains("canary")

@@ -47,6 +47,10 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
 
 1. **Declarations** (phase `READING`). Each file goes through its language's parser, and the plugin takes what it
    declares and names. Then each platform assembles its files into elements, which are numbered in pre-order.
+   Before the numbering, where a path of an endpoint is written with a name, the join reads some files again: those
+   with such a path, then in at most three rounds the files that declare the constants they name, and then the first
+   ones once more where a constant of another file is needed ([plugins.md](plugins.md), step 2b). With no such path
+   no file is read again.
 2. **References** (phase `RESOLVING`, whose progress counts from zero again). The files are read and parsed again, the
    platform binds what they name, and the core scores the constructs of each file. Dependencies and unresolved names
    are written as they come, so no parse tree or reference list outlives its batch.

@@ -245,10 +245,12 @@ handed**, as in `object Users : Table("users")`, is held as what an annotation i
 readers of Java and Kotlin keep the
 texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
 `FileFacts.passed`, `FileFacts.constants`), and in no table. A
-text over 256 bytes is not copied, and what shows the facts shows no text. A constant that the path of an endpoint
-names is held longer, by its element: its written parts, only where they are at most 256 bytes, and the elements of
-the constants of other files that it names, of at most 4,096 constants. The text put together from them, also at most
-256 bytes, is held the same way: from the round that reads the parts to the end of the join (`aleph.core.HeldTexts`).
+text over 256 bytes is not copied, but for what a framework asks for (below) and, at the join, for a value that is
+followed and a constant that is wanted: those are copied up to 8,192 bytes, until the turn of their file ends. What
+shows the facts shows no text. What is held across files is at most 256 bytes: of a constant that the path of an
+endpoint names, by its element, its written parts and the elements of the constants of other files that it names, of at
+most 4,096 constants, and the text put together from them, from the round that reads the parts to the end of the join
+(`aleph.core.HeldTexts`).
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
 call passes a local that is declared with the text, and where it names a constant of its own file, alone, among texts
@@ -283,17 +285,23 @@ lives only while a framework reads it, and gives names by the rules above.
 
 **The constants of a path.** On 2027-01-01 the owner allowed the text of constants to be held in memory across files
 while a revision is indexed; only names are stored. The first reading copies none. Where the path of an endpoint is
-written with a name, the file is read again at the join, and of a mapping annotation's `value` and `path` the texts and
-the names are told. The platform says which declaration each name means, by the lookup of the second reading; only one
-exact link is followed, and for this a name inside a class that takes over a type from outside is refused: a bare one
-unless what it was found to mean is declared in that class or one inside it, a qualified one unless one of them
-declares its first name; in Kotlin a class whose companion takes over such a type counts too. A file that declares such a constant is read
-again too, and of it only the constants of the wanted names are copied, and what they name in that file, four deep: so
-of a file that declares `PATH` twice in two classes both are copied, and the one that is meant is read. Only a constant
-that the compiler puts in place is read (in Java a final `String` field with its value, in Kotlin a `const val`). At
-most 1,024 files are read again for their endpoints, three rounds follow constants from file to file, so that a path
-leads through at most three constants of other files, and the revision counts the files that a bound cut (`PATH_CONSTANTS_CUT`). The text that is put together goes
-whole through the function that gives the path of an endpoint, as a written one does, and nothing else of it is kept.
+written with a name, the file is read again at the join, and of a mapping annotation's `value` and `path` the texts
+and the names are told. The platform says which declaration each name means, by the lookup of the second reading; only
+one exact link is followed, and for this a name inside a class that takes over a type from outside, or one that cannot
+be told apart, is refused: a bare one unless what it was found to mean is declared in that class or one inside it, a
+qualified one unless one of them declares its first name; in Kotlin a class whose companion takes over such a type
+counts too. A file that declares such a constant is read again too, and of it only the constants of the wanted names
+are copied, and what they name in that file, four deep: so of a file that declares `PATH` twice in two classes both
+are copied, and the one that is meant is read. Only a constant that the compiler puts in place is read (in Java a
+final `String` field with its value, in Kotlin a `const val`). At most 1,024 files are read again for their endpoints
+and as many for constants in each round, no more than 4,096 constants are held or asked, three rounds follow constants
+from file to file, so that a path leads through at most three constants of other files, and the revision counts the
+files that a bound cut (`PATH_CONSTANTS_CUT`; not a text over 256 bytes, nor a chain over four deep in one file). The
+annotations whose values are followed are told by their written simple name here, and their package only after the
+link: so one of another package that is written the same, as Retrofit's `@Path`, is followed too. The file of a
+constant that it names is then read, and the text held to the end of the join, though no element comes of it. A text
+is put together whole or not at all, and it goes whole through the function that gives the path of an endpoint, as a
+written one does, and nothing else of it is kept.
 
 One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to

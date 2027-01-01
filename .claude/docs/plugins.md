@@ -1511,15 +1511,17 @@ stop working and a comparison across the upgrade shows it gone and new, while it
   a companion; it has its text where it is declared, alone or put together with others, and what it all comes to is at
   most 256 bytes. A `val` without `const`, a template (`"$BASE/x"`) and a constant imported under another name are
   not read. `…` stands for it where the platform does not link the name exactly and alone, where a name stands
-  inside the body of a class that takes over a type from outside (a member of that type may be meant: a bare name is
+  inside the body of a class that takes over a type from outside, or one that cannot be told apart, as one that two
+  declarations may be (a member of that type may be meant: a bare name is
   read only if that class or one inside it declares it, a qualified one only if one of them declares its first name;
   in Kotlin a companion that takes over such a type counts as its class doing so; the annotations of a Java class
   itself are outside its body), where the file that declares it has a syntax error or cannot
   be read again, where constants name each other in a circle, and past the bounds: 1,024 files with such a path, 4,096
-  constants, four constants deep in one file, and three constants of other files one after another. So a path may name
+  constants held or asked, 1,024 files of constants in a round, four constants deep in one file, and three constants of other files one after another. So a path may name
   a constant that takes its text from one of a second file, which takes it from one of a third; a fourth is never
   followed, whatever the files are called. The revision counts the files that a bound or a failed reading kept from
-  being followed (`PATH_CONSTANTS_CUT`).
+  being followed (`PATH_CONSTANTS_CUT`), with two exceptions that leave `…` and are not counted: a path or a constant
+  over 256 bytes, and more than four constants one inside another in one file.
 - **A class with no mapping of its own that takes something over** has paths that start with `/…`: Spring takes the mapping
   of a type above it, which may be in any file. Of the 703 endpoints of Spring measured 14 are so,
   nine of them in a class whose interface the build generates.

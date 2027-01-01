@@ -75,6 +75,9 @@ pub fn HeldTexts.new() -> HeldTexts {
 /// Whether the constant has been answered for, with its parts or without.
 pub fn HeldTexts.knows(h: HeldTexts, element: u64) -> bool { h.parts.contains(element) }
 
+/// How many constants have been answered for.
+pub fn HeldTexts.answered(h: HeldTexts) -> u64 { h.known.len() }
+
 priv fn same_parts(a: HeldParts, b: HeldParts) -> bool {
     match (a, b) {
         (.Pieces(before), .Pieces(now)) => before == now,
@@ -191,7 +194,8 @@ priv fn piece_at(given: Given, next: u64) -> Option<TextPiece> {
 priv struct Walk {
     /// Its parts in their order, each text joined to the one before it.
     pieces: Vec<HeldPiece>,
-    /// Whether they are all of it: each name means a constant whose text the compiler puts in place.
+    /// Whether they are all of it: each name means a constant whose text the compiler puts in place, and the
+    /// texts are at most [[MAX_HELD_TEXT]] bytes.
     whole: bool,
     /// Whether it has more than [[MAX_CONSTANT_PIECES]] parts.
     over: bool,
@@ -216,6 +220,7 @@ priv fn by_reference(meant: [Referred]) -> std.BTreeMap<u64, u64> {
 
 /// Goes through `root`: the constants of this file that its names mean are put in, by element and never by
 /// name, at most [[MAX_CONSTANT_DEPTH]] of them one inside another, and each constant of another file is a part.
+/// What does not go in makes the walk not whole: no part of a text ever stands for all of it.
 priv fn walked(
     facts: FileFacts, own: std.BTreeMap<u64, Option<u64>>, meant: std.BTreeMap<u64, u64>, root: Given,
 ) -> Walk {
@@ -225,6 +230,7 @@ priv fn walked(
         return out
     }
     let count: u64 = 0
+    let bytes: u64 = 0
     let stack: Vec<Place> = [Place { of: .None, next: 0, depth: 0 }]
     while stack.len() > 0 {
         let place = stack[stack.len() - 1]
@@ -244,12 +250,14 @@ priv fn walked(
         stack.push(Place { of: place.of, next: place.next + 1, depth: place.depth })
         match piece {
             .Text(text) => if text != "" {
+                bytes += text.len()
+                if bytes > MAX_HELD_TEXT {
+                    out.whole = false
+                    break
+                }
                 let last = out.pieces.len()
                 if last > 0 && out.pieces[last - 1] is .Text(before) {
-                    // Past what is held, no more is copied.
-                    if before.len() + text.len() <= MAX_HELD_TEXT + 1 {
-                        out.pieces[last - 1] = .Text("$before$text")
-                    }
+                    out.pieces[last - 1] = .Text("$before$text")
                 } else {
                     out.pieces.push(.Text(text.clone()))
                 }
@@ -260,7 +268,8 @@ priv fn walked(
                     continue
                 }
                 if own.get_cloned(element) is .Some(constant) {
-                    if constant is .Some(at) && facts.constants[at].inlined && place.depth < MAX_CONSTANT_DEPTH {
+                    if constant is .Some(at) && facts.constants[at].inlined && place.depth < MAX_CONSTANT_DEPTH
+                        && facts.constants[at].text is .Text(_) | .Joined(_) {
                         stack.push(Place { of: .Some(at), next: 0, depth: place.depth + 1 })
                     } else {
                         out.whole = false
@@ -290,21 +299,30 @@ pub fn reached(facts: FileFacts, declarations: [u64], meant: [Referred], roots: 
     out
 }
 
-/// What the constant at the declaration `at` of the file comes to there, to be kept (`HeldTexts.keep`).
-pub fn constant_parts(facts: FileFacts, declarations: [u64], meant: [Referred], at: u64) -> HeldParts {
-    let found: Option<u64> = .None
-    for i in 0..facts.constants.len() { if facts.constants[i].declaration == at { found = .Some(i) } }
+/// What the constant at the declaration `at` of the file comes to there; `own` and `named` are what [[own_of]]
+/// and [[by_reference]] give of the file.
+priv fn parts_at(
+    facts: FileFacts, declarations: [u64], own: std.BTreeMap<u64, Option<u64>>, named: std.BTreeMap<u64, u64>,
+    at: u64,
+) -> HeldParts {
+    let found: Option<u64> = if at < declarations.len() { own.get_cloned(declarations[at]) ?? .None } else { .None }
     // Past what a file is read for, a constant is not told.
     let .Some(i) = found else { return if facts.untold_texts > 0 { .Cut } else { .Refused } }
     if !facts.constants[i].inlined { return .Refused }
-    let walk = walked(facts, own_of(facts, declarations), by_reference(meant), facts.constants[i].text)
+    let walk = walked(facts, own, named, facts.constants[i].text)
     if walk.over { return .Cut }
     if !walk.whole { return .Refused }
-    let bytes: u64 = 0
-    for p in 0..walk.pieces.len() {
-        if walk.pieces[p] is .Text(text) { bytes += text.len() }
-    }
-    if bytes > MAX_HELD_TEXT { return .Refused }
     if walk.pieces.len() > MAX_HELD_PIECES { return .Cut }
     .Pieces(walk.pieces.clone())
+}
+
+/// What the constant at each of the declarations `wanted` of the file comes to there, in their order, to be
+/// kept (`HeldTexts.keep`).
+pub fn constant_parts(facts: FileFacts, declarations: [u64], meant: [Referred], wanted: [u64]) -> Vec<HeldParts> {
+    let out: Vec<HeldParts> = []
+    if wanted.len() == 0 { return out }
+    let own = own_of(facts, declarations)
+    let named = by_reference(meant)
+    for i in 0..wanted.len() { out.push(parts_at(facts, declarations, own, named, wanted[i])) }
+    out
 }

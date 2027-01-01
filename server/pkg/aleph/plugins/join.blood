@@ -496,15 +496,19 @@ pub fn Joining.again(j: Joining) -> Vec<Again> {
         for file in j.waiting.to_vec_cloned() { out.push(Again { file, names: [] }) }
         return out
     }
-    let names: Vec<Vec<str>> = []
-    for _ in 0..j.all.files.len() { names.push([]) }
+    // By file and name, each once: the files come in their order.
+    let sought: std.BTreeSet<(u64, str)> = std.BTreeSet.new()
     for element in j.wanted.to_vec_cloned() {
         let .Some(file) = j.file_of_element(element) else { continue }
-        let name = j.all.elements[element].name.clone()
-        if !names[file].contains(name) { names[file].push(name) }
+        let _ = sought.insert((file, j.all.elements[element].name.clone()))
     }
-    for file in 0..names.len() {
-        if names[file].len() > 0 { out.push(Again { file, names: names[file].clone() }) }
+    for (file, name) in sought.to_vec_cloned() {
+        let last = out.len()
+        if last > 0 && out[last - 1].file == file {
+            out[last - 1].names.push(name.clone())
+        } else {
+            out.push(Again { file, names: [name.clone()] })
+        }
     }
     out
 }
@@ -550,6 +554,32 @@ priv fn Joining.any_cut(j: Joining, needs: [u64]) -> bool {
     false
 }
 
+/// Asks for the constants at `elements`. No more are asked for once [[aleph.core.MAX_HELD_CONSTANTS]] are held
+/// or asked: what is left out is never held, so a path that needs it is counted as cut.
+fn Joining.ask(mut j: Joining, elements: [u64]) {
+    for i in 0..elements.len() {
+        if j.held.answered() + j.asked.len() >= aleph.core.MAX_HELD_CONSTANTS { return }
+        let _ = j.asked.insert(elements[i])
+    }
+}
+
+/// A round that reads the files of constants reads at most as many of them as there are files read for their
+/// paths ([[aleph.core.MAX_FOLLOWED_FILES]]), in the order of the files. What is wanted of the others is cut.
+priv fn Joining.leave_out(mut j: Joining) {
+    let files: std.BTreeSet<u64> = std.BTreeSet.new()
+    for element in j.asked.to_vec_cloned() {
+        if j.file_of_element(element) is .Some(file) { let _ = files.insert(file) }
+    }
+    if files.len() <= aleph.core.MAX_FOLLOWED_FILES { return }
+    let last = files.to_vec_cloned()[aleph.core.MAX_FOLLOWED_FILES - 1]
+    for element in j.asked.to_vec_cloned() {
+        if j.file_of_element(element) is .Some(file) && file > last {
+            j.held.cut(element)
+            let _ = j.asked.remove(element)
+        }
+    }
+}
+
 /// A file that cannot be read as it was keeps the leads of its first reading, and what was asked of it is
 /// not read. One that merely has a syntax error is not counted.
 priv fn Joining.unread(mut j: Joining, file: u64, faulty: bool) {
@@ -572,7 +602,8 @@ priv fn Joining.hold(mut j: Joining, element: u64, move parts: aleph.core.HeldPa
     }
     j.held.keep(element, move parts)
     let _ = j.asked.remove(element)
-    for one in j.unknown(named.view_of()) { let _ = j.asked.insert(one) }
+    let unknown = j.unknown(named.view_of())
+    j.ask(unknown.view_of())
 }
 
 /// Takes what a file that `again` named reads as now; none where it was not read. A file whose declarations
@@ -591,10 +622,12 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
     }
     let declarations = j.all.files[file].declarations.clone()
     let meant = j.meant_of(mut tools, file, read)
+    let wanted: Vec<u64> = []
     for d in 0..declarations.len() {
-        if !j.wanted.contains(declarations[d]) || !j.asked.contains(declarations[d]) { continue }
-        j.hold(declarations[d], aleph.core.constant_parts(read, declarations.view_of(), meant.view_of(), d))
+        if j.wanted.contains(declarations[d]) && j.asked.contains(declarations[d]) { wanted.push(d) }
     }
+    let parts = aleph.core.constant_parts(read, declarations.view_of(), meant.view_of(), wanted.view_of())
+    for i in 0..parts.len() { j.hold(declarations[wanted[i]], parts[i].clone()) }
     if !j.waiting.contains(file) || j.round is .Holders(_) { return }
     let roots: Vec<aleph.core.Given> = []
     for annotation in read.annotations {
@@ -606,7 +639,7 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
     let unknown = j.unknown(needs.view_of())
     let last = j.round is .Last
     if unknown.len() > 0 && !last {
-        for one in unknown { let _ = j.asked.insert(one) }
+        j.ask(unknown.view_of())
         return
     }
     if read.untold_texts > 0 || unknown.len() > 0 || j.any_cut(needs.view_of()) { let _ = j.cut.insert(file) }
@@ -631,6 +664,7 @@ pub fn Joining.turn(mut j: Joining) {
             j.waiting = std.BTreeSet.new()
         },
     }
+    if j.round is .Holders(_) { j.leave_out() }
     if j.round is .Last { j.held.put_together() }
     j.wanted = j.asked.clone()
 }

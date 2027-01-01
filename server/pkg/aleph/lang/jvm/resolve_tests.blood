@@ -763,6 +763,48 @@ test "a name is not told where a companion takes over a type from outside" {
     ]
 }
 
+/// Two files of the package that each declare a type `Base`, so that which of them is taken over cannot be told.
+priv fn two_bases() -> Vec<aleph.core.FileFacts> {
+    let files = constant_holders()
+    files.push(toy_file("base.toy", "shop", [("toy.type", .None, "Base")]))
+    files.push(toy_file("other.toy", "shop", [("toy.type", .None, "Base")]))
+    files
+}
+
+/// `Door` with `run`, which reads `BASE` by its name, or `Paths.API`. `Door`, or its companion, takes over `Base`.
+priv fn below_one_of_two(qualified: bool, companion: bool) -> aleph.core.FileFacts {
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Companion"),
+        ("toy.callable", .Some(0), "run")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["shop", "paths", "Paths", "BASE"], false)
+    user.shapes[1].is_companion = true
+    let taking: u64 = if companion { 1 } else { 0 }
+    user.shapes[taking].supertypes = [toy_type(mut user, "Base", 0)]
+    if qualified { named_of(mut user, "Paths", "API", 3) } else { bare_value_read(mut user, "BASE", 3) }
+    user
+}
+
+test "a bare name is not told where what a type takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(false, false))
+    assert told_against_linked(files) == ["BASE - shop.paths.Paths.BASE"]
+}
+
+test "a qualified name is not told where what a type takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(true, false))
+    assert told_against_linked(files) == ["API - shop.paths.Paths.API"]
+}
+
+test "a name is not told where what a companion takes over may be one of two" {
+    let files = two_bases()
+    files.push(below_one_of_two(false, true))
+    assert told_against_linked(files) == ["BASE - shop.paths.Paths.BASE"]
+    let qualified = two_bases()
+    qualified.push(below_one_of_two(true, true))
+    assert told_against_linked(qualified) == ["API - shop.paths.Paths.API"]
+}
+
 test "a file whose declarations are not those of the table is told nothing" {
     let files = constant_holders()
     files.push(constant_user(false))

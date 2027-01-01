@@ -106,8 +106,12 @@ choice, so a choice outlasts every index. A `*_host` column is the family of the
   one of its bounds, so reads of settings are missing), `WIRING_CUT` (the same of injections), `JOINS_CUT` (the same of what
   joins the tables), `STATEMENTS_CUT` (the same of what reads and writes them), `QUERY_NAMES_UNTOLD` (names in the texts
   of queries that lead to no one table, once for each file with its number), `QUERY_TEXTS_CUT` (calls and values of
-  annotations past the most texts that are read of one file), `PATH_CONSTANTS_CUT` (files for which a path of an
-  endpoint that a constant gives was not followed: past a bound, or a file that could not be read again) and `PLATFORM` (the rest of what a
+  annotations past the most texts that are read of one file), `PATH_CONSTANTS_CUT` (files with a path of an
+  endpoint that a constant gives and that was left for a bound: more than 1,024 files with such a path, 4,096 constants
+  held or asked, 1,024 files of constants in a round, more than three constants of other files one after another, 64
+  parts of one constant, 1,024 parts of one text across files, or more texts than one file is read for; and files that
+  could not be read again as they were. Not counted: a text over 256 bytes, more than four constants one inside another
+  in one file, and what a syntax error, a circle or a name that is not linked exactly keeps from being read) and `PLATFORM` (the rest of what a
   platform says, such as files in no source set). Those of `faults`, the mistakes of a plugin, say which check found
   them: `FILE_FACTS`, `ELEMENTS`, `RESOLUTION`, `DEPENDENCIES` and `TREES`. The lines themselves are not stored or
   logged, since they name files. The API does not serve either.

@@ -50,6 +50,12 @@ class Marked {
     @GetMapping(value = [Held.SHOWN], produces = [Held.MEDIA], params = [Held.PARAM], headers = [Held.HEADER])
     fun produced() = Unit
 
+    @GetMapping(shop.marked.held.Held.LATE)
+    fun javas() = Unit
+
+    @GetMapping(shop.marked.held.Held.CHAIN)
+    fun chain() = Unit
+
     companion object {
         const val OWN_PLACED = "\${api.base:CANARY-own-default}/own"
         const val OWN_UNUSED = "/CANARY-own-unused"
