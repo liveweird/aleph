@@ -54,6 +54,13 @@ priv const OTHER_UPDATES: [str; 5] = ["ignore", "low_priority", "or", "statistic
 /// `rows from (..)`, of `final table (..)` or of `from last over (..)`, or a partition hides the alias.
 priv const NEVER_AFTER_A_TABLE: [str; 6] = ["from", "over", "partition", "respect", "subpartition", "table"]
 
+/// What a piece of a statement may start with, other than a whole statement or a query of a `with`.
+priv const STARTS_PIECE: [str; 11] = [
+    "cross", "except", "from", "full", "inner", "intersect", "join", "left", "natural", "right", "union",
+]
+/// The words of which one in capitals says that a text is SQL.
+priv const TELLING: [str; 6] = ["FROM", "INTO", "JOIN", "SELECT", "UPDATE", "WITH"]
+
 /// The names that a query gives, each once in each list, in no order that means anything.
 pub struct Named {
     pub reads: Vec<str>,
@@ -168,12 +175,16 @@ priv struct Reading {
     aliases: std.BTreeSet<str>,
     named: Named,
     refused: bool,
+    /// The text may be a piece of a statement, and the program may put things into it.
+    piece: bool,
+    /// What is put in may be a query of a `with`, which then hides a table of its name.
+    hiding: bool,
 }
 
 priv fn Reading.new(language: Language) -> Reading {
     Reading {
         language, frame: Frame.new(false, ""), around: [], queries: std.BTreeMap.new(), aliases: std.BTreeSet.new(),
-        named: Named { reads: [], writes: [] }, refused: false,
+        named: Named { reads: [], writes: [] }, refused: false, piece: false, hiding: false,
     }
 }
 
@@ -204,7 +215,7 @@ priv fn verb_at(tokens: [Token], at: u64, language: Language) -> Option<Verb> {
         return if language == .Jpql && !trimming { .Some(.From) } else { .None }
     }
     // Each of the others may name a function or a column: in a statement a word follows.
-    if !is_word_at(tokens, at + 1) { return .None }
+    if !is_word_at(tokens, at + 1) && !is_sign(tokens, at + 1, .Gap) { return .None }
     if word == "with" { return .Some(.With) }
     if word == "insert" { return .Some(.Insert) }
     if word == "update" { return .Some(.Update) }
@@ -378,6 +389,8 @@ priv fn Reading.open(mut r: Reading, own: str) {
 priv fn Reading.settle(mut r: Reading) {
     let name = r.frame.target.clone()
     if name == "" { return }
+    // A piece that says `update` and a name and no more may be no statement at all.
+    if r.piece && r.frame.verb == .Update && !r.frame.set_seen { return }
     let key = folded(name)
     if r.frame.target_aliased || name.contains(".") || !r.aliases.contains(key) {
         r.add(name, true)
@@ -401,7 +414,8 @@ priv fn Reading.close(mut r: Reading) {
     r.finish()
     let own = r.frame.own.clone()
     if r.around.len() == 0 {
-        r.refused = true
+        // A piece may close what another opened.
+        if r.piece { r.frame = Frame.new(false, "") } else { r.refused = true }
         return
     }
     r.frame = r.around.pop() ?? return
@@ -432,6 +446,23 @@ priv fn Reading.sign(mut r: Reading) {
     r.frame.fresh = false
     if r.frame.slot == .Insert { r.refused = true }
     r.frame.slot = .Closed
+}
+
+/// Takes what the program puts in. Where a table stands it is one that is not known, and anywhere else it is
+/// taken for a value or for clauses of its own.
+priv fn Reading.gap(mut r: Reading) {
+    // What comes behind it may be how the statement starts.
+    if r.frame.fresh || !r.frame.statement { return }
+    if r.frame.with != .Outside {
+        r.frame.with = .Behind
+        r.hiding = true
+        return
+    }
+    if r.frame.slot == .Insert || r.frame.slot == .Delete { r.refused = true }
+    if r.frame.verb == .Update && r.frame.slot == .Alias { r.frame.set_seen = true }
+    let table = r.frame.slot == .Source || r.frame.slot == .Target
+    if table { r.frame.item = "" }
+    r.frame.slot = if table { .Alias } else { .Closed }
 }
 
 /// Takes the name of one query of a `with`, and goes on inside its body.
@@ -521,6 +552,7 @@ priv fn Reading.delete_target(mut r: Reading, tokens: [Token], at: u64) -> u64 {
     if word_at(tokens, next) == "from" { next += 1 } else if r.language == .Sql { r.refused = true }
     if r.language == .Sql && word_at(tokens, next) == "only" && is_word_at(tokens, next + 1) { next += 1 }
     r.frame.slot = .Closed
+    if is_sign(tokens, next, .Gap) { return next + 1 }
     if !r.is_name(tokens, next) {
         r.refused = true
         return at + 1
@@ -530,6 +562,7 @@ priv fn Reading.delete_target(mut r: Reading, tokens: [Token], at: u64) -> u64 {
     let aliased = r.is_name(tokens, after) && !among(word_at(tokens, after), NO_ALIAS)
     let done = if aliased { after + 1 } else { after }
     let ends = done >= tokens.len() || is_sign(tokens, done, .Close) || is_sign(tokens, done, .Semicolon)
+        || is_sign(tokens, done, .Gap)
     if !ends && !among(word_at(tokens, done), AFTER_DELETED) { r.refused = true }
     let found: Option<str> = if whole { r.table(parts.view_of()) } else { .None }
     let name = found ?? ""
@@ -731,6 +764,68 @@ pub fn names_of(text: str, language: Language) -> Option<Named> {
     while is_sign(tokens, first, .Open) { first += 1 }
     if verb_at(tokens, first, language) is .None { return .None }
     let r = Reading.new(language)
+    if !r.walk(tokens, start) || r.around.len() > 0 { return .None }
+    r.finish()
+    if r.refused { return .None }
+    .Some(r.named)
+}
+
+/// What a text of the code names that may be SQL, or a piece of it.
+pub struct Piece {
+    pub named: Named,
+    /// It is a statement from its first word to its last, and nothing put in may hide a table that it names.
+    pub whole: bool,
+}
+
+/// Whether the text is more likely SQL than a sentence of some language with its words in it: one of them is
+/// in capitals, or there is a sign of a condition or a parenthesis.
+priv fn looks_like_sql(text: str, tokens: [Token]) -> bool {
+    for one in tokens {
+        if one.sort == .Open || (one.sort == .Word && among(one.written, TELLING)) { return true }
+    }
+    text.contains("=") || text.contains("*") || text.contains("?")
+}
+
+/// The names of SQL that the code puts together from several texts, of which this is one, or the whole with
+/// things put in (`aleph.core.PUT_IN`). Beside the statements of [[names_of]] it may start with the queries of
+/// a `with`, with a join or with a condition, whose subqueries are read; it may close more or less than it
+/// opens. None where it is refused as a query is, or reads as no SQL.
+pub fn names_in_piece(text: str) -> Option<Piece> {
+    let all = tokens_of(text, .Sql)?
+    let tokens = all.view_of()
+    if !looks_like_sql(text, tokens) { return .None }
+    let start: u64 = 0
+    while is_sign(tokens, start, .Comma) || is_sign(tokens, start, .Semicolon) { start += 1 }
+    let first = start
+    while is_sign(tokens, first, .Open) || is_sign(tokens, first, .Gap) { first += 1 }
+    let r = Reading.new(.Sql)
+    r.piece = true
+    let stated = verb_at(tokens, first, .Sql) is .Some(_)
+    if !stated && first == start && is_word_at(tokens, first) {
+        if body_of(tokens, first) is .Some(_) {
+            r.frame.fresh = false
+            r.begin(.With)
+        } else if among(word_at(tokens, first), STARTS_PIECE) {
+            r.frame.fresh = false
+            r.begin(.Select)
+        }
+    }
+    if !r.walk(tokens, start) { return .None }
+    let closed = r.around.len() == 0
+    r.finish()
+    // What another piece closes ends here.
+    for _ in 0..r.around.len() {
+        r.frame = r.around.pop() ?? break
+        r.finish()
+    }
+    if r.refused { return .None }
+    let gap_first = first > 0 && is_sign(tokens, first - 1, .Gap)
+    .Some(Piece { named: r.named, whole: stated && closed && !gap_first && !r.hiding })
+}
+
+/// Takes the words and signs from `start` on. False where a second statement follows; where the text is refused
+/// it ends before.
+priv fn Reading.walk(mut r: Reading, tokens: [Token], start: u64) -> bool {
     let at = start
     while at < tokens.len() && !r.refused {
         match tokens[at].sort {
@@ -748,8 +843,12 @@ pub fn names_of(text: str, language: Language) -> Option<Named> {
                 at += 1
             },
             .Semicolon => {
-                if !ends_at(tokens, at) { return .None }
+                if !ends_at(tokens, at) { return false }
                 break
+            },
+            .Gap => {
+                r.gap()
+                at += 1
             },
             .Dot | .At | .Other => {
                 r.sign()
@@ -757,8 +856,5 @@ pub fn names_of(text: str, language: Language) -> Option<Named> {
             },
         }
     }
-    if r.around.len() > 0 { return .None }
-    r.finish()
-    if r.refused { return .None }
-    .Some(r.named)
+    true
 }

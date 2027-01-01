@@ -32,6 +32,9 @@ priv enum Sort {
     Semicolon
     /// `@` with the name of a parameter behind it, or, behind a table, that of a link to another database.
     At
+    /// What the program puts into the text (`aleph.core.PUT_IN`), with the letters that stand right beside it:
+    /// of a name only a part is known then.
+    Gap
     /// A literal, a number, a parameter, a sign or what brackets hold: nothing that names a table.
     Other
 }
@@ -68,6 +71,16 @@ priv fn is_of_word(c: u8) -> bool { starts_word(c) || is_digit(c) || c == '$' }
 priv fn past_word(bytes: [u8], at: u64) -> u64 {
     let end = at
     while end < bytes.len() && is_of_word(bytes[end]) { end += 1 }
+    end
+}
+
+/// The sign for what the program puts into a text.
+priv fn is_gap(c: u8) -> bool { c == 1 }
+
+/// Where the letters and the things put in that go on at `at` end.
+priv fn past_gap(bytes: [u8], at: u64) -> u64 {
+    let end = at
+    while end < bytes.len() && (is_of_word(bytes[end]) || is_gap(bytes[end])) { end += 1 }
     end
 }
 
@@ -211,8 +224,10 @@ priv fn ends_name(bytes: [u8], at: u64) -> bool {
 priv fn sign_at(bytes: [u8], at: u64) -> Option<(Sort, u64)> {
     let c = byte_at(bytes, at)
     let next = byte_at(bytes, at + 1)
+    if is_gap(c) { return .Some((.Gap, past_gap(bytes, at))) }
     if starts_word(c) {
         let end = past_word(bytes, at)
+        if is_gap(byte_at(bytes, end)) { return .Some((.Gap, past_gap(bytes, end))) }
         // Oracle's `q'[..]'` takes quotes inside itself.
         let quoting = (end == at + 1 && (c == 'q' || c == 'Q'))
             || (end == at + 2 && (c == 'n' || c == 'N') && (next == 'q' || next == 'Q'))
@@ -224,7 +239,13 @@ priv fn sign_at(bytes: [u8], at: u64) -> Option<(Sort, u64)> {
         return .Some((.Other, past_value(bytes, at + 1, true)))
     }
     if c == '\'' { return .Some((.Other, past_quoted(bytes, at)?)) }
-    if c == '"' || c == '`' { return .Some((.Quoted, past_quoted(bytes, at)?)) }
+    if c == '"' || c == '`' {
+        let end = past_quoted(bytes, at)?
+        for i in at..end {
+            if is_gap(byte_at(bytes, i)) { return .Some((.Gap, end)) }
+        }
+        return .Some((.Quoted, end))
+    }
     if c == '(' { return .Some((.Open, at + 1)) }
     if c == ')' { return .Some((.Close, at + 1)) }
     if c == '.' { return .Some((.Dot, at + 1)) }

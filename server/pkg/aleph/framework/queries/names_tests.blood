@@ -787,3 +787,58 @@ test "the signs that Hibernate wants escaped are read, and a semicolon in front 
     sql(";with x as (select * from orders) select * from x;", "r orders")
     sql("; ;", "refused")
 }
+
+/// The names of a piece as [[drawn]] shows them, `~` for a thing that is put in, and `?` behind them where it
+/// is no whole statement.
+fn piece(text: str, expected: str) needs { std.test.Asserts } {
+    let read = names_in_piece(text.replace("~", aleph.core.PUT_IN))
+    let shown = "refused"
+    if read is .Some(one) {
+        let out: Vec<str> = []
+        if one.named.reads.len() > 0 { out.push("r ${std.text.join(one.named.reads, ", ")}") }
+        if one.named.writes.len() > 0 { out.push("w ${std.text.join(one.named.writes, ", ")}") }
+        if !one.whole { out.push("?") }
+        shown = std.text.join(out, "; ")
+    }
+    std.test.assert_eq(text, shown, expected.clone())
+}
+
+test "a statement with things put in names the tables that are written whole" {
+    piece("SELECT * FROM t WHERE id = ~", "r t")
+    piece("SELECT ~ FROM t WHERE ~ ORDER BY a", "r t")
+    piece("SELECT * FROM ~ JOIN t ON t.id = x.id", "r t")
+    piece("SELECT * FROM ~ x, t", "r t")
+    piece("SELECT * FROM text_~ JOIN t ON 1 = 1", "r t")
+    piece("SELECT * FROM ~.t JOIN u ON 1 = 1", "r u")
+    piece("SELECT * FROM s.~ JOIN u ON 1 = 1", "r u")
+    piece("UPDATE t SET ~ WHERE a = 1", "w t")
+    piece("UPDATE ~ SET a = 1 FROM u", "r u")
+    piece("INSERT INTO t (a, ~) VALUES (~)", "w t")
+    piece("INSERT INTO ~ (a) SELECT a FROM u", "r u")
+    piece("DELETE FROM t WHERE ~", "w t")
+    piece("DELETE FROM ~ WHERE a IN (SELECT a FROM u)", "r u")
+}
+
+test "what is put in may hide a table, or start the statement, and then nothing is certain" {
+    piece("WITH ~ SELECT * FROM a JOIN t ON 1 = 1", "r a, t; ?")
+    piece("WITH a AS (SELECT * FROM t), ~ SELECT * FROM a JOIN u ON 1 = 1", "r t, u; ?")
+    piece("~ SELECT * FROM t", "r t; ?")
+}
+
+test "a piece of a statement is read from where it starts" {
+    piece("a AS (SELECT * FROM t), b AS (SELECT * FROM a JOIN u ON 1 = 1)", "r t, u; ?")
+    piece(", a AS MATERIALIZED (SELECT * FROM t)", "r t; ?")
+    piece("LEFT JOIN t ON t.id = x.id AND a = ~", "r t; ?")
+    piece("FROM t, u WHERE a = 1", "r t, u; ?")
+    piece("AND id IN (SELECT id FROM t", "r t; ?")
+    piece("WHERE id IN (SELECT id FROM t) GROUP BY from_day", "r t; ?")
+    piece(") x JOIN t ON t.id = x.id", "?")
+}
+
+test "a sentence is no SQL" {
+    piece("Select a user from teams", "refused")
+    piece("could not update teams", "refused")
+    piece("Could not UPDATE teams", "?")
+    piece("UPDATE teams", "")
+    piece("imported from teams (see the log)", "?")
+}

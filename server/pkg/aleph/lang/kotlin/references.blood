@@ -114,6 +114,13 @@ priv struct Build {
     /// declarations whose local something assigns.
     by_local: Vec<(u64, u64)>,
     written: std.BTreeSet<u64>,
+    /// The texts of the code but those in annotations, where a framework asked for some by a word: the node of
+    /// each literal with the declaration around it. And by what a call that was asked for is given first, its
+    /// reference.
+    literals: Vec<(u64, Option<u64>)>,
+    given_to: std.BTreeMap<u64, u64>,
+    /// The nodes of the annotation that was entered last, its own and the one after it.
+    annotation: (u64, u64),
     /// By the node of a name or of a navigation that reads a value by a reference: that reference, one
     /// more than its place.
     reference_of: Vec<u64>,
@@ -170,7 +177,7 @@ priv struct Build {
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
-        parameters: std.BTreeMap.new(), passed: [], asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), passed: [], literals: [], given_to: std.BTreeMap.new(), annotation: (0, 0), asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
         by_local: [], written: std.BTreeSet.new(), reference_of: [], named_places: [], fields: [], captured: [],
         capturing: std.BTreeSet.new(), class_floor: 0, unheld: false, loose: 0, term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
@@ -860,6 +867,10 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
         fill_local_texts(unit, mut b)
         let wanted = unit.asks.wanted_of(facts.path)
         facts.constants = fill_constants(unit, nodes, mut b, facts.declarations.view_of(), wanted.view_of())
+        if b.literals.len() > 0 {
+            note_given_locals(unit, mut b)
+            facts.written = written_texts(unit, b.literals.view_of(), b.given_to, mut b.refused)
+        }
     }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
@@ -900,6 +911,7 @@ priv fn enter(
         },
         .Annotation | .FileAnnotation => {
             annotation_types(unit, mut b, node, ctx)
+            b.annotation = (node, unit.after(node))
             push_all(unit.children(node), ctx, mut stack)
         },
         .ClassDeclaration | .ObjectDeclaration | .CompanionObject | .ObjectLiteral | .EnumEntry =>
@@ -995,6 +1007,9 @@ priv fn enter(
         .Character => literal(mut b, node, "kotlin.Char", ctx),
         .Text => {
             literal(mut b, node, "kotlin.String", ctx)
+            if unit.asks.words.len() > 0 && !(node >= b.annotation.0 && node < b.annotation.1) {
+                b.literals.push((node, ctx.owner))
+            }
             push_all(unit.children(node), ctx, mut stack)
         },
         _ => through(unit, node, ctx, mut stack),
@@ -1007,7 +1022,7 @@ priv fn literal(mut b: Build, node: u64, type_name: str, ctx: ReferenceContext) 
 }
 
 /// The children that are not tokens or comments.
-priv fn parts_of(unit: Unit, node: u64) -> Vec<u64> {
+fn parts_of(unit: Unit, node: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for c in unit.children(node) {
         let sort = unit.node(c)
@@ -1847,6 +1862,7 @@ priv fn refer_invocation(
     let whole = alone && class is .None && unit.node(in_parentheses(unit, parts[0])) != .Parenthesized
     let value: Option<u64> = if whole { term_at(b, parts[0]) } else { .None }
     b.passed.push(aleph.core.Passed { reference, text, value, class })
+    if texted && parts.len() == 1 && !broken { b.given_to.insert(text_node(unit, parts[0]), reference) }
     if texted && parts.len() == 1 && !broken { note_local(unit, mut b, parts[0], ctx) }
 }
 
@@ -1876,6 +1892,17 @@ priv fn note_local(unit: Unit, mut b: Build, argument: u64, ctx: ReferenceContex
     let .Some(i) = local_named(b, name, ctx) else { return }
     if i < b.class_floor { return }
     if b.locals[i].declaration is .Some(declaration) { b.by_local.push((b.passed.len() - 1, declaration)) }
+}
+
+/// Notes what a local is declared with as given to the call that passes the local, where nothing assigns it.
+priv fn note_given_locals(unit: Unit, mut b: Build) {
+    for i in 0..b.by_local.len() {
+        let (at, declaration) = b.by_local[i]
+        if b.written.contains(declaration) || at >= b.passed.len() { continue }
+        let .Some(value) = after_equals(unit, declaration) else { continue }
+        let node = text_node(unit, value)
+        if !b.given_to.contains(node) { b.given_to.insert(node, b.passed[at].reference) }
+    }
 }
 
 /// Tells each call that passes a local the text that the local is declared with, where nothing assigns it,

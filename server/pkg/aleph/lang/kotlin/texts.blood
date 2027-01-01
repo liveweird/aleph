@@ -1,0 +1,157 @@
+/// The texts of a file that hold a word that a framework asked for (`aleph.core.TextAsks.words`), wherever they
+/// stand but in annotations. They may hold secrets, so they go on the facts of the file and nowhere else
+/// (`aleph.core.Given`). What the program puts into a text is not read: one sign stands for it.
+namespace aleph.lang.kotlin
+
+/// Where the text that stands at `node` is told from: what is in the parentheses around it, and of a raw text
+/// with its indent or margin cut the raw text.
+fn text_node(unit: Unit, node: u64) -> u64 {
+    let at = in_parentheses(unit, node)
+    if cut_of(unit, at) is .Some((raw, _)) { raw } else { at }
+}
+
+/// A text as it is put together. Side by side, things put in are one.
+priv struct Putting {
+    out: str,
+    /// It ends in something put in.
+    open: bool,
+}
+
+priv fn Putting.put_in(mut p: Putting) {
+    if !p.open { p.out.push(aleph.core.PUT_IN) }
+    p.open = true
+}
+
+priv fn Putting.add(mut p: Putting, text: str) {
+    if text == "" { return }
+    p.out.push(text)
+    p.open = false
+}
+
+/// Adds what the literal at `node` holds. A part of it that is not read, such as an escape that is not
+/// followed, is as if put in.
+priv fn Putting.literal(mut p: Putting, unit: Unit, node: u64) {
+    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT {
+        p.put_in()
+        return
+    }
+    let quote = if is_raw(unit, node) { "\"\"\"" } else { "\"" }
+    for c in unit.children(node) {
+        if unit.node(c) == .TextContent {
+            let written = unit.text(c)
+            if literal_text("$quote$written$quote") is .Some(text) { p.add(text) } else { p.put_in() }
+            continue
+        }
+        // The quotes are leaves.
+        if unit.after(c) == c + 1 && unit.text(c).ends_with("\"") { continue }
+        p.put_in()
+    }
+}
+
+/// The text whose outermost `+` or only literal stands at `root`, and the nodes that it takes up: each `+`,
+/// pair of parentheses and literal. None where it has no literal, past `MAX_TEXT_JOINS` of them and where the
+/// parser could not take something. Its literals are then texts of their own. What is neither is put in, and what stands inside that is no part of it.
+priv fn whole_text(unit: Unit, root: u64) -> Option<(str, Vec<u64>)> {
+    let taken: Vec<u64> = []
+    let p = Putting { out: "", open: false }
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let at = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if taken.len() > aleph.core.MAX_TEXT_JOINS || has_error(unit, at) { return .None }
+        let parts = parts_of(unit, at)
+        if unit.node(at) == .Text {
+            taken.push(at)
+            p.literal(unit, at)
+        } else if cut_of(unit, at) is .Some((raw, _)) {
+            // The blanks that are cut part words as well where they are left.
+            taken.push(raw)
+            p.literal(unit, raw)
+        } else if unit.node(at) == .Parenthesized && parts.len() == 1 {
+            taken.push(at)
+            stack.push(parts[0])
+        } else if is_joined(unit, at) && parts.len() == 2 {
+            taken.push(at)
+            stack.push(parts[1])
+            stack.push(parts[0])
+        } else {
+            p.put_in()
+        }
+    }
+    .Some((p.out, taken))
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') }
+
+/// Whether `text` holds one of the words, which are in lower case, in any case and with no letter beside it.
+priv fn holds_word(text: str, words: [str]) -> bool {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    while at < bytes.len() {
+        if !is_letter(bytes[at]) {
+            at += 1
+            continue
+        }
+        let end = at
+        while end < bytes.len() && is_letter(bytes[end]) { end += 1 }
+        for word in words {
+            let wanted: [u8] = word
+            if wanted.len() != end - at { continue }
+            let same = for i in 0..wanted.len() {
+                let c = bytes[at + i]
+                if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != wanted[i] { break false }
+            } else {
+                true
+            }
+            if same { return true }
+        }
+        at = end
+    }
+    false
+}
+
+/// The texts that are asked for among the `literals`, each given with the declaration around it. `given` says
+/// which reference is given what stands at a node first. At most `MAX_ASKED_PER_FILE` are told, each of at most
+/// `MAX_ASKED_TEXT` bytes; any other that holds a word is counted in `untold`.
+fn written_texts(
+    unit: Unit, literals: [(u64, Option<u64>)], given: std.BTreeMap<u64, u64>, mut untold: u64,
+) -> Vec<aleph.core.WrittenText> {
+    // By each `+`, pair of parentheses and literal in it: the outermost node of a text. A node stands before
+    // all that it holds, so the outermost `+` is met first.
+    let root_of: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let joined: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    // Where a text is refused, nothing in it is tried again: each of its `+` would be.
+    let refused_to: u64 = 0
+    for node in 0..unit.len() {
+        if node < refused_to || unit.node(node) != .Additive || root_of.contains(node) || !is_joined(unit, node) { continue }
+        let .Some((text, taken)) = whole_text(unit, node) else {
+            refused_to = unit.after(node)
+            continue
+        }
+        for one in taken { root_of.insert(one, node) }
+        if holds_word(text, unit.asks.words.view_of()) { joined.insert(node, text) }
+    }
+    let out: Vec<aleph.core.WrittenText> = []
+    for one in literals {
+        let (node, source) = one
+        let root = root_of.get_cloned(node) ?? node
+        let text = ""
+        if root != node {
+            // Told where the first of its literals stands.
+            let .Some(held) = joined.remove(root) else { continue }
+            text = held
+        } else {
+            let .Some((held, _)) = whole_text(unit, node) else { continue }
+            if !holds_word(held, unit.asks.words.view_of()) { continue }
+            text = held
+        }
+        if out.len() >= aleph.core.MAX_ASKED_PER_FILE || text.len() > aleph.core.MAX_ASKED_TEXT {
+            untold += 1
+            continue
+        }
+        out.push(aleph.core.WrittenText {
+            source, line: unit.first_line(node), text: .Text(text), given_to: given.get_cloned(root),
+        })
+    }
+    out
+}

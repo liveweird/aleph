@@ -1,0 +1,86 @@
+namespace aleph.lang.kotlin
+
+/// `line holder >call text`, one row for each text that is told, `~` for what is put into it.
+priv fn written_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in facts.written {
+        let from = if one.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let call = if one.given_to is .Some(r) { ">${facts.references[r].name}" } else { "" }
+        let .Text(text) = one.text else { continue }
+        let words: Vec<str> = []
+        for word in text.replace("\n", " ").replace(aleph.core.PUT_IN, "~").split(" ") { if word != "" { words.push(word.clone()) } }
+        out.push("${one.line} $from$call ${std.text.join(words, " ")}")
+    }
+    out
+}
+
+test "a text that holds a word that is asked for is told wherever it stands, with a sign for each value in it" {
+    provide { std.sys.SystemFs } {
+        let asks = aleph.core.TextAsks { calls: ["exec"], annotations: [], words: ["from", "into", "join", "update"] }
+        let rows = written_rows(asked_sample("exposed_texts", move asks)?)
+        for expected in [
+            "20 COUNTED SELECT count(*) FROM text_teams WHERE token = 'CANARY_constant'",
+            "22 DRAINED DELETE FROM text_members WHERE token = 'CANARY_raw'",
+            "30 activeTeams active AS ( SELECT t.id FROM text_teams t JOIN metrics.text_items i ON i.team = t.id AND i.at > '~' )",
+            "38 joined WHERE t.id IN (SELECT team FROM text_members)",
+            "39 joined SELECT * FROM text_teams t ~ ORDER BY t.id",
+            "43 unknown SELECT * FROM ~ WHERE id IN (SELECT id FROM text_~)",
+            "45 named SELECT * FROM ~.text_items",
+            "55 run>exec SELECT * FROM text_members WHERE id = ~ AND token = 'CANARY_run'",
+            "56 run>exec UPDATE text_teams SET name = ? WHERE token = 'CANARY_args'",
+            "66 local>exec INSERT INTO metrics.text_items (team) SELECT id FROM text_teams",
+            "76 pieces>exec WITH ~ SELECT * FROM active JOIN text_members m ON true",
+        ] {
+            std.test.assert_eq("told", if rows.contains(expected.clone()) { "" } else { expected.clone() }, "")
+        }
+        // Not what an annotation is given, and no text without one of the words.
+        for row in rows { assert !row.starts_with("26 ") && !row.contains("CANARY_plain") }
+    }
+}
+
+test "nothing is told where no word is asked for, and an outline holds no text" {
+    provide { std.sys.SystemFs } {
+        assert asked_sample("exposed_texts", aleph.core.TextAsks.none())?.written.len() == 0
+        let asks = aleph.core.TextAsks { calls: [], annotations: [], words: ["from"] }
+        let facts = asked_sample("exposed_texts", move asks)?
+        assert facts.written.len() > 10
+        assert aleph.core.outline(move facts).written.len() == 0
+    }
+}
+
+test "a word stands for itself, in any case" {
+    assert holds_word("a FROM b", ["from"]) && holds_word("From", ["from"]) && holds_word("(from)", ["into", "from"])
+    assert !holds_word("from_day", ["from"]) && !holds_word("perform", ["from"]) && !holds_word("", ["from"])
+}
+
+test "at most so many texts of a file are told, each within its bound, and the others are counted" {
+    provide { std.sys.SystemFs } {
+        let texts = aleph.core.MAX_ASKED_PER_FILE
+        let asks = aleph.core.TextAsks { calls: [], annotations: [], words: ["from"] }
+        let nodes: Vec<(u64, str, u64, u64)> = [(1, "string_literal", 0, 8), (2, "string_content", 1, 7)]
+        let most = repeated("source_file", "\"from a\"", nodes, texts, asks.clone())?
+        assert most.written.len() == texts && most.untold_texts == 0
+        let more = repeated("source_file", "\"from a\"", nodes, texts + 3, asks.clone())?
+        assert more.written.len() == texts && more.untold_texts == 3
+        // A text without the words costs nothing.
+        let others = repeated("source_file", "\"form a\"", nodes, texts + 3, asks.clone())?
+        assert others.written.len() == 0 && others.untold_texts == 0
+        let size = aleph.core.MAX_ASKED_TEXT + 1
+        let long = "\"from ${"a".repeat(size - 5)}\""
+        let wide: Vec<(u64, str, u64, u64)> = [(1, "string_literal", 0, size + 2), (2, "string_content", 1, size + 1)]
+        let cut = repeated("source_file", long, wide, 1, move asks)?
+        assert cut.written.len() == 0 && cut.untold_texts == 1
+    }
+}
+
+test "texts that are joined without end are refused once" {
+    provide { std.sys.SystemFs } {
+        let joins = aleph.core.MAX_TEXT_JOINS
+        assert whole_text(joined_unit(3, "\"a\"")?, 0) is .Some((_, _))
+        assert whole_text(joined_unit(joins + 2, "\"a\"")?, 0) is .None
+        // Without that, this takes a thousand steps for each of its signs.
+        let untold: u64 = 0
+        let unit = joined_unit(50_000, "\"a\"")?
+        assert written_texts(unit, [(50_000, .None)], std.BTreeMap.new(), mut untold) == []
+    }
+}

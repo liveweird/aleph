@@ -1,0 +1,216 @@
+/// The plain SQL of code on Exposed: which tables of Exposed a text of the code reads and writes. Such SQL is
+/// often put together by functions that return a part of it and run somewhere else, so a text is read wherever
+/// it stands, and told from the declaration that holds it. Where Exposed's `exec` is given the text there, and
+/// the text is one statement, that is certain. Else nothing shows that it is ever run, and it is possible.
+///
+/// A text may hold a secret (`aleph.core.Given`). Of it only the names of tables that the code declares are
+/// told, and of a statement that is certainly run the names that no table has.
+namespace aleph.framework.exposed
+
+/// What runs SQL that is given as a text, a member of Exposed's transactions.
+const RUNS_SQL: str = "exec"
+/// The object that gives the transaction.
+priv const MANAGER: str = "TransactionManager"
+/// The evidence of a text that nothing is seen to run, in the form that evidence has
+/// (`aleph.core.names_only`).
+priv const BY_TEXT: str = "SQL()"
+
+priv struct Table {
+    name: str,
+    is_test: bool,
+}
+
+pub struct Texts {
+    /// The dependency kinds of the rows.
+    priv reads: str,
+    priv writes: str,
+    /// The tables of Exposed.
+    priv tables: std.BTreeMap<u64, Table>,
+    /// The elements of test code.
+    priv tests: std.BTreeSet<u64>,
+    /// The elements from outside that run SQL for Exposed.
+    priv runs: std.BTreeSet<u64>,
+}
+
+pub fn Texts.new(reads: str, writes: str) -> Texts {
+    Texts {
+        reads: reads.clone(), writes: writes.clone(), tables: std.BTreeMap.new(), tests: std.BTreeSet.new(),
+        runs: std.BTreeSet.new(),
+    }
+}
+
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Texts.prepare(mut t: Texts, elements: [aleph.core.Element]) {
+    t.tables = std.BTreeMap.new()
+    t.tests = std.BTreeSet.new()
+    t.runs = std.BTreeSet.new()
+    for i in 0..elements.len() {
+        if elements[i].kind == TABLE {
+            t.tables.insert(i, Table { name: elements[i].name.clone(), is_test: elements[i].is_test })
+        }
+        if elements[i].is_test { let _ = t.tests.insert(i) }
+    }
+}
+
+priv fn imports_library(facts: aleph.core.FileFacts) -> bool {
+    for one in facts.imports {
+        if "${std.text.join(one.path, ".")}.".starts_with(LIBRARY) { return true }
+    }
+    false
+}
+
+/// Whether the value of a term is `TransactionManager.current()`, the transaction that the code runs in.
+priv fn is_current(facts: aleph.core.FileFacts, term: u64) -> bool {
+    if term >= facts.terms.len() || facts.terms[term].sort != .Call || facts.terms[term].name != "current" { return false }
+    let .Some(on) = facts.terms[term].of else { return false }
+    if on >= facts.terms.len() || facts.terms[on].sort != .Name || facts.terms[on].name != MANAGER { return false }
+    for one in facts.imports {
+        let path = std.text.join(one.path, ".")
+        if one.alias == "" && path.starts_with(LIBRARY) && path.ends_with(".$MANAGER") { return true }
+    }
+    false
+}
+
+/// The references whose call runs the text that it is given, for Exposed. `exec` is a member of the transaction
+/// that code inside `suspendTransaction { .. }` has around it, which the platform does not know: in a file that
+/// imports Exposed, one with nothing written before it, or `TransactionManager.current()`, and that leads to nothing
+/// else, is Exposed's. One that is called on something else is where the platform links it there for certain.
+priv fn Texts.called(
+    t: Texts, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution,
+) -> std.BTreeSet<u64> {
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    if !imports_library(facts) { return out }
+    let given: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in facts.written { if one.given_to is .Some(r) { let _ = given.insert(r) } }
+    for one in facts.passed { if one.text is .Joined(_) { let _ = given.insert(one.reference) } }
+    for r in given.to_vec_cloned() {
+        if r >= facts.references.len() || facts.references[r].name != RUNS_SQL { continue }
+        let .Some(term) = facts.references[r].term else { continue }
+        if term >= facts.terms.len() { continue }
+        let on = facts.terms[term].of
+        if on is .None || is_current(facts, on ?? 0) { let _ = out.insert(r) }
+    }
+    for link in resolved.links {
+        if !given.contains(link.reference) { continue }
+        if !t.runs.contains(link.target) {
+            let _ = out.remove(link.reference)
+        } else if link.certainty == .Exact {
+            let _ = out.insert(link.reference)
+        }
+    }
+    out
+}
+
+/// Adds the rows of one file. The arguments are those of [[Exposed.derive]], with the tables of every plugin
+/// and the constants of the file. It comes after the statements of the file and after every other plugin that
+/// reads queries, since what they told is not said again as possible, and is given every file that is
+/// resolved, so that no element from outside is missed.
+pub fn Texts.derive(
+    mut t: Texts, catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
+    constants: aleph.framework.facts.Constants, mut out: aleph.core.Derived,
+) {
+    for i in 0..added.len() {
+        if added[i].kind != "jvm.external_callable" { continue }
+        let name = added[i].qualified_name.clone()
+        if added[i].name == RUNS_SQL && name.starts_with(LIBRARY) { let _ = t.runs.insert(first + i) }
+    }
+    if t.tables.len() == 0 || (facts.written.len() == 0 && facts.passed.len() == 0) { return }
+    let calls = t.called(facts, resolved)
+    let telling = Telling {
+        reads: aleph.framework.facts.Rows.new(t.reads), writes: aleph.framework.facts.Rows.new(t.writes),
+        certain: std.BTreeSet.new(),
+    }
+    for one in out.dependencies {
+        let own = one.kind == t.reads || one.kind == t.writes
+        if own && one.certainty != .Exact { continue }
+        if one.kind == t.reads || one.kind.ends_with(".reads_table") {
+            let _ = telling.certain.insert("${t.reads} ${one.source} ${one.target}")
+        } else if one.kind == t.writes || one.kind.ends_with(".writes_table") {
+            let _ = telling.certain.insert("${t.writes} ${one.source} ${one.target}")
+        }
+    }
+    // What is certain first, so that no row says it again as possible.
+    for certainly in [true, false] {
+        for one in facts.written {
+            let .Text(text) = one.text else { continue }
+            if !certainly && !telling.reads.step(1) { break }
+            let .Some(piece) = aleph.framework.queries.names_in_piece(text) else { continue }
+            let run = if one.given_to is .Some(r) { calls.contains(r) } else { false }
+            let sure = run && piece.whole
+            if sure != certainly { continue }
+            t.tell(catalog, piece.named, element_of(one.source, declarations, file), one.line, sure, mut telling)
+        }
+        if !certainly { break }
+        // A constant of the file, or several put together, which `exec` is given by their names.
+        for one in facts.passed {
+            if !(one.text is .Joined(_)) || !calls.contains(one.reference) { continue }
+            let .Text(text) = constants.read(facts, one.text) else { continue }
+            let .Some(named) = aleph.framework.queries.names_of(text, .Sql) else { continue }
+            let at = facts.references[one.reference].clone()
+            t.tell(catalog, named, element_of(at.source, declarations, file), at.line, true, mut telling)
+        }
+    }
+    let Telling { reads, writes, certain: _ } = move telling
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
+
+priv fn element_of(source: Option<u64>, declarations: [u64], file: u64) -> u64 {
+    let .Some(d) = source else { return file }
+    if d < declarations.len() { declarations[d] } else { file }
+}
+
+/// The rows of a file as they are made.
+priv struct Telling {
+    reads: aleph.framework.facts.Rows,
+    writes: aleph.framework.facts.Rows,
+    /// What is told already, for certain or by another plugin, as `<kind> <source> <table>`.
+    certain: std.BTreeSet<str>,
+}
+
+priv fn Texts.tell(
+    t: Texts, catalog: aleph.framework.queries.Catalog, named: aleph.framework.queries.Named, source: u64, line: u64,
+    sure: bool, mut telling: Telling,
+) {
+    for name in named.reads { t.tell_name(catalog, name, source, line, sure, t.reads, mut telling.reads, mut telling.certain) }
+    for name in named.writes {
+        t.tell_name(catalog, name, source, line, sure, t.writes, mut telling.writes, mut telling.certain)
+    }
+}
+
+/// The rows of one name, to the tables of Exposed that it may mean. Code that is no test means no table that
+/// only a test declares, where another has the name.
+priv fn Texts.tell_name(
+    t: Texts, catalog: aleph.framework.queries.Catalog, name: str, source: u64, line: u64, sure: bool, kind: str,
+    mut rows: aleph.framework.facts.Rows, mut certain: std.BTreeSet<str>,
+) {
+    let by = if sure { "$RUNS_SQL()" } else { BY_TEXT.clone() }
+    let found: Vec<u64> = match catalog.find(name, .Sql) {
+        .Exact(table) => [table],
+        .Candidates(tables) => tables.clone(),
+        .TooMany | .Tableless => [],
+        .Unknown => {
+            if sure { rows.missing(source, aleph.core.element_text(name, aleph.core.MAX_ELEMENT_NAME), .NotFound, line) }
+            []
+        },
+    }
+    let meant: Vec<u64> = []
+    let written: Vec<u64> = []
+    for table in found {
+        let .Some(one) = t.tables.get_view(table) else { continue }
+        meant.push(table)
+        if !one.is_test { written.push(table) }
+    }
+    if !t.tests.contains(source) && written.len() > 0 { meant = written }
+    for table in meant {
+        let exactly = sure && meant.len() == 1 && (t.tables.get_view(table) is .Some(one) && one.name == name)
+        let key = "$kind $source $table"
+        if exactly {
+            let _ = certain.insert(key)
+        } else if certain.contains(key) {
+            continue
+        }
+        rows.link(source, table, if exactly { .Exact } else { .Candidate }, line, by)
+    }
+}

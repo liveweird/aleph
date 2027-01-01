@@ -170,8 +170,9 @@ test "one of two of the program that cannot be told apart is not Exposed's, and 
 }
 
 /// The rows of the statements of some files, as `holder -> table kind certainty note`, and the names
-/// that nothing is found for. The fan numbers are checked to be the same without the rows.
-priv fn statements_of(move files: Vec<Outlined>) -> (Vec<str>, Vec<str>) {
+/// that nothing is found for. The fan numbers are checked to be the same without the rows, but of the outermost
+/// declarations where `only_named`: where nothing but SQL names a table.
+priv fn statements_of(move files: Vec<Outlined>, only_named: bool) -> (Vec<str>, Vec<str>) {
     let tools = Shipped.new()
     let outlined: Vec<Outlined> = []
     for one in files {
@@ -226,8 +227,14 @@ priv fn statements_of(move files: Vec<Outlined>) -> (Vec<str>, Vec<str>) {
     let with_done = with.finish()
     let without_done = without.finish()
     for i in 0..with_done.weights.len() {
-        assert with_done.weights[i].fan_in == without_done.weights[i].fan_in
-        assert with_done.weights[i].fan_out == without_done.weights[i].fan_out
+        if with_done.weights[i].fan_in == without_done.weights[i].fan_in
+            && with_done.weights[i].fan_out == without_done.weights[i].fan_out { continue }
+        // Plain SQL names no object, so the declarations around it and around the table are counterparts only now.
+        // A member and a table are none.
+        assert only_named
+        assert elements[i].kind != "exposed.table"
+        let .Some(holder) = elements[i].parent else { continue }
+        assert elements[holder].kind != "kotlin.class" && elements[holder].kind != "kotlin.object"
     }
     (rows, missing)
 }
@@ -238,7 +245,7 @@ test "a statement reads or writes the table that it is called on, and a join the
         for order in [["exposed_statements", "exposed_statements_named"], ["exposed_statements_named", "exposed_statements"]] {
             let files: Vec<Outlined> = []
             for file in order { files.push(exposed_file(mut tools, file)?) }
-            let (rows, missing) = statements_of(move files)
+            let (rows, missing) = statements_of(move files, false)
             assert sorted(rows) == sorted([
                 "read -> statement_accounts reads_table Exact selectAll()",
                 "read -> statement_log reads_table Exact selectAll()",
@@ -271,5 +278,38 @@ test "a statement reads or writes the table that it is called on, and a join the
             ])
             assert missing == ["lost Nameless NotFound"]
         }
+    }
+}
+
+test "plain SQL leads to the tables of Exposed, for certain where exec is given the statement" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = statements_of([exposed_file(mut tools, "exposed_texts")?], true)
+        let expected = sorted([
+            "COUNTED -> text_teams reads_table Candidate SQL()",
+            "DRAINED -> text_members writes_table Candidate SQL()",
+            "activeTeams -> text_teams reads_table Candidate SQL()",
+            "activeTeams -> metrics.text_items reads_table Candidate SQL()",
+            "joined -> text_members reads_table Candidate SQL()",
+            "joined -> text_teams reads_table Candidate SQL()",
+            "run -> text_members reads_table Exact exec()",
+            "run -> text_teams writes_table Exact exec()",
+            "constants -> text_teams reads_table Exact exec()",
+            "constants -> text_members writes_table Exact exec()",
+            "local -> metrics.text_items writes_table Exact exec()",
+            "local -> text_teams reads_table Exact exec()",
+            "held -> metrics.text_items writes_table Exact exec()",
+            "pieces -> text_members reads_table Candidate SQL()",
+            "bare -> text_teams reads_table Exact exec()",
+            "extended -> text_teams writes_table Exact exec()",
+            "plain -> text_teams reads_table Candidate SQL()",
+            "filled -> text_teams reads_table Candidate SQL()",
+            "contained -> text_teams writes_table Candidate SQL()",
+            "unsure -> text_members reads_table Candidate SQL()",
+        ])
+        let told = std.text.join(sorted(rows), "\n")
+        std.test.assert_eq(told, told.clone(), std.text.join(expected, "\n"))
+        // A name that no table has is told only of a text that is certainly run.
+        std.test.assert_eq("missing", std.text.join(missing, ", "), "run text_nowhere NotFound")
     }
 }
