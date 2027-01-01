@@ -1,0 +1,65 @@
+/// Migration 15: from each endpoint, the tables its code can reach, with the way to each. Released SQL
+/// never changes: add a migration instead.
+namespace aleph.store
+
+/// These rows follow from the elements, the dependencies and the rules, and a migration may drop them.
+///
+/// What whoever writes them has to keep (`aleph.core.Ways` finds them):
+///
+/// - They belong to a revision, and count only when it has the component `ways`.
+/// - `way_starts` has a row for each endpoint that was followed. An endpoint without one was not
+///   followed, which says nothing about what it leads to. `reached` counts the callables it was
+///   followed through, the one it starts in included, and is 0 where it sits in no callable. `passed`
+///   counts the types and files those are in, that of the start left out; a callable is in the nearest
+///   type around it, else in its file. `cut`: it was followed no further, so that there can be more
+///   ends.
+/// - `way_ends` has one row for each table and access: `writes`, or else reads. `possible`: no sure way
+///   leads there. `distance` counts the hops of the way, 0 where the start uses the table. `users`
+///   counts the callables reached that use the table so. `step` is the step of the way that uses it, and
+///   NULL where the way is not kept.
+/// - `way_steps` has the ways as one tree for each endpoint: `step` from 0, each after its
+///   `parent_step`, and step 0 alone is the start, which is the callable the endpoint sits in. A
+///   callable can be two steps, as on a sure way and on a shorter possible one. `how` says how the step
+///   is reached from its parent, and `possible` that this hop may not be taken. An endpoint with no
+///   end has here the ways to the nearest types and files it passes.
+/// - `element_id`, `endpoint_id` and `table_id` are elements of the revision. No text is stored.
+/// - Like the other large tables they have no foreign keys, and whoever deletes the large rows of a revision
+///   deletes these.
+priv const WAYS_TABLES: str = r#"
+CREATE TABLE way_starts (
+    revision_id BIGINT NOT NULL,
+    endpoint_id INTEGER NOT NULL CHECK (endpoint_id >= 0),
+    reached INTEGER NOT NULL CHECK (reached >= 0),
+    passed INTEGER NOT NULL CHECK (passed >= 0),
+    cut BOOLEAN NOT NULL,
+    PRIMARY KEY (revision_id, endpoint_id)
+);
+
+CREATE TABLE way_ends (
+    revision_id BIGINT NOT NULL,
+    endpoint_id INTEGER NOT NULL CHECK (endpoint_id >= 0),
+    table_id INTEGER NOT NULL CHECK (table_id >= 0),
+    writes BOOLEAN NOT NULL,
+    possible BOOLEAN NOT NULL,
+    distance INTEGER NOT NULL CHECK (distance >= 0),
+    users INTEGER NOT NULL CHECK (users > 0),
+    step INTEGER CHECK (step >= 0),
+    PRIMARY KEY (revision_id, endpoint_id, table_id, writes)
+);
+
+CREATE INDEX idx_way_ends_table ON way_ends (revision_id, table_id, endpoint_id);
+
+CREATE TABLE way_steps (
+    revision_id BIGINT NOT NULL,
+    endpoint_id INTEGER NOT NULL CHECK (endpoint_id >= 0),
+    step INTEGER NOT NULL CHECK (step >= 0),
+    parent_step INTEGER CHECK (parent_step >= 0 AND parent_step < step),
+    element_id INTEGER NOT NULL CHECK (element_id >= 0),
+    how VARCHAR(6) NOT NULL CHECK (how IN ('START', 'CALL', 'BELOW', 'INSIDE')),
+    possible BOOLEAN NOT NULL,
+    PRIMARY KEY (revision_id, endpoint_id, step),
+    CHECK ((how = 'START') = (parent_step IS NULL) AND (parent_step IS NULL) = (step = 0))
+);
+"#
+
+priv fn ways_tables() -> sql.Migration { sql.Migration { version: 15, name: "ways", up: WAYS_TABLES.clone() } }

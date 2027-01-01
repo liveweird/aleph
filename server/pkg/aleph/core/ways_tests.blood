@@ -1,0 +1,454 @@
+namespace aleph.core
+
+// In these tests 1 is a file, ids below 100 are mostly types and callables, and 900 and up are tables.
+
+priv fn way_file(id: u64) -> WayElement { WayElement { id, parent: .None, category: .File, file: id } }
+
+priv fn way_type(id: u64, parent: u64) -> WayElement { WayElement { id, parent: .Some(parent), category: .Type, file: 1 } }
+
+priv fn way_fn(id: u64, parent: u64) -> WayElement {
+    WayElement { id, parent: .Some(parent), category: .Callable, file: 1, segment: "callable:f$id()" }
+}
+
+/// A method `m` of the type `parent`, which stands for the same method wherever it is declared.
+priv fn way_method(id: u64, parent: u64) -> WayElement {
+    WayElement { id, parent: .Some(parent), category: .Callable, file: 1, segment: "callable:m()" }
+}
+
+priv fn way_table(id: u64) -> WayElement {
+    WayElement { id, parent: .Some(1), category: .Value, is_table: true, file: 1 }
+}
+
+priv fn way_held(id: u64, parent: u64) -> WayEndpoint { WayEndpoint { id, parent: .Some(parent), serves: .Holder } }
+
+priv fn way_on_lines(id: u64, parent: u64, line: u64, line_end: u64) -> WayEndpoint {
+    WayEndpoint { id, parent: .Some(parent), serves: .OwnLines, line, line_end }
+}
+
+priv fn way_row(source: u64, target: u64, does: WayDoes, move lines: Vec<u64>) -> WayRow {
+    WayRow { source, target, does, sure: true, count: std.num.max(lines.len(), 1), lines }
+}
+
+/// `table r|w [?] distance users step, ..`, by table and then reads first; then after a `/` the steps
+/// as `element`, and for one that is not the start `element<parent how[?]`.
+priv fn way_told(way: EndpointWay) -> str {
+    let ends: Vec<WayEnd> = []
+    for end in way.ends { ends.push(end) }
+    ends.sort_by(|a: WayEnd, b: WayEnd| -> std.Ordering {
+        if a.table != b.table { return a.table.cmp(b.table) }
+        if a.writes == b.writes { std.Ordering.Equal } else if a.writes { std.Ordering.Greater } else { std.Ordering.Less }
+    })
+    let words: Vec<str> = []
+    for end in ends {
+        let step = match end.step { .Some(s) => "$s", .None => "-" }
+        words.push("${end.table}${if end.writes { "w" } else { "r" }}${if end.possible { "?" } else { "" }} ${end.distance} ${end.users} $step")
+    }
+    let steps: Vec<str> = []
+    for step in way.steps {
+        let mark = if step.possible { "?" } else { "" }
+        match step.parent {
+            .None => steps.push("${step.element}"),
+            .Some(parent) => {
+                let how = match step.how { .Start => "start", .Call => "call", .Below => "below", .Inside => "inside" }
+                steps.push("${step.element}<$parent $how$mark")
+            },
+        }
+    }
+    "${std.text.join(words, ", ")} / ${std.text.join(steps, ", ")}"
+}
+
+priv fn way_followed(mut ways: Ways, at: u64) -> str {
+    match ways.follow(at) {
+        .Some(way) => way_told(way),
+        .None => "not followed",
+    }
+}
+
+priv fn ways_of(move elements: Vec<WayElement>, move endpoints: Vec<WayEndpoint>) -> Ways {
+    Ways.new(WayBounds.standard(), elements, endpoints)
+}
+
+test "the bounds are those of the constants" {
+    let bounds = WayBounds.standard()
+    assert bounds.reach == MAX_WAY_REACH && bounds.work == MAX_WAY_WORK
+    assert bounds.endpoints == MAX_WAY_ENDPOINTS && bounds.steps == MAX_WAY_STEPS
+}
+
+test "a holder's endpoint goes the shortest way to each table and access, and counts who uses it so" {
+    let ways = ways_of(
+        [way_file(1), way_type(2, 1), way_fn(3, 2), way_fn(4, 2), way_fn(5, 2), way_table(900), way_table(901)], [way_held(50, 3)],
+    )
+    ways.call(3, 4, true)
+    ways.call(4, 5, true)
+    ways.uses(3, 900, .Reads, true)
+    ways.uses(4, 900, .Reads, true)
+    ways.uses(5, 900, .Writes, true)
+    ways.uses(5, 901, .Writes, true)
+    // Two rows of one callable, table and access are one user.
+    ways.uses(5, 901, .Writes, false)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert way.reached == 3 && way.passed == 0 && !way.cut
+    assert way_told(way) == "900r 0 2 0, 900w 2 1 2, 901w 2 1 2 / 3, 4<0 call, 5<1 call"
+    assert ways.visits() == 3
+}
+
+test "a sure way is taken before a shorter possible one, and else the shortest possible one" {
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_table(900), way_table(901), way_table(902)],
+        [way_held(50, 2)],
+    )
+    // 5 is called surely through 3 and 4, and possibly at once.
+    ways.call(2, 3, true)
+    ways.call(3, 4, true)
+    ways.call(4, 5, true)
+    ways.call(2, 5, false)
+    ways.uses(5, 900, .Reads, true)
+    // A use that is only possible makes the end so, on the shortest way of all.
+    ways.uses(5, 901, .Writes, false)
+    // A sure use farther away is taken before a possible one near.
+    ways.uses(2, 902, .Reads, false)
+    ways.uses(4, 902, .Reads, true)
+    // The nearest end keeps its way first; 5 is a step twice, on the sure way and on the short one.
+    assert way_followed(mut ways, 0) == "900r 3 1 4, 901w? 1 1 1, 902r 2 2 3 / 2, 5<0 call?, 3<0 call, 4<2 call, 5<3 call"
+}
+
+test "a table that only a possible call comes to gets the possible way" {
+    let ways = ways_of([way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_table(900)], [way_held(50, 2)])
+    ways.call(2, 3, false)
+    ways.call(3, 4, true)
+    ways.uses(4, 900, .Writes, true)
+    assert way_followed(mut ways, 0) == "900w? 2 1 2 / 2, 3<0 call?, 4<1 call"
+}
+
+test "two endpoints in one function lead to their own tables, by the lines" {
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_table(900), way_table(901), way_table(902)],
+        [way_on_lines(50, 2, 2, 5), way_on_lines(51, 2, 7, 9)],
+    )
+    ways.row(way_row(2, 3, .Calls, [3]))
+    // Lines that are not ascending: any of them will do.
+    ways.row(way_row(2, 4, .Calls, [30, 8, 1]))
+    ways.row(way_row(2, 900, .Reads, [4]))
+    ways.uses(3, 901, .Writes, true)
+    ways.uses(4, 902, .Reads, true)
+    // A use of the whole function is no use of either endpoint's.
+    ways.uses(2, 902, .Writes, true)
+    assert way_followed(mut ways, 0) == "900r 0 1 0, 901w 1 1 1 / 2, 3<0 call"
+    assert way_followed(mut ways, 1) == "902r 1 1 1 / 2, 4<0 call"
+}
+
+test "an endpoint written inside another has its lines, and two on the same lines both have them" {
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_table(900), way_table(901)],
+        [way_on_lines(50, 2, 2, 20), way_on_lines(51, 2, 5, 8), way_on_lines(52, 2, 6, 7), way_on_lines(53, 2, 5, 8)],
+    )
+    ways.row(way_row(2, 3, .Calls, [3]))
+    ways.row(way_row(2, 4, .Calls, [6]))
+    ways.uses(3, 900, .Reads, true)
+    ways.uses(4, 901, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 1 1 1 / 2, 3<0 call"
+    // 52 is inside 51, so line 6 is 52's alone; 53 is on the same lines as 51.
+    assert way_followed(mut ways, 1) == " / "
+    assert way_followed(mut ways, 2) == "901r 1 1 1 / 2, 4<0 call"
+    assert way_followed(mut ways, 3) == " / "
+    let same = ways_of([way_file(1), way_fn(2, 1), way_fn(3, 1), way_table(900)], [way_on_lines(50, 2, 2, 4), way_on_lines(51, 2, 2, 4)])
+    same.row(way_row(2, 3, .Calls, [3]))
+    same.uses(3, 900, .Reads, true)
+    assert way_followed(mut same, 0) == "900r 1 1 1 / 2, 3<0 call"
+    assert way_followed(mut same, 1) == "900r 1 1 1 / 2, 3<0 call"
+}
+
+test "what is declared on an endpoint's lines is followed, also inside a type there" {
+    let method = way_method(4, 3)
+    method.line = 4
+    let local = way_fn(5, 2)
+    local.line = 3
+    let elsewhere = way_fn(6, 2)
+    elsewhere.line = 12
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_type(3, 2), method, local, elsewhere, way_table(900), way_table(901), way_table(902)],
+        [way_on_lines(50, 2, 2, 8)],
+    )
+    ways.uses(4, 900, .Reads, true)
+    ways.uses(5, 901, .Reads, true)
+    ways.uses(6, 902, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 1 1 1, 901r 1 1 2 / 2, 4<0 inside, 5<0 inside"
+}
+
+test "a holder reaches what is declared inside it" {
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_type(3, 2), way_method(4, 3), way_table(900)], [way_held(50, 2)],
+    )
+    ways.uses(4, 900, .Writes, true)
+    assert way_followed(mut ways, 0) == "900w 1 1 1 / 2, 4<0 inside"
+}
+
+test "a cut row with no kept line among the endpoint's may be a first step" {
+    let lines: Vec<u64> = []
+    for line in 100u64..120 { lines.push(line) }
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_table(900), way_table(901), way_table(902)],
+        [way_on_lines(50, 2, 2, 5)],
+    )
+    ways.row(WayRow { source: 2, target: 3, does: .Calls, sure: true, count: 21, lines })
+    // Cut too, and one of its kept lines is the endpoint's.
+    ways.row(WayRow { source: 2, target: 4, does: .Calls, sure: true, count: 25, lines: [3] })
+    // A row with no lines at all was cut, and one written nowhere is nowhere.
+    ways.row(WayRow { source: 2, target: 900, does: .Writes, sure: true, count: 1, lines: [] })
+    ways.row(WayRow { source: 2, target: 5, does: .Calls, sure: true, count: 0, lines: [] })
+    ways.uses(3, 901, .Reads, true)
+    ways.uses(4, 902, .Reads, true)
+    ways.uses(5, 902, .Writes, true)
+    assert way_followed(mut ways, 0) == "900w? 0 1 0, 901r? 1 1 2, 902r 1 1 1 / 2, 4<0 call, 3<0 call?"
+}
+
+test "one method below a method without a body is the one that runs, and of two either may" {
+    let bodiless = way_method(3, 2)
+    bodiless.bodiless = true
+    // 2 is what is called, 4 the one type below, with another below that.
+    let elements: Vec<WayElement> = [
+        way_file(1), way_type(2, 1), bodiless, way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900),
+    ]
+    let ways = ways_of(elements, [way_held(50, 6)])
+    ways.call(6, 3, true)
+    ways.inherits(2, 4, true)
+    ways.uses(5, 900, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 2 1 2 / 6, 3<0 call, 5<1 below"
+
+    let first = way_method(3, 2)
+    first.bodiless = true
+    let two = ways_of(
+        [way_file(1), way_type(2, 1), first, way_type(4, 1), way_method(5, 4), way_type(7, 1), way_method(8, 7), way_fn(9, 1), way_table(900), way_table(901)],
+        [way_held(50, 9)],
+    )
+    two.call(9, 3, true)
+    two.inherits(2, 4, true)
+    two.inherits(4, 7, true)
+    // Types that take over each other are gone through once.
+    two.inherits(7, 2, true)
+    two.uses(5, 900, .Reads, true)
+    two.uses(8, 901, .Reads, true)
+    assert way_followed(mut two, 0) == "900r? 2 1 2, 901r? 2 1 3 / 9, 3<0 call, 5<1 below?, 8<1 below?"
+}
+
+test "below a method with a body, or through a supertype that is not certain, is only possible" {
+    let ways = ways_of(
+        [way_file(1), way_type(2, 1), way_method(3, 2), way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900), way_table(901)],
+        [way_held(50, 6)],
+    )
+    ways.call(6, 3, true)
+    ways.inherits(2, 4, true)
+    ways.uses(3, 900, .Reads, true)
+    ways.uses(5, 901, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 1 1 1, 901r? 2 1 2 / 6, 3<0 call, 5<1 below?"
+
+    let bodiless = way_method(3, 2)
+    bodiless.bodiless = true
+    let unsure = ways_of(
+        [way_file(1), way_type(2, 1), bodiless, way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900)], [way_held(50, 6)],
+    )
+    unsure.call(6, 3, true)
+    unsure.inherits(2, 4, false)
+    unsure.uses(5, 900, .Reads, true)
+    assert way_followed(mut unsure, 0) == "900r? 2 1 2 / 6, 3<0 call, 5<1 below?"
+}
+
+test "nothing below a type takes the place of a constructor, or of a callable outside a type" {
+    let first = way_method(3, 2)
+    first.segment = "constructor:()"
+    let second = way_method(5, 4)
+    second.segment = "constructor:()"
+    let ways = ways_of(
+        [way_file(1), way_type(2, 1), first, way_type(4, 1), second, way_fn(6, 1), way_table(900)], [way_held(50, 6)],
+    )
+    ways.call(6, 3, true)
+    ways.inherits(2, 4, true)
+    ways.uses(5, 900, .Reads, true)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert way.reached == 2 && way.ends.len() == 0
+}
+
+test "a way from product code enters no test code, and a way from test code goes anywhere" {
+    let bodiless = way_method(3, 2)
+    bodiless.bodiless = true
+    let fake = way_method(8, 7)
+    fake.is_test = true
+    let helper = way_fn(9, 1)
+    helper.is_test = true
+    let test_table = way_table(901)
+    test_table.is_test = true
+    let test_type = way_type(7, 1)
+    test_type.is_test = true
+    let elements: Vec<WayElement> = [
+        way_file(1), way_type(2, 1), bodiless, way_type(4, 1), way_method(5, 4), way_fn(6, 1), test_type, fake, helper,
+        way_table(900), test_table,
+    ]
+    let product = way_held(50, 6)
+    let of_test = way_held(51, 6)
+    of_test.is_test = true
+    let ways = ways_of(elements, [product, of_test])
+    ways.call(6, 3, true)
+    ways.call(6, 9, true)
+    ways.inherits(2, 4, true)
+    ways.inherits(2, 7, true)
+    ways.uses(5, 900, .Reads, true)
+    ways.uses(5, 901, .Writes, true)
+    ways.uses(8, 900, .Writes, true)
+    ways.uses(9, 901, .Reads, true)
+    // The fake is not counted, so the one implementation is sure.
+    assert way_followed(mut ways, 0) == "900r 2 1 2 / 6, 3<0 call, 5<1 below"
+    assert way_followed(mut ways, 1) == "900r? 2 1 3, 900w? 2 1 4, 901r 1 1 1, 901w? 2 1 3 / 6, 9<0 call, 3<0 call, 5<2 below?, 8<2 below?"
+}
+
+test "a circle of calls ends, also one back to the function that endpoints are written in" {
+    let ways = ways_of([way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_table(900)], [way_held(50, 2)])
+    ways.call(2, 3, true)
+    ways.call(3, 4, true)
+    ways.call(4, 2, true)
+    ways.call(4, 4, true)
+    ways.uses(2, 900, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 0 1 0 / 2"
+
+    // The lines of an endpoint are not the function: one that calls it comes to all that it does.
+    let lines = ways_of([way_file(1), way_fn(2, 1), way_fn(3, 1), way_table(900), way_table(901)], [way_on_lines(50, 2, 2, 4)])
+    lines.row(way_row(2, 3, .Calls, [3]))
+    lines.row(way_row(2, 901, .Reads, [3]))
+    lines.call(3, 2, true)
+    lines.uses(2, 900, .Writes, true)
+    lines.uses(2, 901, .Reads, true)
+    let way = lines.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    // The function counts once as reached, and once as a user.
+    assert way.reached == 2 && way.passed == 0
+    assert way_told(way) == "900w 2 1 2, 901r 0 1 0 / 2, 3<0 call, 2<1 call"
+}
+
+test "an endpoint that leads to no table keeps a way to each type and file it passes, the nearest sixteen" {
+    // 2 is the handler in the type 3, which calls one method of each of eighteen types, and a function
+    // of its own file.
+    let elements: Vec<WayElement> = [way_file(1), way_type(3, 1), way_method(4, 3), way_fn(5, 1)]
+    for i in 0u64..18 {
+        elements.push(way_type(10 + i * 2, 1))
+        elements.push(way_method(11 + i * 2, 10 + i * 2))
+    }
+    let ways = ways_of(elements, [way_held(50, 4)])
+    for i in 0u64..18 { ways.call(4, 11 + i * 2, true) }
+    ways.call(4, 5, true)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    // The handler's own type is not passed; the file of the function is.
+    assert way.reached == 20 && way.passed == 19 && way.ends.len() == 0
+    assert way.steps.len() == 17 && way.steps[0].element == 4 && way.steps[16].element == 41
+
+    // With a table to lead to, no way is kept to what is passed.
+    let found = ways_of([way_file(1), way_type(3, 1), way_method(4, 3), way_fn(5, 1), way_table(900)], [way_held(50, 4)])
+    found.call(4, 5, true)
+    found.uses(4, 900, .Reads, true)
+    let short = found.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert short.passed == 1 && way_told(short) == "900r 0 1 0 / 4"
+}
+
+test "what is not there, a circle of parents and a parent that is no callable all end well" {
+    let looped = way_fn(3, 4)
+    let other = way_fn(4, 3)
+    let itself = way_fn(5, 5)
+    let orphan = way_fn(6, 77)
+    let endpoint = way_fn(7, 2)
+    endpoint.is_endpoint = true
+    let ways = ways_of(
+        [way_file(1), way_fn(2, 1), looped, other, itself, orphan, endpoint, way_type(8, 1), way_table(900), way_fn(2, 8)],
+        [
+            way_held(50, 2), way_held(51, 77), way_held(52, 8), way_held(53, 900), WayEndpoint { id: 54, parent: .None, serves: .OwnLines },
+            way_held(55, 7), way_on_lines(56, 3, 0, 0), way_on_lines(57, 3, 9, 2), way_held(58, 6),
+        ],
+    )
+    let calls: Vec<(u64, u64)> = [(2, 77), (77, 2), (2, 7), (2, 8), (3, 4), (4, 3), (2, 3), (2, 5), (2, 6)]
+    for (source, target) in calls { ways.call(source, target, true) }
+    ways.inherits(77, 8, true)
+    ways.inherits(8, 77, true)
+    ways.uses(2, 2, .Reads, true)
+    ways.uses(77, 900, .Reads, true)
+    ways.uses(6, 900, .Reads, true)
+    ways.row(way_row(77, 2, .Calls, [1]))
+    ways.row(way_row(3, 77, .Calls, [1]))
+    // A call of an endpoint, and a use of what is no table, are none.
+    assert way_followed(mut ways, 0) == "900r 1 1 1 / 2, 6<0 call"
+    for at in 1u64..6 { assert way_followed(mut ways, at) == " / " }
+    assert way_followed(mut ways, 6) == " / " && way_followed(mut ways, 7) == " / "
+    assert way_followed(mut ways, 8) == "900r 0 1 0 / 6"
+    assert ways.follow(9) is .None
+}
+
+test "an endpoint is followed through no more callables than the bound, and is told as cut" {
+    let bounds = WayBounds.standard()
+    bounds.reach = 3
+    let ways = Ways.new(
+        bounds, [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_table(900), way_table(901)], [way_held(50, 2)],
+    )
+    ways.call(2, 3, true)
+    ways.call(3, 4, true)
+    ways.call(4, 5, true)
+    // The possible hop to 5 does not get it in once the sure ones have filled the bound.
+    ways.call(2, 5, false)
+    ways.uses(4, 900, .Reads, true)
+    ways.uses(5, 901, .Reads, true)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert way.cut && way.reached == 3
+    assert way_told(way) == "900r 2 1 2 / 2, 3<0 call, 4<1 call"
+}
+
+test "no more endpoints than the bound are followed" {
+    let bounds = WayBounds.standard()
+    bounds.endpoints = 1
+    let ways = Ways.new(bounds, [way_file(1), way_fn(2, 1)], [way_held(50, 2), way_held(51, 2)])
+    assert ways.follow(0) is .Some(_)
+    assert ways.follow(1) is .None
+}
+
+test "once the work runs out, that endpoint and those after it are not followed" {
+    let bounds = WayBounds.standard()
+    bounds.work = 6
+    let ways = Ways.new(
+        bounds, [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_fn(6, 1)], [way_held(50, 5), way_held(51, 2), way_held(52, 5)],
+    )
+    ways.call(2, 3, true)
+    ways.call(3, 4, true)
+    ways.call(4, 5, true)
+    ways.call(5, 6, true)
+    assert ways.follow(0) is .Some(_)
+    assert ways.follow(1) is .None
+    // 52 is as short as 50, and comes too late.
+    assert ways.follow(2) is .None
+}
+
+test "the work of the types below a method is counted, and stops a long chain of them" {
+    let bounds = WayBounds.standard()
+    bounds.work = 20
+    let elements: Vec<WayElement> = [way_file(1), way_fn(2, 1)]
+    for i in 0u64..30 {
+        elements.push(way_type(10 + i * 2, 1))
+        elements.push(way_method(11 + i * 2, 10 + i * 2))
+    }
+    let ways = Ways.new(bounds, elements, [way_held(50, 2)])
+    ways.call(2, 11, true)
+    for i in 0u64..29 { ways.inherits(10 + i * 2, 12 + i * 2, true) }
+    assert ways.follow(0) is .None
+    assert ways.visits() > 20 && ways.visits() < 40
+}
+
+test "ways that do not fit the steps are left out, the nearest kept, and their ends stay" {
+    let bounds = WayBounds.standard()
+    bounds.steps = 3
+    let ways = Ways.new(
+        bounds,
+        [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_fn(6, 1), way_table(900), way_table(901), way_table(902), way_table(903)],
+        [way_held(50, 2)],
+    )
+    ways.call(2, 3, true)
+    ways.call(3, 4, true)
+    ways.call(4, 5, true)
+    ways.call(2, 6, true)
+    ways.uses(3, 900, .Reads, true)
+    ways.uses(6, 901, .Reads, true)
+    ways.uses(4, 902, .Reads, true)
+    ways.uses(5, 903, .Reads, true)
+    assert way_followed(mut ways, 0) == "900r 1 1 1, 901r 1 1 2, 902r 2 1 -, 903r 3 1 - / 2, 3<0 call, 6<0 call"
+}

@@ -101,43 +101,43 @@ priv fn Duty.write_groups(mut duty: Duty, signals: std.sys.SignalWatcher, mut ru
             sql.int(product.ids[groups.groups[i].files[0]]), sql.bool(groups.groups[i].settled), sql.text(text_array(words[i].view_of())),
         ])
     }
-    duty.write_group_rows(signals, mut running, "file_groups", ["revision_id", "grain", "id", "files", "central_id", "settled", "words"], rows)?
+    duty.write_derived_rows(signals, mut running, "file_groups", ["revision_id", "grain", "id", "files", "central_id", "settled", "words"], rows)?
     rows = []
     for i in 0..product.ids.len() {
         let .Some(member) = groups.members[i] else { continue }
         rows.push([sql.int(revision), sql.text(grain), sql.int(product.ids[i]), sql.int(member.group.to_i64()), sql.int(member.together.to_i64())])
     }
-    duty.write_group_rows(signals, mut running, "file_group_members", ["revision_id", "grain", "element_id", "group_id", "together"], rows)?
+    duty.write_derived_rows(signals, mut running, "file_group_members", ["revision_id", "grain", "element_id", "group_id", "together"], rows)?
 }
 
 priv fn Duty.write_ties(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, product: Product, ties: Vec<aleph.core.Tie>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     let rows: Vec<Vec<sql.Val>> = []
     // The places of the files follow their ids, so the lower place is the lower id.
     for tie in ties { rows.push([sql.int(revision), sql.int(product.ids[tie.one.to_u64()]), sql.int(product.ids[tie.other.to_u64()]), sql.int(std.num.max((tie.weight * 1_000_000.0).to_i64(), 1))]) }
-    duty.write_group_rows(signals, mut running, "file_ties", ["revision_id", "first_id", "second_id", "weight"], rows)?
+    duty.write_derived_rows(signals, mut running, "file_ties", ["revision_id", "first_id", "second_id", "weight"], rows)?
 }
 
-/// Writes the rows, each batch of them only while the job may go on.
-priv fn Duty.write_group_rows(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, table: str, columns: [str], rows: Vec<Vec<sql.Val>>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+/// Writes rows that follow from others of the revision, each batch of them only while the job may go on.
+pub fn Duty.write_derived_rows(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, table: str, columns: [str], rows: Vec<Vec<sql.Val>>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     let from: u64 = 0
     while from < rows.len() {
         duty.keep(signals, mut running)?
         let to = slice_end(from, rows.len(), running.limits.batch_rows)
-        if !write_group_batch(running, table, columns, rows.view_of()[from..to])? { fail halt_of(running)? }
+        if !write_derived_batch(running, table, columns, rows.view_of()[from..to])? { fail halt_of(running)? }
         from = to
     }
 }
 
-priv fn write_group_batch(running: Running, table: str, columns: [str], rows: [Vec<sql.Val>]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn write_derived_batch(running: Running, table: str, columns: [str], rows: [Vec<sql.Val>]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     sql.tx_write(|mut tx| -> bool {
         provide { sql.InTx(tx.id()) } {
             if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
-            insert_group_rows(table, columns, rows)?
+            insert_derived_rows(table, columns, rows)?
         }
         true
     })?
 }
 
-priv fn insert_group_rows(table: str, columns: [str], rows: [Vec<sql.Val>]) needs { sql.Db } fails { sql.Error } {
+priv fn insert_derived_rows(table: str, columns: [str], rows: [Vec<sql.Val>]) needs { sql.Db } fails { sql.Error } {
     let _ = sql.insert_many(table, columns, rows, |row, mut values| { for value in row { values.push(value.clone()) } })?
 }

@@ -1,0 +1,158 @@
+namespace aleph_worker
+
+/// The ways of the current revision, once it says they are whole: `endpoint reached passed [cut]` for each
+/// endpoint followed.
+priv fn starts_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', s.endpoint_id, s.reached, s.passed, CASE WHEN s.cut THEN 'cut' END), ', ' ORDER BY s.endpoint_id) FROM way_starts s JOIN repositories r ON r.current_revision_id = s.revision_id JOIN revision_components c ON c.revision_id = s.revision_id AND c.component = 'ways'")?
+}
+
+/// `endpoint table r|w[?] distance users step`.
+priv fn ends_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', endpoint_id, table_id, CASE WHEN writes THEN 'w' ELSE 'r' END || CASE WHEN possible THEN '?' ELSE '' END, distance, users, COALESCE(step::TEXT, '-')), ', ' ORDER BY endpoint_id, table_id, writes) FROM way_ends")?
+}
+
+/// The steps of one endpoint: `step element`, and after the start `<parent how[?]`.
+priv fn steps_of(endpoint: i64) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(element_id || COALESCE('<' || parent_step || ' ' || how || CASE WHEN possible THEN '?' ELSE '' END, ''), ', ' ORDER BY step) FROM way_steps WHERE endpoint_id = $endpoint")?
+}
+
+/// Whether the revision says its ways are whole, and what it says was left out of them.
+priv fn ways_said(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT concat_ws(' ', (SELECT component || '=' || version FROM revision_components WHERE revision_id = $revision AND component = 'ways'), (SELECT metric || '/' || key || '=' || value FROM revision_counts WHERE revision_id = $revision AND key = 'WAYS_CUT'))")?
+}
+
+priv fn forget_ways() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"TRUNCATE way_starts, way_ends, way_steps".exec()?
+    let _ = sql"DELETE FROM revision_components WHERE component = 'ways'".exec()?
+    let _ = sql"DELETE FROM revision_counts WHERE key = 'WAYS_CUT'".exec()?
+}
+
+/// A revision with an endpoint that the callable around it serves, two that only their lines serve, and one
+/// that sits in no callable.
+///
+/// 2 in the type 1 calls 5 of the type 4, which has no body and one method below it, 7, which reads the table
+/// 12. In 8 the endpoint 9 is on lines 2 to 4, which call 11, and 10 on lines 6 to 10, which write the
+/// table 13; a call of 2 was cut from its lines.
+priv fn seeded_ways() -> i64 needs { sql.Db } fails { sql.Error } {
+    let revision = stored("BUILDING", 0, 0)?
+    let _ = sql"UPDATE repositories SET current_revision_id = $revision".exec()?
+    let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('ELEMENT', 'p.thing', 'p', 'TYPE'), ('ELEMENT', 'spring.endpoint', 'spring', 'CALLABLE'), ('ELEMENT', 'ktor.endpoint', 'ktor', 'CALLABLE'), ('ELEMENT', 'exposed.table', 'exposed', 'VALUE'), ('DEPENDENCY', 'p.calls', 'p', 'CALL'), ('DEPENDENCY', 'p.implements', 'p', 'REALIZATION'), ('DEPENDENCY', 'p.imports', 'p', 'IMPORT'), ('DEPENDENCY', 'jakarta.reads_table', 'jakarta', 'ACCESS'), ('DEPENDENCY', 'exposed.writes_table', 'exposed', 'ACCESS')".exec()?
+    let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, abstractness, file_id, line_start, line_end, connections, name, qualified_name, key) SELECT $revision, e.id, e.parent, 0, CASE WHEN e.id <> 15 THEN e.id END, k.id, e.category, e.id = 15, e.id = 16, 'WRITTEN', CASE WHEN e.id = 5 THEN 'ABSTRACT' END, CASE WHEN e.id > 0 THEN 0 END, e.first, e.last, 0, e.name, 'q' || e.id, e.key FROM (VALUES (0, NULL::int, 'FILE', 'p.thing', NULL::int, NULL::int, 'A', 'file:a'), (1, 0, 'TYPE', 'p.thing', 1, 9, 'C', 'type:C'), (2, 1, 'CALLABLE', 'p.thing', 2, 8, 'get', 'type:C|callable:get()'), (3, 2, 'CALLABLE', 'spring.endpoint', 2, 2, 'GET /orders', 'type:C|callable:get()|@spring.endpoint:GET /orders'), (4, 0, 'TYPE', 'p.thing', 11, 12, 'Loads', 'type:Loads'), (5, 4, 'CALLABLE', 'p.thing', 12, 12, 'load', 'type:Loads|callable:load()'), (6, 0, 'TYPE', 'p.thing', 14, 19, 'Stored', 'type:Stored'), (7, 6, 'CALLABLE', 'p.thing', 15, 18, 'load', 'type:Stored|callable:load()'), (8, 0, 'CALLABLE', 'p.thing', 1, 20, 'routes', 'callable:routes()'), (9, 8, 'CALLABLE', 'ktor.endpoint', 2, 4, 'GET /a', '@ktor.endpoint:GET /a'), (10, 8, 'CALLABLE', 'ktor.endpoint', 6, 10, 'POST /b', '@ktor.endpoint:POST /b'), (11, 0, 'CALLABLE', 'p.thing', 30, 31, 'help', 'callable:help()'), (12, 0, 'VALUE', 'exposed.table', 40, 40, 'users', 'value:users'), (13, 0, 'VALUE', 'exposed.table', 41, 41, 'orders', 'value:orders'), (14, 1, 'CALLABLE', 'spring.endpoint', 3, 3, 'GET /none', '@spring.endpoint:GET /none'), (15, 0, 'CALLABLE', 'p.thing', NULL, NULL, 'outside', 'callable:outside()'), (16, 0, 'CALLABLE', 'p.thing', 50, 51, 'check', 'callable:check()')) AS e (id, parent, category, kind, first, last, name, key) JOIN kinds k ON k.name = e.kind".exec()?
+    let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT $revision, d.source, d.target, k.id, d.certainty, d.places, CAST(d.lines AS INTEGER[]) FROM (VALUES (2, 5, 'p.calls', 'EXACT', 1, '{3}'), (2, 15, 'p.calls', 'EXACT', 1, '{4}'), (2, 16, 'p.calls', 'EXACT', 1, '{5}'), (6, 4, 'p.implements', 'EXACT', 1, '{14}'), (7, 12, 'jakarta.reads_table', 'CONTAINER', 1, '{16}'), (8, 11, 'p.calls', 'EXACT', 1, '{3}'), (8, 13, 'exposed.writes_table', 'EXACT', 1, '{7}'), (8, 2, 'p.calls', 'EXACT', 3, '{15}'), (11, 13, 'exposed.writes_table', 'CANDIDATE', 2, '{30,31}'), (11, 2, 'p.calls', 'CONTAINER', 1, '{30}'), (11, 7, 'p.imports', 'EXACT', 1, '{30}'), (16, 13, 'exposed.writes_table', 'EXACT', 1, '{50}')) AS d (source, target, kind, certainty, places, lines) JOIN kinds k ON k.name = d.kind".exec()?
+    revision
+}
+
+const SEEDED_STARTS: str = "3 3 2, 9 5 3, 10 4 3, 14 0 0"
+const SEEDED_ENDS: str = "3 12 r 2 1 2, 9 12 r? 3 1 4, 9 13 w? 1 1 1, 10 12 r? 3 1 3, 10 13 w 0 1 0"
+
+@tag("db")
+test "each endpoint is followed to the tables it can reach, and the rows say how" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_ways_code")?) } {
+            migrated("t_ways_code")?
+            let _ = queued("repo", 10)?
+            let revision = seeded_ways()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new("/nowhere")
+                let running = Running { claim: claimed("w", now_ms())?, limits: Limits.standard(), renew_due: std.sys.Clock.now() + 60_000_000_000 }
+                // Every read and write is more than one page.
+                running.limits.batch_rows = 2
+                duty.record_ways(signals, mut running, revision)?
+                assert ways_said(revision)? == "ways=1"
+                assert starts_now()? == SEEDED_STARTS
+                assert ends_now()? == SEEDED_ENDS
+                assert steps_of(3)? == "2, 5<0 CALL, 7<1 BELOW"
+                assert steps_of(9)? == "8, 11<0 CALL, 2<0 CALL?, 5<2 CALL, 7<3 BELOW"
+                assert steps_of(10)? == "8, 2<0 CALL?, 5<1 CALL, 7<2 BELOW"
+                assert steps_of(14)? == ""
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("endpoints=4 way_visits=")
+
+                // A second attempt follows them too. The third goes without, in case this is what ended the
+                // ones before.
+                forget_ways()?
+                running.claim.attempt = 3
+                duty.record_ways(signals, mut running, revision)?
+                assert ways_said(revision)? == "" && said(sql"SELECT count(*)::TEXT FROM way_starts")? == "0"
+                running.claim.attempt = 2
+                let _ = sql"UPDATE index_jobs SET attempt = 2".exec()?
+                duty.record_ways(signals, mut running, revision)?
+                assert ways_said(revision)? == "ways=1" && ends_now()? == SEEDED_ENDS
+
+                // What is not followed, and what is followed no further, is counted.
+                forget_ways()?
+                let bounds = aleph.core.WayBounds.standard()
+                bounds.endpoints = 1
+                duty.follow_endpoints(signals, mut running, revision, bounds)?
+                assert ways_said(revision)? == "ways=1 notes/WAYS_CUT=3"
+                assert starts_now()? == "3 3 2"
+                forget_ways()?
+                bounds = aleph.core.WayBounds.standard()
+                bounds.reach = 2
+                duty.follow_endpoints(signals, mut running, revision, bounds)?
+                assert starts_now()? == "3 2 1 cut, 9 2 0 cut, 10 2 1 cut, 14 0 0"
+                assert ways_said(revision)? == "ways=1 notes/WAYS_CUT=3"
+                forget_ways()?
+                bounds = aleph.core.WayBounds.standard()
+                bounds.steps = 1
+                duty.follow_endpoints(signals, mut running, revision, bounds)?
+                assert ends_now()? == "3 12 r 2 1 -, 9 12 r? 3 1 -, 9 13 w? 1 1 -, 10 12 r? 3 1 -, 10 13 w 0 1 0"
+                assert ways_said(revision)? == "ways=1 notes/WAYS_CUT=3"
+                assert starts_now()? == SEEDED_STARTS
+
+                // With no endpoint, the revision has no way and says so.
+                forget_ways()?
+                let _ = sql"DELETE FROM elements WHERE revision_id = $revision AND id IN (3, 9, 10, 14)".exec()?
+                duty.record_ways(signals, mut running, revision)?
+                assert ways_said(revision)? == "ways=1" && starts_now()? == ""
+
+                // A job that may not go on says nothing of its rows.
+                forget_ways()?
+                let _ = sql"UPDATE index_jobs SET cancel_requested_at = 5".exec()?
+                let cancelled: bool = try {
+                    duty.record_ways(signals, mut running, revision)?
+                    false
+                } catch {
+                    Halt.Cancelled => true,
+                    _ => ?,
+                }
+                assert cancelled
+                assert ways_said(revision)? == ""
+            }
+            sql.exec_script("DROP SCHEMA t_ways_code CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "an index follows its endpoints, and goes without the ways when they take too long" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_ways_index")?) } {
+            migrated("t_ways_index")?
+            let (root, path) = fresh()?
+            put("$path/Server.kt", corpus_text("libs")?)?
+            saved_all(path, "feat: a route")?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let found = sql"SELECT string_agg(e.name || ' in ' || h.name || ' ' || (s.reached > 0)::TEXT, ', ' ORDER BY e.name) FROM way_starts s JOIN repositories r ON r.current_revision_id = s.revision_id JOIN revision_components c ON c.revision_id = s.revision_id AND c.component = 'ways' JOIN elements e ON e.revision_id = s.revision_id AND e.id = s.endpoint_id JOIN elements h ON h.revision_id = s.revision_id AND h.id = e.parent_id"
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let names = said(found)?
+                assert names.contains("GET /x/y in configure true")
+                provide { Meddle("INSERT INTO \"way_starts\"", .Slow, root) } {
+                    assert again(root, 20, Limits.standard(), signals)? is .Published
+                }
+                assert said(found)? == ""
+                // A stop in the middle gives the job back, and what it left behind is in nobody's way.
+                provide { Meddle("INSERT INTO \"way_starts\"", .Stop, root) } {
+                    assert again(root, 30, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert said(found)? == names
+            }
+            sql.exec_script("DROP SCHEMA t_ways_index CASCADE")?
+        }
+    }
+}

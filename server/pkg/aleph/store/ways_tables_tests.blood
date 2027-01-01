@@ -1,0 +1,35 @@
+namespace aleph.store
+
+@tag("db")
+test "the tables of the ways refuse rows that contradict themselves" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_ways") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, PgSecurity, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_ways CASCADE; CREATE SCHEMA t_store_ways")?
+        let _ = sql.migrate(migrations())?
+        assert sql"INSERT INTO way_starts VALUES (1, 7, 0, 0, FALSE), (1, 8, 3, 1, TRUE)".exec()? == 2
+        // One row for an endpoint.
+        assert sql"INSERT INTO way_starts VALUES (1, 7, 1, 0, FALSE) ON CONFLICT DO NOTHING".exec()? == 0
+        assert refused(sql"INSERT INTO way_starts VALUES (1, 9, -1, 0, FALSE)")
+        assert refused(sql"INSERT INTO way_starts VALUES (1, 9, 1, -1, FALSE)")
+        assert sql"INSERT INTO way_ends VALUES (1, 7, 3, FALSE, FALSE, 0, 1, 0), (1, 7, 3, TRUE, TRUE, 2, 4, NULL)".exec()? == 2
+        // One end for a table and access.
+        assert sql"INSERT INTO way_ends VALUES (1, 7, 3, TRUE, FALSE, 1, 1, NULL) ON CONFLICT DO NOTHING".exec()? == 0
+        assert refused(sql"INSERT INTO way_ends VALUES (1, 7, 4, TRUE, FALSE, -1, 1, NULL)")
+        assert refused(sql"INSERT INTO way_ends VALUES (1, 7, 4, TRUE, FALSE, 1, 0, NULL)")
+        assert refused(sql"INSERT INTO way_ends VALUES (1, 7, 4, TRUE, FALSE, 1, 1, -1)")
+        assert sql"INSERT INTO way_steps VALUES (1, 7, 0, NULL, 5, 'START', FALSE), (1, 7, 1, 0, 6, 'CALL', TRUE), (1, 7, 2, 1, 6, 'BELOW', FALSE), (1, 7, 3, 0, 6, 'INSIDE', FALSE)".exec()? == 4
+        // A step comes after its parent, and the first alone starts.
+        assert refused(sql"INSERT INTO way_steps VALUES (1, 7, 4, 4, 6, 'CALL', FALSE)")
+        assert refused(sql"INSERT INTO way_steps VALUES (1, 7, 4, NULL, 6, 'CALL', FALSE)")
+        assert refused(sql"INSERT INTO way_steps VALUES (1, 7, 4, 0, 6, 'START', FALSE)")
+        assert refused(sql"INSERT INTO way_steps VALUES (1, 9, 1, NULL, 6, 'START', FALSE)")
+        assert refused(sql"INSERT INTO way_steps VALUES (1, 7, 4, 0, 6, 'JUMP', FALSE)")
+        assert said_indexes()?.contains("idx_way_ends_table")
+        sql.exec_script("DROP SCHEMA t_store_ways CASCADE")?
+    }
+}
+
+priv fn said_indexes() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT string_agg(indexname, ' ') FROM pg_indexes WHERE schemaname = 't_store_ways' AND tablename = 'way_ends'".scalar<str>()?
+}

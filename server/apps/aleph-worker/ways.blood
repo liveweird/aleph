@@ -1,0 +1,342 @@
+/// From each endpoint of a revision to the tables its code can reach (`.claude/docs/model.md`, "From
+/// an endpoint to its tables"). It reads what `aleph.core.Ways` needs of the stored elements and
+/// dependencies, by the categories and marks of the manifests, and stores where each endpoint leads.
+namespace aleph_worker
+
+/// As for the groups: a trap ends the worker, and no attempt can tell what ended the ones before. Two
+/// may follow the endpoints.
+priv const LAST_ATTEMPT_WITH_WAYS: i64 = 2
+
+/// The kinds the manifests and categories name, as this database numbers them, each list as
+/// PostgreSQL writes an array.
+priv struct WayKinds {
+    /// Endpoints of both sorts, and those that only their own lines serve.
+    endpoints: str,
+    own_lines: str,
+    tables: str,
+    calls: str,
+    reads: str,
+    writes: str,
+    /// Calls, uses and what makes a type one below another.
+    linking: str,
+}
+
+@derive(sql.Row, Copy)
+priv struct WayEndpointRow { id: i64, parent_id: Option<i64>, own_lines: bool, is_test: bool, line: i64, line_end: i64 }
+
+@derive(sql.Row)
+priv struct WayElementRow {
+    id: i64,
+    parent_id: Option<i64>,
+    category: str,
+    is_test: bool,
+    is_table: bool,
+    is_endpoint: bool,
+    file_id: i64,
+    line: i64,
+    bodiless: bool,
+    segment: str,
+}
+
+@derive(sql.Row)
+priv struct WayLinkRow { source_id: i64, target_id: i64, does: str, certainty: str }
+
+@derive(sql.Row)
+priv struct WayLinesRow { source_id: i64, target_id: i64, does: str, certainty: str, count: i64, lines: str }
+
+/// The rows waiting to be written, and how many endpoints something was left out of.
+priv struct WayBatch {
+    starts: Vec<Vec<sql.Val>>,
+    ends: Vec<Vec<sql.Val>>,
+    steps: Vec<Vec<sql.Val>>,
+    cut: u64,
+}
+
+/// Follows the endpoints. Without the ways the revision has all else.
+pub fn Duty.record_ways(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    if running.claim.attempt > LAST_ATTEMPT_WITH_WAYS {
+        std.sys.Stdio.eprintln("level=warn job=${running.claim.job} ways=skipped attempt=${running.claim.attempt}")
+        return
+    }
+    let started = std.sys.Clock.now()
+    let done = try {
+        duty.follow_endpoints(signals, mut running, revision, aleph.core.WayBounds.standard())?
+        true
+    } catch {
+        sql.Error.UniqueViolation => unread(running.claim.job, "ways"),
+        sql.Error.ForeignKeyViolation => unread(running.claim.job, "ways"),
+        sql.Error.Constraint => unread(running.claim.job, "ways"),
+        sql.Error.Timeout => too_slow(running.claim.job, "ways"),
+        _ => ?,
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} ways=${if done { "done" } else { "not_done" }} ways_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+}
+
+/// Stores where each endpoint leads within `bounds`, and last says that the rows are whole.
+pub fn Duty.follow_endpoints(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, bounds: aleph.core.WayBounds) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let kinds = way_kinds()?
+    let endpoints = duty.endpoints_of(signals, mut running, revision, kinds)?
+    let batch = WayBatch { starts: [], ends: [], steps: [], cut: 0 }
+    // With no endpoint nothing else is read.
+    if endpoints.len() > 0 {
+        let ids: Vec<i64> = []
+        for endpoint in endpoints { ids.push(endpoint.id) }
+        let ways = duty.way_graph(signals, mut running, revision, kinds, bounds, endpoints)?
+        for at in 0..ids.len() {
+            duty.keep(signals, mut running)?
+            match ways.follow(at) {
+                .Some(way) => batch.note(revision, ids[at], way),
+                .None => batch.cut += 1,
+            }
+            if batch.starts.len() + batch.ends.len() + batch.steps.len() >= running.limits.batch_rows {
+                duty.write_ways(signals, mut running, mut batch)?
+            }
+        }
+        duty.write_ways(signals, mut running, mut batch)?
+        std.sys.Stdio.eprintln("level=info job=${running.claim.job} endpoints=${ids.len()} way_visits=${ways.visits()} ways_cut=${batch.cut}")
+    }
+    duty.gather_statistics(signals, mut running, ["way_starts", "way_ends", "way_steps"])?
+    if !close_ways(running, revision, batch.cut)? { fail halt_of(running)? }
+}
+
+priv fn way_kinds() -> WayKinds needs { sql.Db } fails { sql.Error } {
+    let plugins = aleph.plugins.all()
+    let own = aleph.core.endpoint_kinds(plugins.view_of(), .OwnLines)
+    let endpoints = aleph.core.endpoint_kinds(plugins.view_of(), .Holder)
+    for kind in own { endpoints.push(kind.clone()) }
+    let reads = aleph.core.table_use_kinds(plugins.view_of(), .Reads)
+    let writes = aleph.core.table_use_kinds(plugins.view_of(), .Writes)
+    let calls = category_kinds("{CALL}")?
+    let below = category_kinds("{INHERITANCE,REALIZATION}")?
+    let read_ids = named_kinds("DEPENDENCY", reads)?
+    let write_ids = named_kinds("DEPENDENCY", writes)?
+    let linking: Vec<i64> = []
+    for id in calls { linking.push(id) }
+    for id in below { linking.push(id) }
+    for id in read_ids { linking.push(id) }
+    for id in write_ids { linking.push(id) }
+    WayKinds {
+        endpoints: id_array(named_kinds("ELEMENT", endpoints)?.view_of()),
+        own_lines: id_array(named_kinds("ELEMENT", own)?.view_of()),
+        tables: id_array(named_kinds("ELEMENT", aleph.core.table_kinds(plugins.view_of()))?.view_of()),
+        calls: id_array(calls.view_of()),
+        reads: id_array(read_ids.view_of()),
+        writes: id_array(write_ids.view_of()),
+        linking: id_array(linking.view_of()),
+    }
+}
+
+/// The stored dependency kinds of the categories in `words`, a list as PostgreSQL writes an array.
+priv fn category_kinds(words: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    kind_ids(sql"SELECT id::BIGINT AS id FROM kinds WHERE target = 'DEPENDENCY' AND category = ANY(CAST($words AS TEXT[])) ORDER BY id")?
+}
+
+/// The stored kinds of the names. One that no revision has stored yet has no number.
+priv fn named_kinds(target: str, names: Vec<str>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let joined = std.text.join(names, ",")
+    kind_ids(sql"SELECT id::BIGINT AS id FROM kinds WHERE target = $target AND name = ANY(string_to_array($joined, ',')) ORDER BY id")?
+}
+
+@derive(sql.Row, Copy)
+priv struct WayKindRow { id: i64 }
+
+priv fn kind_ids(query: sql.Query) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for row in query.query_as<WayKindRow>()? { out.push(row.id) }
+    out
+}
+
+/// The endpoints of the revision, in the order of the code.
+priv fn Duty.endpoints_of(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: WayKinds) -> Vec<WayEndpointRow> needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let out: Vec<WayEndpointRow> = []
+    let last: i64 = -1
+    loop {
+        duty.keep(signals, mut running)?
+        let rows = sql"SELECT id, parent_id, kind_id = ANY(CAST(${kinds.own_lines} AS INTEGER[])) AS own_lines, is_test, COALESCE(line_start, 0) AS line, COALESCE(line_end, 0) AS line_end FROM elements WHERE revision_id = $revision AND kind_id = ANY(CAST(${kinds.endpoints} AS INTEGER[])) AND id > $last ORDER BY id LIMIT ${most.to_i64()}".query_as<WayEndpointRow>()?
+        for row in rows {
+            out.push(row)
+            last = row.id
+        }
+        if rows.len() < most { break }
+    }
+    out
+}
+
+/// A stored number as the core takes it: none is below 0, whatever a row says.
+priv fn counted(number: i64) -> u64 { std.num.max(number, 0).to_u64() }
+
+priv fn parent_of(parent: Option<i64>) -> Option<u64> {
+    match parent {
+        .Some(id) => if id < 0 { .None } else { .Some(id.to_u64()) },
+        .None => .None,
+    }
+}
+
+/// The graph the endpoints are followed in: the elements of the repository that hold code or are
+/// tables, what they call, take over and use, and the lines of those where only lines serve.
+priv fn Duty.way_graph(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: WayKinds, bounds: aleph.core.WayBounds, endpoints: Vec<WayEndpointRow>) -> aleph.core.Ways needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let elements: Vec<aleph.core.WayElement> = []
+    let sources: Vec<i64> = []
+    let last: i64 = -1
+    loop {
+        duty.keep(signals, mut running)?
+        let rows = sql"SELECT id, parent_id, category, is_test, kind_id = ANY(CAST(${kinds.tables} AS INTEGER[])) AS is_table, kind_id = ANY(CAST(${kinds.endpoints} AS INTEGER[])) AS is_endpoint, COALESCE(file_id, 0) AS file_id, COALESCE(line_start, 0) AS line, COALESCE(abstractness = 'ABSTRACT', FALSE) AS bodiless, CASE WHEN category = 'CALLABLE' THEN substring(key from '[^|]*$') ELSE '' END AS segment FROM elements WHERE revision_id = $revision AND id > $last AND NOT is_external AND category IN ('CALLABLE', 'TYPE', 'EXTENSION', 'VALUE') ORDER BY id LIMIT ${most.to_i64()}".query_as<WayElementRow>()?
+        for row in rows {
+            let category: aleph.core.ElementCategory = match row.category {
+                "CALLABLE" => .Callable,
+                "TYPE" => .Type,
+                "EXTENSION" => .Extension,
+                _ => .Value,
+            }
+            if !(category is .Value) { sources.push(row.id) }
+            elements.push(aleph.core.WayElement {
+                id: counted(row.id), parent: parent_of(row.parent_id), category, is_test: row.is_test, is_table: row.is_table,
+                is_endpoint: row.is_endpoint, file: counted(row.file_id), line: counted(row.line), bodiless: row.bodiless,
+                segment: row.segment.clone(),
+            })
+            last = row.id
+        }
+        if rows.len() < most { break }
+    }
+    let served: Vec<aleph.core.WayEndpoint> = []
+    let parents: std.BTreeSet<i64> = std.BTreeSet.new()
+    let asked_lines: Vec<i64> = []
+    for endpoint in endpoints {
+        served.push(aleph.core.WayEndpoint {
+            id: counted(endpoint.id), parent: parent_of(endpoint.parent_id),
+            serves: if endpoint.own_lines { aleph.core.Serving.OwnLines } else { aleph.core.Serving.Holder },
+            is_test: endpoint.is_test, line: counted(endpoint.line), line_end: counted(endpoint.line_end),
+        })
+        if endpoint.own_lines && endpoint.parent_id is .Some(parent) {
+            if parents.insert(parent) { asked_lines.push(parent) }
+        }
+    }
+    let ways = aleph.core.Ways.new(bounds, elements, served)
+    duty.load_links(signals, mut running, revision, kinds, sources, mut ways)?
+    duty.load_lines(signals, mut running, revision, kinds, asked_lines, mut ways)?
+    ways
+}
+
+/// What the callables call and use and the types take over, for `sources` a slice at a time.
+priv fn Duty.load_links(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: WayKinds, sources: Vec<i64>, mut ways: aleph.core.Ways) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let from: u64 = 0
+    while from < sources.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, sources.len(), running.limits.batch_rows)
+        let asked = id_array(sources.view_of()[from..to])
+        for row in sql"SELECT source_id, target_id, CASE WHEN kind_id = ANY(CAST(${kinds.calls} AS INTEGER[])) THEN 'CALLS' WHEN kind_id = ANY(CAST(${kinds.reads} AS INTEGER[])) THEN 'READS' WHEN kind_id = ANY(CAST(${kinds.writes} AS INTEGER[])) THEN 'WRITES' ELSE 'BELOW' END AS does, certainty FROM dependencies WHERE revision_id = $revision AND source_id = ANY(CAST($asked AS INTEGER[])) AND kind_id = ANY(CAST(${kinds.linking} AS INTEGER[])) ORDER BY source_id, target_id, kind_id, certainty".query_as<WayLinkRow>()? {
+            if row.source_id < 0 || row.target_id < 0 { continue }
+            let (source, target) = (row.source_id.to_u64(), row.target_id.to_u64())
+            // A use that may be another is still a use, and one of something inside the table is one. A
+            // call or a supertype of something inside a target is none of the target.
+            let sure = row.certainty != "CANDIDATE"
+            if row.does == "READS" { ways.uses(source, target, .Reads, sure) }
+            if row.does == "WRITES" { ways.uses(source, target, .Writes, sure) }
+            if row.certainty == "CONTAINER" { continue }
+            if row.does == "CALLS" { ways.call(source, target, sure) }
+            if row.does == "BELOW" { ways.inherits(target, source, sure) }
+        }
+        from = to
+    }
+}
+
+/// The rows, with their lines, of the callables where endpoints are served by their own lines.
+priv fn Duty.load_lines(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: WayKinds, parents: Vec<i64>, mut ways: aleph.core.Ways) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let from: u64 = 0
+    while from < parents.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, parents.len(), running.limits.batch_rows)
+        let asked = id_array(parents.view_of()[from..to])
+        for row in sql"SELECT source_id, target_id, CASE WHEN kind_id = ANY(CAST(${kinds.calls} AS INTEGER[])) THEN 'CALLS' WHEN kind_id = ANY(CAST(${kinds.reads} AS INTEGER[])) THEN 'READS' WHEN kind_id = ANY(CAST(${kinds.writes} AS INTEGER[])) THEN 'WRITES' ELSE 'BELOW' END AS does, certainty, count::BIGINT AS count, array_to_string(lines, ',') AS lines FROM dependencies WHERE revision_id = $revision AND source_id = ANY(CAST($asked AS INTEGER[])) AND kind_id = ANY(CAST(${kinds.linking} AS INTEGER[])) ORDER BY source_id, target_id, kind_id, certainty".query_as<WayLinesRow>()? {
+            if row.source_id < 0 || row.target_id < 0 || row.does == "BELOW" { continue }
+            if row.does == "CALLS" && row.certainty == "CONTAINER" { continue }
+            let does: aleph.core.WayDoes = match row.does {
+                "CALLS" => .Calls,
+                "READS" => .Reads,
+                _ => .Writes,
+            }
+            ways.row(aleph.core.WayRow {
+                source: row.source_id.to_u64(), target: row.target_id.to_u64(), does, sure: row.certainty != "CANDIDATE",
+                count: counted(row.count), lines: way_lines(row.lines),
+            })
+        }
+        from = to
+    }
+}
+
+/// The numbers of a list with commas between; what is no number is left out.
+priv fn way_lines(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for word in text.split(",") {
+        let line: u64 = try { std.text.parse_u64(word)? } catch {
+            std.Malformed => 0,
+            std.Overflow => 0,
+        }
+        if line > 0 { out.push(line) }
+    }
+    out
+}
+
+/// Takes the rows of one endpoint.
+priv fn WayBatch.note(mut batch: WayBatch, revision: i64, endpoint: i64, way: aleph.core.EndpointWay) {
+    batch.starts.push([
+        sql.int(revision), sql.int(endpoint), sql.int(way.reached.to_i64()), sql.int(way.passed.to_i64()), sql.bool(way.cut),
+    ])
+    let short = way.cut
+    for end in way.ends {
+        if end.step is .None { short = true }
+        batch.ends.push([
+            sql.int(revision), sql.int(endpoint), sql.int(end.table.to_i64()), sql.bool(end.writes), sql.bool(end.possible),
+            sql.int(end.distance.to_i64()), sql.int(end.users.to_i64()),
+            match end.step { .Some(step) => sql.int(step.to_i64()), .None => sql.null() },
+        ])
+    }
+    for i in 0..way.steps.len() {
+        let step = way.steps[i]
+        batch.steps.push([
+            sql.int(revision), sql.int(endpoint), sql.int(i.to_i64()),
+            match step.parent { .Some(parent) => sql.int(parent.to_i64()), .None => sql.null() },
+            sql.int(step.element.to_i64()), sql.text(how_word(step.how)), sql.bool(step.possible),
+        ])
+    }
+    if short { batch.cut += 1 }
+}
+
+priv fn how_word(how: aleph.core.WayHow) -> str {
+    match how {
+        .Start => "START",
+        .Call => "CALL",
+        .Below => "BELOW",
+        .Inside => "INSIDE",
+    }
+}
+
+priv fn Duty.write_ways(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut batch: WayBatch) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let starts = batch.starts.clone()
+    let ends = batch.ends.clone()
+    let steps = batch.steps.clone()
+    batch.starts = []
+    batch.ends = []
+    batch.steps = []
+    duty.write_derived_rows(signals, mut running, "way_starts", ["revision_id", "endpoint_id", "reached", "passed", "cut"], starts)?
+    duty.write_derived_rows(signals, mut running, "way_ends", ["revision_id", "endpoint_id", "table_id", "writes", "possible", "distance", "users", "step"], ends)?
+    duty.write_derived_rows(signals, mut running, "way_steps", ["revision_id", "endpoint_id", "step", "parent_step", "element_id", "how", "possible"], steps)?
+}
+
+/// Says that the rows are whole, and of how many endpoints something is left out.
+priv fn close_ways(running: Running, revision: i64, cut: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let rules = "${aleph.core.WAY_RULES}"
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            if cut > 0 {
+                let value = cut.to_i64()
+                let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'notes', 'WAYS_CUT', $value)".exec()?
+            }
+            let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'ways', $rules)".exec()?
+        }
+        true
+    })?
+}

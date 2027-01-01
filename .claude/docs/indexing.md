@@ -60,6 +60,15 @@ and the changes the files are grouped by how they use each other (`model.md`, "G
 or a statement takes too long the revision is published without groups. From its third attempt on a job leaves them out,
 in case grouping is what ended the ones before. The time limit of the whole job still counts.
 
+Last, each endpoint is followed to the tables its code can reach (`model.md`, "From an endpoint to its tables",
+`apps/aleph-worker/ways.blood`). The callables, types, extensions and values of the repository and what they call, take
+over and use are read a page at a time and held while the endpoints are followed, one after another. A revision with no
+endpoint reads none of them. A refused row or a statement that takes too long leaves the revision without the ways, and
+from its third attempt on a job leaves them out, as for the groups. The log says `ways=done|not_done ways_ms=`, and with
+endpoints their number, `way_visits=` of the 5,000,000 a revision may take, and `ways_cut=`.
+
+Time and memory of this step on GeoPulse, Conductor and Flow: to be measured.
+
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
 - A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE`, `WORKER_STOPPED`, `TIMEOUT` or `PARSER_FAILED`. A size
