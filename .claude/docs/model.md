@@ -380,7 +380,8 @@ Two-way dependencies between packages are common in all three, while few types h
 The functions without a caller are a list to start from and not dead code: Ktor starts many of them.
 ### From an endpoint to its tables
 
-**Built: the worker finds and stores it; no page shows it yet.** For each endpoint, which tables the code behind it can
+**Built: the worker finds and stores it and the API answers it (`getEndpoints`, `getEndpointWays`); no page shows it
+yet.** For each endpoint, which tables the code behind it can
 read and which it can write, with the shortest way to each.
 
 - **Where it starts.** In the callable the endpoint sits in. Where that callable serves it (Spring, Jakarta REST), all

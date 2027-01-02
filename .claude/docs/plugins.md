@@ -159,7 +159,8 @@ what runs when a request comes, which is where a way from the endpoint starts.
 | `Holder` | the callable that it sits in, with all that it does | `spring.endpoint`, `jakarta.endpoint` |
 | `OwnLines` | only what is written on the endpoint's own lines in that callable: one function has many routes | `ktor.endpoint` |
 
-An element of such a kind is named `<method> <path>`, with one space between them. The API says which kinds are
+An element of such a kind is named `<method> <path>`, with one space between them, and `aleph.core.endpoint_words`
+splits it for the API, so that no client reads a name. The API says which kinds are
 endpoints (`listKinds`); the worker reads the mark when it follows the endpoints to the tables, so a new plugin with
 endpoints needs no other code there.
 

@@ -1,0 +1,120 @@
+namespace aleph_api
+
+/// A repository with endpoints that only their lines serve, in the function `routes`, and one that a
+/// method serves. `GET /orders` leads to two tables, `POST /orders` was not followed, `GET /health` leads to
+/// none, `GET /users/{id}` was cut, and the endpoint of the tests leads to a table of the tests and one of the
+/// product. The rows of the ways are as the worker would write them.
+priv fn seed_endpoints(revision: i64) needs { sql.Db } fails { sql.Error } {
+    for (name, category) in [("jvm.gradle_module", "MODULE"), ("jvm.package", "NAMESPACE"), ("kotlin.file", "FILE"), ("kotlin.class", "TYPE"), ("kotlin.function", "CALLABLE"), ("ktor.endpoint", "CALLABLE"), ("spring.endpoint", "CALLABLE"), ("exposed.table", "VALUE")] {
+        seeded_kind("ELEMENT", name, category)?
+    }
+    // Id, parent (-1 for none), kind, name, qualified name, test code.
+    let seeded_elements: [(i64, i64, str, str, str, bool); 22] = [(0, -1, "jvm.gradle_module", "app", "app", false), (1, 0, "jvm.package", "shop", "shop", false), (2, 1, "kotlin.file", "Routes.kt", "Routes.kt", false), (3, 2, "kotlin.function", "routes", "shop.routes", false), (4, 3, "ktor.endpoint", "GET /orders", "shop.routes.a", false), (5, 3, "ktor.endpoint", "POST /orders", "shop.routes.b", false), (6, 3, "ktor.endpoint", "GET /health", "shop.routes.c", false), (7, 2, "kotlin.class", "UserResource", "shop.UserResource", false), (8, 7, "kotlin.function", "show", "shop.UserResource.show", false), (9, 8, "spring.endpoint", "GET /users/{id}", "shop.UserResource.show.a", false), (10, 2, "kotlin.class", "Store", "shop.Store", false), (11, 10, "kotlin.function", "find", "shop.Store.find", false), (12, 11, "kotlin.function", "row", "shop.Store.find.row", false), (13, 2, "kotlin.class", "Users", "shop.Users", false), (14, 13, "exposed.table", "users", "shop.Users.users", false), (15, 13, "exposed.table", "orders", "shop.Users.orders", false), (16, 13, "exposed.table", "unused", "shop.Users.unused", false), (17, 1, "kotlin.file", "RoutesTest.kt", "RoutesTest.kt", true), (18, 17, "kotlin.function", "testRoutes", "shop.testRoutes", true), (19, 18, "ktor.endpoint", "/probe", "shop.testRoutes.a", true), (20, 17, "kotlin.class", "Probe", "shop.Probe", true), (21, 20, "exposed.table", "probe", "shop.Probe.probe", true)]
+    for (id, parent, kind, name, qualified, in_tests) in seeded_elements {
+        sample_element(revision, id, parent, kind, name, qualified, false, in_tests)?
+    }
+    derive_columns(revision)?
+    let _ = sql"UPDATE elements SET path = 'src/' || name, file_status = 'INDEXED' WHERE revision_id = $revision AND category = 'FILE'".exec()?
+    let _ = sql"UPDATE elements SET line_start = id + 100, line_end = id + 102 WHERE revision_id = $revision AND category IN ('CALLABLE', 'VALUE')".exec()?
+
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'ways', '1')".exec()?
+    let _ = sql"INSERT INTO way_starts (revision_id, endpoint_id, reached, passed, cut) VALUES ($revision, 4, 3, 1, FALSE), ($revision, 6, 2, 1, FALSE), ($revision, 9, 2, 0, TRUE), ($revision, 19, 1, 0, FALSE)".exec()?
+    // The way to the table that `GET /orders` writes is not kept.
+    let _ = sql"INSERT INTO way_ends (revision_id, endpoint_id, table_id, writes, possible, distance, users, step) VALUES ($revision, 4, 14, FALSE, FALSE, 2, 1, 2), ($revision, 4, 15, TRUE, TRUE, 3, 2, NULL), ($revision, 9, 14, TRUE, FALSE, 0, 1, 0), ($revision, 19, 14, FALSE, FALSE, 0, 1, 0), ($revision, 19, 21, FALSE, FALSE, 0, 1, 0)".exec()?
+    let _ = sql"INSERT INTO way_steps (revision_id, endpoint_id, step, parent_step, element_id, how, possible) VALUES ($revision, 4, 0, NULL, 3, 'START', FALSE), ($revision, 4, 1, 0, 11, 'CALL', FALSE), ($revision, 4, 2, 1, 12, 'INSIDE', FALSE), ($revision, 6, 0, NULL, 3, 'START', FALSE), ($revision, 6, 1, 0, 11, 'CALL', TRUE), ($revision, 9, 0, NULL, 8, 'START', FALSE), ($revision, 19, 0, NULL, 18, 'START', FALSE)".exec()?
+}
+
+/// `id handler:line[-end] [test] followed|not reached passed [cut]` of each endpoint.
+priv fn endpoints_text(revision: i64, known: bool, test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for e in first_endpoints(revision, endpoint_kind_ids()?, known, test_code, limit)? {
+        let lines: str = match e.line_end { .Some(end) => "${e.line}-${end}", .None => "${e.line}" }
+        let followed: str = if e.followed { "followed" } else { "not" }
+        out.push("${e.id} ${e.handler_name}:${lines}${if e.is_test { " test" } else { "" }} $followed ${e.reached} ${e.passed}${if e.cut { " cut" } else { "" }}")
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn endpoint_tables_text(revision: i64, known: bool, test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for t in endpoint_tables(revision, table_kind_ids()?, known, test_code, limit)? { out.push("${t.id} ${t.name} of ${t.holder_name}") }
+    std.text.join(out, ", ")
+}
+
+priv fn leads_text(leads: Vec<LeadRecord>) -> str {
+    let out: Vec<str> = []
+    for l in leads { out.push("${l.endpoint_id}>${l.table_id} ${if l.writes { "w" } else { "r" }}${if l.possible { "?" } else { "" }} ${l.distance} ${l.users}") }
+    std.text.join(out, ", ")
+}
+
+priv fn steps_text(revision: i64, endpoint: i64, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for s in way_step_rows(revision, endpoint, limit)? {
+        out.push("${s.step}<${s.parent_step ?? -1} ${s.element_id} ${s.name} ${s.how}${if s.possible { "?" } else { "" }} ${s.path}:${s.line}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "the leads that do not fit are left out an endpoint at a time" {
+    let leads: Vec<LeadRecord> = []
+    for (endpoint, table) in [(1i64, 5i64), (1, 6), (2, 5), (3, 5), (3, 6)] {
+        leads.push(LeadRecord { endpoint_id: endpoint, table_id: table, writes: false, possible: false, distance: 0, users: 1 })
+    }
+    let (all, none) = whole_leads(leads.clone(), 5)
+    assert all.len() == 5 && none is .None
+    // The fourth row is the first of the third endpoint, whose rows are then all left out.
+    let (some, first) = whole_leads(leads.clone(), 4)
+    assert leads_text(some) == "1>5 r 0 1, 1>6 r 0 1, 2>5 r 0 1" && first == .Some(3i64)
+    let (part, second) = whole_leads(leads.clone(), 1)
+    assert part.len() == 0 && second == .Some(1i64)
+}
+
+@tag("db")
+test "the endpoints of a revision are listed with how far each was followed, and the ways of one by its steps" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_endpoint_reads") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config) } {
+        fresh_schema("t_endpoint_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        // Nothing is stored yet, so no kind has a number.
+        assert endpoint_kind_ids()?.of_endpoints == "{}" && count_endpoints(revision, endpoint_kind_ids()?, .None)? == 0
+        seed_endpoints(revision)?
+        assert ways_known(revision)?
+
+        // Only what its own lines serve has a last line.
+        assert endpoints_text(revision, true, .None, 100)? == "4 routes:104-106 followed 3 1, 5 routes:105-107 not 0 0, 6 routes:106-108 followed 2 1, 9 show:109 followed 2 0 cut, 19 testRoutes:119-121 test followed 1 0"
+        assert endpoints_text(revision, true, .Some(true), 100)? == "19 testRoutes:119-121 test followed 1 0"
+        assert endpoints_text(revision, true, .Some(false), 2)? == "4 routes:104-106 followed 3 1, 5 routes:105-107 not 0 0"
+        assert count_endpoints(revision, endpoint_kind_ids()?, .None)? == 5 && count_endpoints(revision, endpoint_kind_ids()?, .Some(false))? == 4
+        // Rows count only where the revision says they are whole.
+        assert endpoints_text(revision, false, .Some(false), 1)? == "4 routes:104-106 not 0 0"
+
+        // The tables that an endpoint leads to come first where not all can be answered.
+        assert endpoint_tables_text(revision, true, .None, 100)? == "14 users of Users, 15 orders of Users, 16 unused of Users, 21 probe of Probe"
+        assert endpoint_tables_text(revision, true, .None, 3)? == "14 users of Users, 15 orders of Users, 21 probe of Probe"
+        assert endpoint_tables_text(revision, false, .Some(false), 2)? == "14 users of Users, 15 orders of Users"
+
+        let every: Vec<i64> = [4, 5, 6, 9, 19]
+        assert leads_text(endpoint_leads(revision, every, 100)?) == "4>14 r 2 1, 4>15 w? 3 2, 9>14 w 0 1, 19>14 r 0 1, 19>21 r 0 1"
+        assert leads_text(endpoint_leads(revision, [9, 19], 2)?) == "9>14 w 0 1, 19>14 r 0 1"
+
+        // The nearest type around each; a function of a file has none.
+        let around: Vec<str> = []
+        for t in types_around(revision, [3, 8, 11, 12, 14])? { around.push("${t.of_id}:${t.id} ${t.name}") }
+        around.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+        assert std.text.join(around, ", ") == "11:10 Store, 12:10 Store, 14:13 Users, 8:7 UserResource"
+
+        assert way_start(revision, 5)? is .None
+        assert way_start(revision, 9)? is .Some(_)
+        assert steps_text(revision, 4, 600)? == "0<-1 3 routes START src/Routes.kt:103, 1<0 11 find CALL src/Routes.kt:111, 2<1 12 row INSIDE src/Routes.kt:112"
+        assert steps_text(revision, 4, 2)? == "0<-1 3 routes START src/Routes.kt:103, 1<0 11 find CALL src/Routes.kt:111"
+        assert steps_text(revision, 5, 600)? == ""
+        let ends: Vec<str> = []
+        for w in way_end_rows(revision, 19, 100)? { ends.push("${w.table_id} ${w.name} ${w.distance} ${w.step ?? -1}") }
+        assert std.text.join(ends, ", ") == "14 users 0 0, 21 probe 0 0"
+        assert way_end_rows(revision, 19, 1)?.len() == 1
+        sql.exec_script("DROP SCHEMA t_endpoint_reads CASCADE")?
+    }
+}

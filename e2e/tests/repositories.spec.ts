@@ -19,7 +19,7 @@ const test = base.extend<{ cleared: void }>({
 test.describe.configure({ mode: "default" });
 
 /** What the worker finds and may be added, in the order the list has them. */
-const FIT = ["bare.git", "empty", "group/nested", "habits", "hub", "journey", "large", "maven", "mixed", "plain", "redrawn", "scratch", "shared", "tables", "with space"];
+const FIT = ["bare.git", "empty", "endpoints", "group/nested", "habits", "hub", "journey", "large", "maven", "mixed", "plain", "redrawn", "scratch", "shared", "tables", "with space"];
 const REFUSED = 6;
 
 async function removeAll(): Promise<void> {

@@ -1,0 +1,174 @@
+/// The endpoints of a revision and the ways from them to its tables, as the worker stored them. The
+/// caller reads them in one snapshot (`one_snapshot`), as the elements.
+///
+/// Which kinds are endpoints, and whether only their own lines serve them, the plugins say
+/// (`aleph.core`). The rows of the ways count only in a revision with the component `ways`
+/// (`ways_known`): a job whose step failed can leave some behind.
+namespace aleph_api
+
+/// The ids of the stored kinds of endpoints, each list as PostgreSQL writes an array.
+pub struct EndpointKinds {
+    pub of_endpoints: str,
+    /// Those that only their own lines serve.
+    pub own_lines: str,
+}
+
+@derive(sql.Row)
+pub struct EndpointRecord {
+    pub id: i64,
+    pub name: str,
+    pub module_id: Option<i64>,
+    pub handler_id: i64,
+    pub handler_name: str,
+    pub file_id: i64,
+    pub path: str,
+    pub line: i64,
+    /// Only where the endpoint's own lines serve it.
+    pub line_end: Option<i64>,
+    pub is_test: bool,
+    pub followed: bool,
+    pub reached: i64,
+    pub passed: i64,
+    pub cut: bool,
+}
+
+@derive(sql.Row)
+pub struct EndpointTableRecord {
+    pub id: i64,
+    pub name: str,
+    pub holder_name: str,
+    pub is_test: bool,
+}
+
+/// That an endpoint can read or write a table.
+@derive(sql.Row, Copy)
+pub struct LeadRecord {
+    pub endpoint_id: i64,
+    pub table_id: i64,
+    pub writes: bool,
+    pub possible: bool,
+    pub distance: i64,
+    pub users: i64,
+}
+
+/// The nearest type around the element `of_id`.
+@derive(sql.Row)
+pub struct TypeAroundRecord {
+    pub of_id: i64,
+    pub id: i64,
+    pub name: str,
+}
+
+@derive(sql.Row, Copy)
+pub struct WayStartRecord {
+    pub reached: i64,
+    pub passed: i64,
+    pub cut: bool,
+}
+
+@derive(sql.Row)
+pub struct WayStepRecord {
+    pub step: i64,
+    pub parent_step: Option<i64>,
+    pub element_id: i64,
+    pub name: str,
+    pub kind: str,
+    pub file_id: i64,
+    pub path: str,
+    pub line: i64,
+    pub how: str,
+    pub possible: bool,
+}
+
+@derive(sql.Row)
+pub struct WayEndRecord {
+    pub table_id: i64,
+    pub name: str,
+    pub writes: bool,
+    pub possible: bool,
+    pub distance: i64,
+    pub users: i64,
+    pub step: Option<i64>,
+}
+
+/// The kinds the plugins declare, as this database numbers them. One that no revision has stored yet
+/// has no number.
+pub fn endpoint_kind_ids() -> EndpointKinds needs { sql.Db } fails { sql.Error } {
+    let plugins = aleph.plugins.all()
+    let every = aleph.core.endpoint_kinds(plugins.view_of(), .Holder)
+    for kind in aleph.core.endpoint_kinds(plugins.view_of(), .OwnLines) { every.push(kind.clone()) }
+    EndpointKinds {
+        of_endpoints: id_array(stored_kinds("ELEMENT", every)?),
+        own_lines: id_array(stored_kinds("ELEMENT", aleph.core.endpoint_kinds(plugins.view_of(), .OwnLines))?),
+    }
+}
+
+/// Whether the endpoints of the revision were followed, and their rows are whole.
+pub fn ways_known(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM revision_components WHERE revision_id = $revision AND component = 'ways')".scalar<bool>()?
+}
+
+/// The endpoints of the revision. The subquery stands alone, so that the index by kind finds them.
+priv fn endpoints_listed(revision: i64, kinds: EndpointKinds) -> sql.Query {
+    sql"(SELECT id, name, parent_id, module_id, file_id, line_start, line_end, kind_id, is_test FROM elements WHERE revision_id = ${hidden_revision(revision)} AND kind_id = ANY(CAST(${kinds.of_endpoints} AS INTEGER[])) OFFSET 0) AS e"
+}
+
+pub fn count_endpoints(revision: i64, kinds: EndpointKinds, test_code: Option<bool>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM ${endpoints_listed(revision, kinds)} WHERE ${of_code(sql.frag("e.is_test"), test_code)}".scalar<i64>()?
+}
+
+/// The first `limit` endpoints in the order of the code, each with how far it was followed where `known`.
+pub fn first_endpoints(revision: i64, kinds: EndpointKinds, known: bool, test_code: Option<bool>, limit: i64) -> Vec<EndpointRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, e.module_id, coalesce(e.file_id, e.id) AS file_id, coalesce(e.line_start, 1) AS line, e.line_end, e.kind_id, e.is_test FROM ${endpoints_listed(revision, kinds)} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY e.id LIMIT $limit) SELECT c.id, c.name, c.module_id, c.parent_id AS handler_id, h.name AS handler_name, c.file_id, coalesce(f.path, '') AS path, c.line, CASE WHEN c.kind_id = ANY(CAST(${kinds.own_lines} AS INTEGER[])) THEN c.line_end END AS line_end, c.is_test, w.reached IS NOT NULL AS followed, coalesce(w.reached, 0) AS reached, coalesce(w.passed, 0) AS passed, coalesce(w.cut, FALSE) AS cut FROM chosen AS c CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h LEFT JOIN LATERAL (SELECT path FROM elements WHERE revision_id = ${hidden} AND id = c.file_id OFFSET 0) AS f ON TRUE LEFT JOIN LATERAL (SELECT reached, passed, cut FROM way_starts WHERE revision_id = ${hidden} AND endpoint_id = c.id AND ${known} OFFSET 0) AS w ON TRUE ORDER BY c.id".query_as<EndpointRecord>()?
+}
+
+/// `limit` tables of the revision, by id: those that an endpoint leads to first.
+pub fn endpoint_tables(revision: i64, kinds: TableKinds, known: bool, test_code: Option<bool>, limit: i64) -> Vec<EndpointTableRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, e.is_test FROM ${tables_listed(revision, kinds)} LEFT JOIN LATERAL (SELECT w.endpoint_id FROM way_ends AS w WHERE w.revision_id = ${hidden} AND w.table_id = e.id ORDER BY w.table_id, w.endpoint_id LIMIT 1) AS l ON ${known} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY l.endpoint_id IS NULL, e.id LIMIT $limit) SELECT c.id, c.name, h.name AS holder_name, c.is_test FROM chosen AS c CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h ORDER BY c.id".query_as<EndpointTableRecord>()?
+}
+
+/// The tables that each of `endpoints` leads to, by endpoint and table: `limit` rows at most.
+pub fn endpoint_leads(revision: i64, endpoints: [i64], limit: i64) -> Vec<LeadRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"SELECT w.endpoint_id, w.table_id, w.writes, w.possible, w.distance, w.users FROM (SELECT unnest(CAST(${id_array(endpoints)} AS INTEGER[])) AS id) AS e CROSS JOIN LATERAL (SELECT endpoint_id, table_id, writes, possible, distance, users FROM way_ends WHERE revision_id = ${hidden} AND endpoint_id = e.id ORDER BY endpoint_id, table_id, writes OFFSET 0) AS w ORDER BY w.endpoint_id, w.table_id, w.writes LIMIT $limit".query_as<LeadRecord>()?
+}
+
+/// Of `leads`, which are by endpoint, those of the endpoints whose rows are all among the first `most`,
+/// and the first endpoint left out, none where all fit. So an endpoint that is answered never seems to
+/// lead to fewer tables than it does.
+pub fn whole_leads(move leads: Vec<LeadRecord>, most: u64) -> (Vec<LeadRecord>, Option<i64>) {
+    let .Some(over) = leads.get_cloned(most) else { return (leads, .None) }
+    let kept: Vec<LeadRecord> = []
+    for lead in leads {
+        if lead.endpoint_id >= over.endpoint_id { break }
+        kept.push(lead)
+    }
+    (kept, .Some(over.endpoint_id))
+}
+
+/// For each of `ids` that a type is around, the nearest. An element's parent has a lower id, so the
+/// walk up ends.
+pub fn types_around(revision: i64, ids: [i64]) -> Vec<TypeAroundRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"WITH RECURSIVE up AS (SELECT i.id AS of_id, e.parent_id AS at FROM (SELECT unnest(CAST(${id_array(ids)} AS INTEGER[])) AS id) AS i CROSS JOIN LATERAL (SELECT parent_id FROM elements WHERE revision_id = ${hidden} AND id = i.id OFFSET 0) AS e UNION ALL SELECT u.of_id, n.parent_id FROM up AS u CROSS JOIN LATERAL (SELECT parent_id, category FROM elements WHERE revision_id = ${hidden} AND id = u.at OFFSET 0) AS n WHERE n.category NOT IN ('TYPE', 'EXTENSION')) SELECT u.of_id, h.id, h.name FROM up AS u CROSS JOIN LATERAL (SELECT id, name, category FROM elements WHERE revision_id = ${hidden} AND id = u.at OFFSET 0) AS h WHERE h.category IN ('TYPE', 'EXTENSION')".query_as<TypeAroundRecord>()?
+}
+
+/// How far the endpoint was followed, none where it was not.
+pub fn way_start(revision: i64, endpoint: i64) -> Option<WayStartRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT reached, passed, cut FROM way_starts WHERE revision_id = $revision AND endpoint_id = $endpoint".query_opt<WayStartRecord>()?
+}
+
+/// The first `limit` steps of the ways of one endpoint. A step comes after its parent, so the parent of
+/// each is among them.
+pub fn way_step_rows(revision: i64, endpoint: i64, limit: i64) -> Vec<WayStepRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"SELECT s.step, s.parent_step, s.element_id, e.name, k.name AS kind, e.file_id, coalesce(f.path, '') AS path, e.line, s.how, s.possible FROM (SELECT step, parent_step, element_id, how, possible FROM way_steps WHERE revision_id = ${hidden} AND endpoint_id = $endpoint ORDER BY step LIMIT $limit) AS s CROSS JOIN LATERAL (SELECT name, kind_id, coalesce(file_id, id) AS file_id, coalesce(line_start, 1) AS line FROM elements WHERE revision_id = ${hidden} AND id = s.element_id OFFSET 0) AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN LATERAL (SELECT path FROM elements WHERE revision_id = ${hidden} AND id = e.file_id OFFSET 0) AS f ON TRUE ORDER BY s.step".query_as<WayStepRecord>()?
+}
+
+/// The ends of the ways of one endpoint, the nearest first and the sure before the possible.
+pub fn way_end_rows(revision: i64, endpoint: i64, limit: i64) -> Vec<WayEndRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    sql"SELECT w.table_id, e.name, w.writes, w.possible, w.distance, w.users, w.step FROM (SELECT table_id, writes, possible, distance, users, step FROM way_ends WHERE revision_id = ${hidden} AND endpoint_id = $endpoint ORDER BY endpoint_id, table_id, writes) AS w CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = w.table_id OFFSET 0) AS e ORDER BY w.distance, w.possible, w.table_id, w.writes LIMIT $limit".query_as<WayEndRecord>()?
+}

@@ -1,0 +1,265 @@
+/// The operations behind the page of the endpoints. Who may call them is in `routes.blood`.
+namespace aleph_api
+
+priv const DEFAULT_ENDPOINTS: u64 = 2000
+priv const MAX_ENDPOINTS: u64 = 5000
+priv const MAX_ENDPOINT_TABLES: i64 = 2000
+priv const MAX_ENDPOINT_LEADS: u64 = 100_000
+/// Every table of an answer, each read and written.
+priv const MAX_WAY_END_ROWS: i64 = 4000
+
+@derive(std.Json)
+priv struct EndpointSummaryResponse {
+    id: i64,
+    method: str,
+    path: str,
+    @std.Json(rename: "moduleId", omit_empty) module_id: Option<i64>,
+    @std.Json(rename: "handlerId") handler_id: i64,
+    @std.Json(rename: "handlerName") handler_name: str,
+    @std.Json(rename: "holderName", omit_empty) holder_name: Option<str>,
+    @std.Json(rename: "fileId") file_id: i64,
+    @std.Json(rename: "filePath") file_path: str,
+    line: i64,
+    @std.Json(rename: "lineEnd", omit_empty) line_end: Option<i64>,
+    @std.Json(rename: "test") is_test: bool,
+    followed: bool,
+    reached: i64,
+    passed: i64,
+    cut: bool,
+}
+
+@derive(std.Json)
+priv struct EndpointTableResponse {
+    id: i64,
+    name: str,
+    @std.Json(rename: "holderName") holder_name: str,
+    @std.Json(rename: "test") is_test: bool,
+}
+
+@derive(std.Json)
+priv struct EndpointLeadResponse {
+    @std.Json(rename: "endpointId") endpoint_id: i64,
+    @std.Json(rename: "tableId") table_id: i64,
+    access: str,
+    possible: bool,
+    distance: i64,
+    users: i64,
+}
+
+@derive(std.Json)
+priv struct EndpointModuleResponse {
+    id: i64,
+    name: str,
+}
+
+@derive(std.Json)
+priv struct EndpointsResponse {
+    @std.Json(rename: "waysKnown") ways_known: bool,
+    endpoints: Vec<EndpointSummaryResponse>,
+    tables: Vec<EndpointTableResponse>,
+    leads: Vec<EndpointLeadResponse>,
+    modules: Vec<EndpointModuleResponse>,
+    @std.Json(rename: "totalEndpoints") total_endpoints: i64,
+    truncated: bool,
+}
+
+@derive(std.Json)
+priv struct WayStepResponse {
+    step: i64,
+    @std.Json(rename: "parentStep", omit_empty) parent_step: Option<i64>,
+    @std.Json(rename: "elementId") element_id: i64,
+    name: str,
+    @std.Json(rename: "holderId", omit_empty) holder_id: Option<i64>,
+    @std.Json(rename: "holderName", omit_empty) holder_name: Option<str>,
+    kind: str,
+    @std.Json(rename: "fileId") file_id: i64,
+    @std.Json(rename: "filePath") file_path: str,
+    line: i64,
+    how: str,
+    possible: bool,
+}
+
+@derive(std.Json)
+priv struct WayEndResponse {
+    @std.Json(rename: "tableId") table_id: i64,
+    @std.Json(rename: "tableName") table_name: str,
+    access: str,
+    possible: bool,
+    distance: i64,
+    users: i64,
+    @std.Json(omit_empty) step: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct EndpointWaysResponse {
+    @std.Json(rename: "waysKnown") ways_known: bool,
+    followed: bool,
+    reached: i64,
+    passed: i64,
+    cut: bool,
+    steps: Vec<WayStepResponse>,
+    ends: Vec<WayEndResponse>,
+}
+
+@derive(Copy)
+struct EndpointsRequest {
+    test_code: Option<bool>,
+    limit: i64,
+}
+
+priv fn endpoints_request(query: str) -> Result<EndpointsRequest, str> {
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let .Some(limit) = number_param(query, "limit", DEFAULT_ENDPOINTS, MAX_ENDPOINTS) else { return .Err("limit must be one number from 1 to ${MAX_ENDPOINTS}") }
+    .Ok(EndpointsRequest { test_code, limit: limit.to_i64() })
+}
+
+priv fn access_word(writes: bool) -> str {
+    if writes { "WRITES" } else { "READS" }
+}
+
+pub fn get_endpoints(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: EndpointsRequest = match endpoints_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            read_endpoints(id, asked)?
+        }
+    })?
+}
+
+priv fn read_endpoints(id: i64, asked: EndpointsRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let known = ways_known(id)?
+    let kinds = endpoint_kind_ids()?
+    let table_kinds = table_kind_ids()?
+    let total = count_endpoints(id, kinds, asked.test_code)?
+    let found = first_endpoints(id, kinds, known, asked.test_code, asked.limit)?
+    // An endpoint of test code can lead to any table, so only the switch that leaves tests out does so here.
+    let tables_of: Option<bool> = if asked.test_code == .Some(false) { .Some(false) } else { .None }
+    let tables: Vec<EndpointTableResponse> = []
+    let listed: std.BTreeSet<i64> = std.BTreeSet.new()
+    for t in endpoint_tables(id, table_kinds, known, tables_of, MAX_ENDPOINT_TABLES)? {
+        let _ = listed.insert(t.id)
+        tables.push(EndpointTableResponse { id: t.id, name: t.name.clone(), holder_name: t.holder_name.clone(), is_test: t.is_test })
+    }
+    let total_tables = count_tables(id, table_kinds, tables_of)?
+
+    let ids: Vec<i64> = []
+    for e in found { ids.push(e.id) }
+    let leads: Vec<EndpointLeadResponse> = []
+    let end: Option<i64> = .None
+    if known && ids.len() > 0 {
+        let (whole, over) = whole_leads(move endpoint_leads(id, ids.view_of(), MAX_ENDPOINT_LEADS.to_i64() + 1)?, MAX_ENDPOINT_LEADS)
+        end = over
+        for lead in whole {
+            if !listed.contains(lead.table_id) { continue }
+            leads.push(EndpointLeadResponse {
+                endpoint_id: lead.endpoint_id, table_id: lead.table_id, access: access_word(lead.writes), possible: lead.possible,
+                distance: lead.distance, users: lead.users,
+            })
+        }
+    }
+
+    let handlers: Vec<i64> = []
+    for e in found { handlers.push(e.handler_id) }
+    let holders: std.BTreeMap<i64, str> = std.BTreeMap.new()
+    for h in types_around(id, handlers.view_of())? { holders.insert(h.of_id, h.name.clone()) }
+    let endpoints: Vec<EndpointSummaryResponse> = []
+    let modules: std.BTreeSet<i64> = std.BTreeSet.new()
+    for e in found {
+        if end is .Some(first_out) && e.id >= first_out { break }
+        if e.module_id is .Some(module) { let _ = modules.insert(module) }
+        let (method, path) = aleph.core.endpoint_words(e.name)
+        endpoints.push(EndpointSummaryResponse {
+            id: e.id, method, path, module_id: e.module_id, handler_id: e.handler_id, handler_name: e.handler_name.clone(),
+            holder_name: holders.get_cloned(e.handler_id), file_id: e.file_id, file_path: e.path.clone(), line: e.line,
+            line_end: e.line_end, is_test: e.is_test, followed: e.followed, reached: e.reached, passed: e.passed, cut: e.cut,
+        })
+    }
+    let truncated = total > endpoints.len().to_i64() || total_tables > tables.len().to_i64()
+    http.Response.json(200, EndpointsResponse {
+        ways_known: known, endpoints, tables, leads, modules: module_responses(id, modules.to_vec_cloned())?,
+        total_endpoints: total, truncated,
+    })
+}
+
+/// The modules `ids`, by id.
+priv fn module_responses(revision: i64, ids: Vec<i64>) -> Vec<EndpointModuleResponse> needs { sql.Db } fails { sql.Error } {
+    let names: std.BTreeMap<i64, str> = std.BTreeMap.new()
+    if ids.len() > 0 {
+        for m in element_refs(revision, ids.view_of())? { names.insert(m.id, m.name.clone()) }
+    }
+    let out: Vec<EndpointModuleResponse> = []
+    for (id, name) in names.entries_cloned() { out.push(EndpointModuleResponse { id, name: name.clone() }) }
+    out
+}
+
+pub fn get_endpoint_ways(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(element) = find_element(id, element_id)? else { return no_such_element() }
+            read_endpoint_ways(id, element)?
+        }
+    })?
+}
+
+/// Nothing is read for an element that is no endpoint: its lists are empty.
+priv fn read_endpoint_ways(id: i64, element: ElementRecord) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let known = ways_known(id)?
+    let plugins = aleph.plugins.all()
+    let endpoint = aleph.core.endpoint_kinds(plugins.view_of(), .Holder).contains(element.kind)
+        || aleph.core.endpoint_kinds(plugins.view_of(), .OwnLines).contains(element.kind)
+    let answer = EndpointWaysResponse { ways_known: known, followed: false, reached: 0, passed: 0, cut: false, steps: [], ends: [] }
+    if !known || !endpoint { return http.Response.json(200, answer) }
+    let .Some(start) = way_start(id, element.id)? else { return http.Response.json(200, answer) }
+    answer.followed = true
+    answer.reached = start.reached
+    answer.passed = start.passed
+    answer.cut = start.cut
+
+    let rows = way_step_rows(id, element.id, aleph.core.MAX_WAY_STEPS.to_i64())?
+    let elements: Vec<i64> = []
+    for s in rows { elements.push(s.element_id) }
+    let holders: std.BTreeMap<i64, (i64, str)> = std.BTreeMap.new()
+    for h in types_around(id, elements.view_of())? { holders.insert(h.of_id, (h.id, h.name.clone())) }
+    for s in rows {
+        let holder_id: Option<i64> = .None
+        let holder_name: Option<str> = .None
+        if holders.get_cloned(s.element_id) is .Some((holder, name)) {
+            holder_id = .Some(holder)
+            holder_name = .Some(name.clone())
+        }
+        answer.steps.push(WayStepResponse {
+            step: s.step, parent_step: s.parent_step, element_id: s.element_id, name: s.name.clone(), holder_id, holder_name,
+            kind: s.kind.clone(), file_id: s.file_id, file_path: s.path.clone(), line: s.line, how: s.how.clone(), possible: s.possible,
+        })
+    }
+    for w in way_end_rows(id, element.id, MAX_WAY_END_ROWS)? {
+        answer.ends.push(WayEndResponse {
+            table_id: w.table_id, table_name: w.name.clone(), access: access_word(w.writes), possible: w.possible,
+            distance: w.distance, users: w.users, step: w.step,
+        })
+    }
+    http.Response.json(200, answer)
+}

@@ -23,6 +23,7 @@ export const HUB_LOCATION = "hub";
 export const MIXED_LOCATION = "mixed";
 export const MAVEN_LOCATION = "maven";
 export const TABLES_LOCATION = "tables";
+export const ENDPOINTS_LOCATION = "endpoints";
 /** The fixture folder of the repository that index-jobs.test.mjs registers and changes. */
 export const SCRATCH_LOCATION = "scratch";
 
@@ -161,6 +162,9 @@ export const mavenRepository = () => indexedRepository(MAVEN_LOCATION);
 
 /** The repository whose code declares and uses tables, once it has a revision. */
 export const tablesRepository = () => indexedRepository(TABLES_LOCATION);
+
+/** The repository whose code serves endpoints that use tables, once it has a revision. */
+export const endpointsRepository = () => indexedRepository(ENDPOINTS_LOCATION);
 
 /**
  * A repository that tests only read, registered by whoever asks first, once it has a revision.
