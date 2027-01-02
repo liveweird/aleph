@@ -108,8 +108,8 @@ export function revisionResponse(overrides: Partial<Schemas["Revision"]> = {}): 
 
 export const kindList: Schemas["KindList"] = {
   elementKinds: [
-    { kind: "kotlin.class", plugin: "kotlin", label: "Class", category: "TYPE", external: false, table: false },
-    { kind: "kotlin.function", plugin: "kotlin", label: "Function", category: "CALLABLE", external: false, table: false },
+    { kind: "kotlin.class", plugin: "kotlin", label: "Class", category: "TYPE", external: false, table: false, endpoint: false },
+    { kind: "kotlin.function", plugin: "kotlin", label: "Function", category: "CALLABLE", external: false, table: false, endpoint: false },
   ],
   dependencyKinds: [{ kind: "kotlin.calls", plugin: "kotlin", label: "calls", category: "CALL" }],
 };

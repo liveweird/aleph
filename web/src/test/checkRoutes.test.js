@@ -52,6 +52,8 @@ const table = () => [
   route("getFileGroups", "GET", "/api/v1/revisions/{id}/file-groups", 200, "Authenticated"),
   route("getTables", "GET", "/api/v1/revisions/{id}/tables", 200, "Authenticated"),
   route("getTableUses", "GET", "/api/v1/revisions/{id}/elements/{elementId}/table-uses", 200, "Authenticated"),
+  route("getEndpoints", "GET", "/api/v1/revisions/{id}/endpoints", 200, "Authenticated"),
+  route("getEndpointWays", "GET", "/api/v1/revisions/{id}/elements/{elementId}/ways", 200, "Authenticated"),
   route("listCoChanges", "GET", "/api/v1/revisions/{id}/co-changes", 200, "Authenticated"),
   route("listCoChangeCommits", "GET", "/api/v1/revisions/{id}/co-changes/{coChangeId}/commits", 200, "Authenticated"),
   route("listDependencySites", "GET", "/api/v1/revisions/{id}/dependency-sites", 200, "Authenticated"),
@@ -149,7 +151,7 @@ describe("check-routes command", () => {
   test("exits 0 on a match", () => {
     const result = run(file("routes.json", table()), file("waiting.json", pending));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain(`41 served, ${pending.length} pending`);
+    expect(result.stdout).toContain(`43 served, ${pending.length} pending`);
     expect(result.status).toBe(0);
   });
 
@@ -162,7 +164,7 @@ describe("check-routes command", () => {
     }
     const result = run(file("routes.json", table()), join(directory, "no-pending.json"), file("served.json", served));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("41 served, 0 pending");
+    expect(result.stdout).toContain("43 served, 0 pending");
     expect(result.status).toBe(0);
   });
 

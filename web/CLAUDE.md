@@ -16,6 +16,7 @@ Asking the element list and the graph with a query, and the editor: [query](../.
 Links from file paths, places and commit ids to the source control: [source-links](../.claude/docs/web/source-links.md).
 The page of one element and its lasting address: [element-page](../.claude/docs/web/element-page.md).
 The tables of a repository, who uses them and how they relate: [tables](../.claude/docs/web/tables.md).
+The endpoints of a repository and the tables each can lead to: [endpoints-page](../.claude/docs/web/endpoints-page.md).
 Our own code and libraries, and the one switch between them: [own-and-external](../.claude/docs/web/own-and-external.md).
 
 ## Running it

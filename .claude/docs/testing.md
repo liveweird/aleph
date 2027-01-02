@@ -69,6 +69,7 @@ A location is registered once at a time and the files run side by side, so each 
 | `habits` | whoever calls `habitsRepository()` first; it stays registered. Its files change together | read it |
 | `mixed` | whoever calls `mixedRepository()` first; it stays registered. A Kotlin server and a web app in TypeScript and JavaScript | read it |
 | `tables` | whoever calls `tablesRepository()` first; it stays registered. Tables of Exposed and of Jakarta with who reads, writes and relates them; its answer is `fixtures/tables.expected.mjs` | read it |
+| `endpoints` | whoever calls `endpointsRepository()` first; it stays registered. Routes of Ktor, several in one function, and one resource of Jakarta REST, with the tables behind them; its answer is `fixtures/endpoints.expected.mjs` | read it |
 | `maven` | whoever calls `mavenRepository()` first; it stays registered. The modules of a Maven build, with Java and Kotlin in one package that use each other | read it |
 | `empty` | `repositories.spec.ts`; nothing is committed in it, so it never has a revision | not touch it |
 | `journey`, `large` | `overview.spec.ts`; `large` has 2,000 files, so that a job of it can be watched and cancelled | not touch it |
@@ -143,6 +144,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [The period of history: chosen, kept from page to page, a period with no commit](../../e2e/scenarios/period.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
 - [The tables: who reads and writes them, how they relate, the ways to them](../../e2e/scenarios/tables.md)
+- [The endpoints: by path and by table, the ways to their tables and to the page](../../e2e/scenarios/endpoints.md)
 - [Asking with a query: the mark of a fault, the list, the picture, the examples](../../e2e/scenarios/query.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)

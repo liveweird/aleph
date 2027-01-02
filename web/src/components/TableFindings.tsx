@@ -1,31 +1,15 @@
-import { Fragment, type ReactNode } from "react";
 import { List, Text } from "@mantine/core";
 import { Trans, useTranslation } from "react-i18next";
 import type { TableSummary } from "../api/tables";
 import type { Named } from "../utils/fileGroups";
 import { formatCount } from "../utils/format";
 import type { Findings } from "../utils/tables";
+import Listed from "./Listed";
 import PackageName from "./PackageName";
 import TableName from "./TableName";
 
 /** As many tables as a sentence names before it counts the rest. */
 const NAMED = { written: 3, unused: 10 };
-
-/** Names in a sentence. The sentence sets it as one thing (`<list/>`), so it takes its items and no children. */
-function Listed({ items, between, more = 0 }: { items: ReactNode[]; between: string; more?: number }) {
-  const { t, i18n } = useTranslation();
-  return (
-    <>
-      {items.map((item, index) => (
-        <Fragment key={index}>
-          {index > 0 && between}
-          {item}
-        </Fragment>
-      ))}
-      {more > 0 && ` ${t("tables.find.more", { value: formatCount(more, i18n.resolvedLanguage) })}`}
-    </>
-  );
-}
 
 /**
  * What stands out, in sentences, before the picture is read. Numbers are of sure uses; what only candidates say is said

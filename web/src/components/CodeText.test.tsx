@@ -12,6 +12,24 @@ describe("text from the code", () => {
     expect(text(container)).toBe("\\u0020pay\\u202Eout\\u0020");
   });
 
+  test.each([
+    ["findByIdOrNull", "find|By|Id|Or|Null"],
+    ["com.example.HTTPServer", "com.|example.|HTTP|Server"],
+    ["user_location_rules", "user_|location_|rules"],
+    ["v2Api", "v2|Api"],
+    ["users", "users"],
+    ["URL", "URL"],
+  ])("offers to break %s between its words, adding no text", (name, broken) => {
+    const { container } = renderWithProviders(<CodeText text={name} breaks />);
+    expect(text(container)).toBe(name);
+    expect(container.querySelector("bdi")!.innerHTML.replaceAll('<wbr aria-hidden="true">', "|")).toBe(broken);
+  });
+
+  test("offers no break of its own unless asked", () => {
+    const { container } = renderWithProviders(<CodeText text="findById" />);
+    expect(container.querySelector("wbr")).toBeNull();
+  });
+
   test("keeps the indentation and line breaks of code, and writes out the rest", () => {
     const { container } = renderWithProviders(<CodeLines text={'fun a(\n\tb: String = "\u200B",\r\n)'} />);
     expect(text(container, "pre")).toBe('fun a(\n    b: String = "\\u200B",\n)');

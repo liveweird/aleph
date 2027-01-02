@@ -33,6 +33,17 @@ priv const TABLE_STRIDE: i64 = 37
 /// The table that every function of that module uses.
 priv const BUSY_TABLE: i64 = 23011
 
+/// A module after the tables with one class of `HANDLERS` methods, each with `SERVED` endpoints: as many
+/// endpoints as one answer can hold.
+priv const ENDPOINT_MODULE: i64 = 30408
+
+priv const HANDLERS: i64 = 1000
+
+priv const SERVED: i64 = 5
+
+/// The endpoint whose way has as many steps as are kept.
+priv const LONG_ENDPOINT: i64 = 30414
+
 /// What the [[yardstick]] takes on the machine the limits of these tests were set on, an idle one of
 /// 18 cores.
 priv const YARDSTICK_MILLIS: i64 = 100
@@ -72,6 +83,10 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
         sql"SELECT ${LIBRARY} + 2 + i, ${LIBRARY} + 1, NULL, 'stale.class', TRUE, ${LIBRARY}, ${LIBRARY} + 1, NULL, ${LIBRARY} + 2 + i FROM generate_series(0, 7999) AS i",
     ]
     for row in table_rows() { rows.push(row.clone()) }
+    for (name, category) in [("spring.endpoint", "CALLABLE"), ("ktor.endpoint", "CALLABLE")] {
+        seeded_kind("ELEMENT", name, category)?
+    }
+    for row in endpoint_rows() { rows.push(row.clone()) }
     let elements = sql.join_queries(rows, " UNION ALL ")
     let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, module_id, namespace_id, file_id, declaration_id, connections, name, qualified_name, key) SELECT ${revision}, r.id, r.parent, 0, r.last, k.id, k.category, r.external, FALSE, 'WRITTEN', r.module, r.space, r.file, r.declaration, r.id % 97, 'e' || r.id, 'e' || r.id, 'e' || r.id FROM (${elements}) AS r JOIN kinds AS k ON k.target = 'ELEMENT' AND k.name = r.kind".exec()?
 
@@ -91,6 +106,7 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, l.level, CASE l.level WHEN 'MODULE' THEN e.sm WHEN 'NAMESPACE' THEN e.sb + 1 ELSE CASE WHEN e.sb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.sb + 2 + (e.s - e.sb - 2) / 3 * 3 END END, CASE l.level WHEN 'MODULE' THEN e.tm WHEN 'NAMESPACE' THEN e.tb + 1 ELSE CASE WHEN e.tb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.tb + 2 + (e.t - e.tb - 2) / 3 * 3 END END, e.kind_id, e.certainty, sum(e.count), 0 FROM (${ends}) AS e CROSS JOIN (VALUES ('MODULE'), ('NAMESPACE'), ('FILE')) AS l(level) GROUP BY 2, 3, 4, 5, 6".exec()?
     // After the sums, which know nothing of this module.
     seed_large_tables(revision)?
+    seed_large_ways(revision)?
     seed_large_measures(revision)?
     let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, i, 4 + 3 * (i % ${STALE_FILES}), k.id, 'NOT_FOUND', 1, 1, 'name' || i FROM generate_series(0, 9999) AS i CROSS JOIN kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = 'stale.calls'".exec()?
 }
@@ -112,6 +128,33 @@ priv fn table_rows() -> Vec<sql.Query> {
         sql"SELECT ${class} + 2, ${class}, ${class} + 2, 'stale.value', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${class} FROM ${classes}",
         sql"SELECT ${at} + 18 + f, ${at} + 2, ${at} + 18 + f, 'stale.function', FALSE, ${TABLE_MODULE}, ${at} + 1, ${at} + 2, ${at} + 18 + f FROM ${packages} CROSS JOIN generate_series(0, 19) AS f",
     ]
+}
+
+/// The elements of the module of endpoints, as the rows of [[seed_large]].
+priv fn endpoint_rows() -> Vec<sql.Query> {
+    let size = 3 + HANDLERS * (1 + SERVED)
+    let end = ENDPOINT_MODULE + size
+    let handlers = sql"generate_series(0, ${HANDLERS - 1}) AS h"
+    let handler = sql"${ENDPOINT_MODULE} + 4 + ${1 + SERVED} * h"
+    let shared = sql"FALSE, ${ENDPOINT_MODULE}, ${ENDPOINT_MODULE + 1}, ${ENDPOINT_MODULE + 2}, ${ENDPOINT_MODULE + 3}"
+    [
+        sql"SELECT ${ENDPOINT_MODULE}, NULL, ${end}, 'stale.module', FALSE, ${ENDPOINT_MODULE}, NULL, NULL, NULL",
+        sql"SELECT ${ENDPOINT_MODULE + 1}, ${ENDPOINT_MODULE}, ${end}, 'stale.package', FALSE, ${ENDPOINT_MODULE}, ${ENDPOINT_MODULE + 1}, NULL, NULL",
+        sql"SELECT ${ENDPOINT_MODULE + 2}, ${ENDPOINT_MODULE + 1}, ${end}, 'stale.file', FALSE, ${ENDPOINT_MODULE}, ${ENDPOINT_MODULE + 1}, ${ENDPOINT_MODULE + 2}, NULL",
+        sql"SELECT ${ENDPOINT_MODULE + 3}, ${ENDPOINT_MODULE + 2}, ${end}, 'stale.class', ${shared}",
+        sql"SELECT ${handler}, ${ENDPOINT_MODULE + 3}, ${handler} + ${SERVED}, 'stale.function', ${shared} FROM ${handlers}",
+        sql"SELECT ${handler} + n, ${handler}, ${handler} + n, CASE n % 2 WHEN 0 THEN 'spring.endpoint' ELSE 'ktor.endpoint' END, ${shared} FROM ${handlers} CROSS JOIN generate_series(1, ${SERVED}) AS n",
+    ]
+}
+
+/// Each endpoint but the first leads to 20 of the 1,000 tables, and `LONG_ENDPOINT` has a way of 600 steps.
+priv fn seed_large_ways(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let served = sql"SELECT e.id, (e.id - ${ENDPOINT_MODULE}) AS at FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id WHERE e.revision_id = ${revision} AND k.name IN ('spring.endpoint', 'ktor.endpoint') AND e.id > ${ENDPOINT_MODULE + 5}"
+    let table = sql"${TABLE_MODULE} + ${TABLE_STRIDE} * (x.n / 5) + 4 + 3 * (x.n % 5)"
+    let _ = sql"INSERT INTO way_starts (revision_id, endpoint_id, reached, passed, cut) SELECT ${revision}, s.id, 5, 2, FALSE FROM (${served}) AS s".exec()?
+    let _ = sql"INSERT INTO way_ends (revision_id, endpoint_id, table_id, writes, possible, distance, users, step) SELECT ${revision}, s.id, ${table}, j % 2 = 0, FALSE, 2, 1, NULL FROM (${served}) AS s CROSS JOIN generate_series(0, 19) AS j CROSS JOIN LATERAL (SELECT (s.at * 7 + j * 50) % 1000 AS n) AS x".exec()?
+    let _ = sql"INSERT INTO way_steps (revision_id, endpoint_id, step, parent_step, element_id, how, possible) SELECT ${revision}, ${LONG_ENDPOINT}, n, nullif(n - 1, -1), ${ENDPOINT_MODULE} + 4 + ${1 + SERVED} * n, CASE n WHEN 0 THEN 'START' ELSE 'CALL' END, FALSE FROM generate_series(0, 599) AS n".exec()?
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, 'ways', '1')".exec()?
 }
 
 /// 20,000 uses of 1,000 tables, 4,000 of them of `BUSY_TABLE`, and a relation from each table to the next.
@@ -204,6 +247,10 @@ priv fn read_paths(revision: i64) -> Vec<str> {
         "${base}/tables?test=false&limit=500",
         "${base}/elements/${BUSY_TABLE}/table-uses",
         "${base}/elements/${BUSY_TABLE}/table-uses?test=false&limit=2000",
+        // The endpoints, all that one answer holds, and the longest way of one.
+        "${base}/endpoints",
+        "${base}/endpoints?limit=5000&test=false",
+        "${base}/elements/${LONG_ENDPOINT}/ways",
     ]
 }
 
@@ -252,6 +299,7 @@ priv fn limited(schema: str, millis: i64, more: str) -> Option<sql.pg.PoolConfig
 priv fn lists_nothing(body: str) -> bool {
     std.text.contains(body, "\"total\":0}") || std.text.contains(body, "\"total\":0,") || std.text.contains(body, "\"totalTables\":0,")
         || std.text.contains(body, "\"totalUses\":0,") || std.text.contains(body, "\"uses\":[]")
+        || std.text.contains(body, "\"leads\":[]") || std.text.contains(body, "\"steps\":[]")
 }
 
 /// Every read of the revision that joins its tables.
@@ -306,7 +354,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(loading) } {
         fresh_schema("t_statistics")?
         // Nothing but this test may take statistics.
-        for table in ["elements", "element_changes", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
+        for table in ["elements", "element_changes", "element_measures", "dependencies", "dependency_rollups", "unresolved_references", "way_starts", "way_ends", "way_steps"] {
             sql.exec_script("ALTER TABLE ${table} SET (autovacuum_enabled = false)")?
         }
         let admin = add_admin("admin@example.test")?
@@ -316,7 +364,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
         seed_large(first)?
         millis = patient_millis(READ_MILLIS)?
     }
-    let analyze = "ANALYZE elements; ANALYZE element_changes; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
+    let analyze = "ANALYZE elements; ANALYZE element_changes; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references; ANALYZE way_starts; ANALYZE way_ends; ANALYZE way_steps"
     let never = Answers { failed: "", bodies: [] }
     let stale = Answers { failed: "", bodies: [] }
     // Statistics have never been taken.

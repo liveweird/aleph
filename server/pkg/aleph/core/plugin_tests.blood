@@ -491,6 +491,46 @@ test "a table is a value of the repository and not at the top" {
     assert beside(top).contains(problem)
 }
 
+/// A language whose class holds a function, and a framework with an endpoint in `holder`.
+fn with_endpoint(holder: str) -> Vec<Plugin> {
+    let code = language("b")
+    code.element_kinds.push(element("b.function", .Callable, "b.class"))
+    let web = framework("web", ["b"], holder)
+    web.element_kinds[0].serves = .Some(.Holder)
+    [platform("p"), code, web]
+}
+
+test "an endpoint is named by its method and its path" {
+    assert endpoint_words("GET /orders/{id}") == ("GET", "/orders/{id}")
+    assert endpoint_words("… /a path with a space") == ("…", "/a path with a space")
+    assert endpoint_words("/orders") == ("…", "/orders")
+    assert endpoint_words("") == ("…", "")
+}
+
+test "an endpoint is a callable of the repository in a callable" {
+    assert validate(with_endpoint("b.function")) == []
+    assert validate(with_endpoint("b.class")) == ["kind web.route is an endpoint and sits in b.class, which is no callable"]
+    // An unknown holder is reported once, as for any kind.
+    assert !validate(with_endpoint("b.gone")).contains("kind web.route is an endpoint and sits in b.gone, which is no callable")
+    let problem = "kind web.route is an endpoint, which is a callable of the repository and not at the top"
+    let typed = with_endpoint("b.function")
+    typed[2].element_kinds[0].category = .Value
+    assert validate(typed).contains(problem)
+    let outside = with_endpoint("b.function")
+    outside[2].element_kinds[0].external = true
+    assert validate(outside).contains(problem)
+    let top = with_endpoint("b.function")
+    top[2].element_kinds[0].at_top = true
+    assert validate(top).contains(problem)
+    let found = with_endpoint("b.function")
+    assert endpoint_kinds(found.view_of(), .Holder) == ["web.route"]
+    assert endpoint_kinds(found.view_of(), .OwnLines) == []
+    // A callable that is no endpoint may sit where any callable may.
+    let other = with_endpoint("b.class")
+    other[2].element_kinds[0].serves = .None
+    assert validate(other) == []
+}
+
 test "the kinds of tables and of each use are found among the plugins, in their order" {
     let plugins: Vec<Plugin> = [platform("p"), with_table(.Access, .Writes)]
     assert table_kinds(plugins.view_of()) == ["b.table"]

@@ -1177,6 +1177,85 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/endpoints:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [revisions]
+      operationId: getEndpoints
+      summary: The endpoints of a revision and the tables each of them leads to
+      description: |
+        Any signed-in user. The endpoints that the code declares, and for each the tables its code can read and write,
+        found by following calls, the methods below a called one and what is declared inside a callable. The calls are
+        in the code, but a request may not take them: no condition is looked at. What runs around a handler and is not
+        written on its lines is not followed, so a missing table is no proof that an endpoint does not use it.
+
+        Four answers are told apart:
+
+        - `waysKnown` is `false`: this revision was not followed at all, as one indexed before Aleph did so. Every
+          endpoint has `followed` `false` and `leads` is empty. Indexing the repository again follows it.
+        - An endpoint with `followed` `false` while `waysKnown` is `true`: a bound on a revision was reached before it.
+          Nothing is known of what it leads to.
+        - An endpoint with `cut` `true`: it was followed through 20,000 callables and no further, so there can be more
+          tables than its `leads` name.
+        - An endpoint that was followed, was not cut and has no lead: no table was found.
+
+        With `test` the `endpoints` are only those of test code, or only those of the rest. With `test=false` the tables
+        of test code are left out too; with `test=true` every table is listed, since an endpoint of test code can lead
+        to any.
+
+        The answer is bounded and says what it left out. `endpoints` are the first `limit` of `totalEndpoints`, in the
+        order of the code, and fewer where their `leads` would pass 100,000 or would name a table that is not among
+        `tables`: an endpoint that is listed has all of its leads. `tables` are at most 2,000: first those that an
+        endpoint leads to, those of the earlier endpoints before the others. A revision that is not there, or not
+        readable, is `404`.
+      parameters:
+        - $ref: '#/components/parameters/TestFilter'
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 2000 }
+          description: The most `endpoints` to answer with.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Endpoints' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/revisions/{id}/elements/{elementId}/ways:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - $ref: '#/components/parameters/ElementId'
+    get:
+      tags: [revisions]
+      operationId: getEndpointWays
+      summary: The way from an endpoint to each table it leads to
+      description: |
+        Any signed-in user. For one endpoint, the tables its code can read and write and the shortest way to each, as a
+        tree of steps. A way that is sure is preferred to a shorter possible one. A way is not narrowed by a `test`
+        filter: it is the same whatever is counted.
+
+        `waysKnown`, `followed` and `cut` mean what they mean in `getEndpoints`. Where `ends` is empty, `steps` holds the
+        ways to the nearest types and files that the endpoint passes, at most 16 of them, of `passed` in all.
+
+        For an element that is no endpoint the lists are empty and `followed` is `false`. A revision that is not there,
+        or not readable, is `404`. So is an element the revision does not have.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EndpointWays' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /api/v1/revisions/{id}/co-changes:
     parameters:
       - $ref: '#/components/parameters/ResourceId'
@@ -2387,7 +2466,7 @@ components:
 
     ElementKind:
       type: object
-      required: [kind, plugin, label, category, external, table]
+      required: [kind, plugin, label, category, external, table, endpoint]
       properties:
         kind: { type: string, description: 'The kind id, `<plugin>.<word>`.' }
         plugin: { type: string }
@@ -2397,6 +2476,9 @@ components:
         category: { $ref: '#/components/schemas/ElementCategory' }
         external: { type: boolean, description: Elements of this kind are declared outside the repository. }
         table: { type: boolean, description: Elements of this kind are tables of a database. }
+        endpoint:
+          type: boolean
+          description: Elements of this kind are endpoints, named with a method and a path.
 
     DependencyKind:
       type: object
@@ -3226,6 +3308,163 @@ components:
           type: string
           description: 'What the use rests on, as names of calls or annotations, such as `save()`.'
         test: { type: boolean }
+
+    Endpoints:
+      type: object
+      required: [waysKnown, endpoints, tables, leads, modules, totalEndpoints, truncated]
+      properties:
+        waysKnown:
+          type: boolean
+          description: Whether the endpoints of this revision were followed to their tables at all.
+        endpoints:
+          type: array
+          maxItems: 5000
+          description: In the order of the code, by id.
+          items: { $ref: '#/components/schemas/EndpointSummary' }
+        tables:
+          type: array
+          maxItems: 2000
+          description: The tables of the revision, by id, whether an endpoint leads to them or not.
+          items: { $ref: '#/components/schemas/EndpointTable' }
+        leads:
+          type: array
+          maxItems: 100000
+          description: |
+            That one of `endpoints` can read or write one of `tables`, once for each access, by endpoint and table.
+          items: { $ref: '#/components/schemas/EndpointLead' }
+        modules:
+          type: array
+          maxItems: 5000
+          description: The modules that hold `endpoints`, by id.
+          items: { $ref: '#/components/schemas/EndpointModule' }
+        totalEndpoints: { type: integer, format: int64, minimum: 0, description: All endpoints that `test` lets through. }
+        truncated:
+          type: boolean
+          description: '`endpoints` holds fewer than `totalEndpoints`, or `tables` not every table.'
+
+    EndpointSummary:
+      type: object
+      required: [id, method, path, handlerId, handlerName, fileId, filePath, line, test, followed, reached, passed, cut]
+      properties:
+        id: { type: integer, format: int32, minimum: 0, description: The id of the element that is the endpoint. }
+        method:
+          type: string
+          description: |
+            The method as the code gives it, such as `GET`; `ANY` where nothing says one, `…` where it could not be
+            read. Text from the repository.
+        path: { type: string, description: 'Text from the repository. A part that could not be read is `…`.' }
+        moduleId: { type: integer, format: int32, minimum: 0, description: 'The id of one of `modules`. Absent where no module holds it.' }
+        handlerId: { type: integer, format: int32, minimum: 0, description: The callable that the endpoint sits in. }
+        handlerName: { type: string, description: Text from the repository. }
+        holderName: { type: string, description: 'The type around the handler. Text from the repository. Absent where none is.' }
+        fileId: { type: integer, format: int32, minimum: 0 }
+        filePath: { type: string, description: Text from the repository. }
+        line: { type: integer, format: int32, minimum: 1 }
+        lineEnd:
+          type: integer
+          format: int32
+          minimum: 1
+          description: |
+            The last line of an endpoint that only its own lines serve, where one function registers many. Absent where
+            the whole handler serves it.
+        test: { type: boolean }
+        followed: { type: boolean, description: 'Whether it was followed to its tables.' }
+        reached: { type: integer, format: int64, minimum: 0, description: 'The callables it was followed through, the one it starts in included.' }
+        passed: { type: integer, format: int64, minimum: 0, description: 'The types and files those are in, that of the handler left out.' }
+        cut: { type: boolean, description: 'It was followed no further than the most callables, so there can be more tables.' }
+
+    EndpointTable:
+      type: object
+      required: [id, name, holderName, test]
+      properties:
+        id: { type: integer, format: int32, minimum: 0, description: The id of the element that is the table. }
+        name: { type: string, description: 'Text from the repository. Two tables may have one name.' }
+        holderName: { type: string, description: Text from the repository. }
+        test: { type: boolean }
+
+    EndpointLead:
+      type: object
+      required: [endpointId, tableId, access, possible, distance, users]
+      properties:
+        endpointId: { type: integer, format: int32, minimum: 0 }
+        tableId: { type: integer, format: int32, minimum: 0 }
+        access: { $ref: '#/components/schemas/TableAccess' }
+        possible: { type: boolean, description: No sure way leads there. }
+        distance: { type: integer, format: int64, minimum: 0, description: 'The hops of the way, 0 where the handler uses the table itself.' }
+        users: { type: integer, format: int64, minimum: 1, description: How many of the callables reached use the table so. }
+
+    EndpointModule:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer, format: int32, minimum: 0 }
+        name: { type: string, description: Text from the repository. }
+
+    EndpointWays:
+      type: object
+      required: [waysKnown, followed, reached, passed, cut, steps, ends]
+      properties:
+        waysKnown: { type: boolean, description: Whether the endpoints of this revision were followed at all. }
+        followed: { type: boolean, description: 'Whether this endpoint was followed.' }
+        reached: { type: integer, format: int64, minimum: 0 }
+        passed: { type: integer, format: int64, minimum: 0 }
+        cut: { type: boolean }
+        steps:
+          type: array
+          maxItems: 600
+          description: |
+            The ways as one tree, by `step`. A step comes after its parent, and the start alone has none. Where there is
+            a start it is step 0.
+          items: { $ref: '#/components/schemas/WayStep' }
+        ends:
+          type: array
+          maxItems: 4000
+          description: 'The tables, each once for each access, the nearest first. At most 4,000 are answered: the nearest.'
+          items: { $ref: '#/components/schemas/WayEnd' }
+
+    WayStep:
+      type: object
+      required: [step, elementId, name, kind, fileId, filePath, line, how, possible]
+      properties:
+        step: { type: integer, format: int32, minimum: 0 }
+        parentStep: { type: integer, format: int32, minimum: 0, description: The `step` before it. Absent for the start. }
+        elementId: { type: integer, format: int32, minimum: 0, description: The callable. }
+        name: { type: string, description: Text from the repository. }
+        holderId: { type: integer, format: int32, minimum: 0, description: 'The type around the callable. Absent where none is; its file holds it then.' }
+        holderName: { type: string, description: 'Text from the repository. There with `holderId`.' }
+        kind: { type: string, description: 'The exact kind of the callable, see `listKinds`.' }
+        fileId: { type: integer, format: int32, minimum: 0 }
+        filePath: { type: string, description: Text from the repository. }
+        line: { type: integer, format: int32, minimum: 1 }
+        how: { $ref: '#/components/schemas/WayHow' }
+        possible: { type: boolean, description: This one hop may not be taken. }
+
+    WayHow:
+      type: string
+      enum: [START, CALL, BELOW, INSIDE]
+      description: |
+        How a step is reached from its parent.
+
+        - `START`: where the way starts, the callable that the endpoint sits in.
+        - `CALL`: the parent calls it.
+        - `BELOW`: the parent is a method, and this one takes its place in a type below.
+        - `INSIDE`: it is declared inside the parent.
+
+    WayEnd:
+      type: object
+      required: [tableId, tableName, access, possible, distance, users]
+      properties:
+        tableId: { type: integer, format: int32, minimum: 0 }
+        tableName: { type: string, description: Text from the repository. }
+        access: { $ref: '#/components/schemas/TableAccess' }
+        possible: { type: boolean, description: 'No sure way leads there: a hop, or the use itself, is only possible.' }
+        distance: { type: integer, format: int64, minimum: 0 }
+        users: { type: integer, format: int64, minimum: 1 }
+        step:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The `step` that uses the table. Absent where the way to it is not kept.
 
     GroupedFile:
       type: object

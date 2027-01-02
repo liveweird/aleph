@@ -41,7 +41,7 @@ describe("CommandPalette", () => {
     expect(await screen.findByText("at /changelog")).toBeInTheDocument();
   });
 
-  test("offers the tables of the repository one is on, and of none elsewhere", async () => {
+  test("offers the tables and endpoints of the repository one is on, and of none elsewhere", async () => {
     const user = userEvent.setup();
     renderPalette("/repositories/3/graph");
     await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
@@ -50,10 +50,18 @@ describe("CommandPalette", () => {
     cleanup();
     palette.close();
 
+    renderPalette("/repositories/3");
+    await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
+    await user.click(await screen.findByRole("button", { name: "Endpoints" }));
+    expect(await screen.findByText("at /repositories/3/endpoints")).toBeInTheDocument();
+    cleanup();
+    palette.close();
+
     renderPalette("/repositories");
     await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
     expect(await screen.findByRole("button", { name: "Home" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Tables" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Endpoints" })).not.toBeInTheDocument();
   });
 
   test("lists the administration pages to an administrator", async () => {

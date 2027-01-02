@@ -14,6 +14,7 @@ export default function TableName({
   place,
   size,
   fw = 400,
+  breaks,
 }: {
   table: { id: number; name: string };
   holder?: string;
@@ -22,9 +23,10 @@ export default function TableName({
   place?: string;
   size?: string;
   fw?: number;
+  breaks?: boolean;
 }) {
   return (
-    <ElementLink element={table} onOpen={onOpen} current={current} place={place} size={size} fw={fw}>
+    <ElementLink element={table} onOpen={onOpen} current={current} place={place} size={size} fw={fw} breaks={breaks}>
       {holder === undefined
         ? undefined
         : (name) => (

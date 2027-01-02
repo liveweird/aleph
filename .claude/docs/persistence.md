@@ -111,7 +111,9 @@ choice, so a choice outlasts every index. A `*_host` column is the family of the
   held or asked, 1,024 files of constants in a round, more than three constants of other files one after another, 64
   parts of one constant, 1,024 parts of one text across files, or more texts than one file is read for; and files that
   could not be read again as they were. Not counted: a text over 256 bytes, more than four constants one inside another
-  in one file, and what a syntax error, a circle or a name that is not linked exactly keeps from being read) and `PLATFORM` (the rest of what a
+  in one file, and what a syntax error, a circle or a name that is not linked exactly keeps from being read), `WAYS_CUT`
+  (endpoints that were not followed to their tables, were followed no further than the most callables, or lead to a
+  table by a way that is not kept, each counted once) and `PLATFORM` (the rest of what a
   platform says, such as files in no source set). Those of `faults`, the mistakes of a plugin, say which check found
   them: `FILE_FACTS`, `ELEMENTS`, `RESOLUTION`, `DEPENDENCIES` and `TREES`. The lines themselves are not stored or
   logged, since they name files. The API does not serve either.
@@ -140,6 +142,14 @@ Migration 13 (`groups_tables.blood`) adds the groups of files that use each othe
 `file_group_members`, both once for each `grain`, and `file_ties`, the strongest ties of each file for the picture. The
 index job writes them after everything else (`apps/aleph-worker/groups.blood`) and the component `groups` last. **Only
 that component says the rows are whole:** a job whose grouping failed can leave some behind, so every reader asks for it.
+
+Migration 15 (`ways_tables.blood`) adds where each endpoint leads (`model.md`, "From an endpoint to its tables"):
+`way_starts`, a row for each endpoint that was followed; `way_ends`, one for each endpoint, table and access; and
+`way_steps`, the callables on the ways that are kept, which hold ids of elements and no text. An end whose way is not
+kept has no `step`. The index job writes them after the groups (`apps/aleph-worker/ways.blood`) and the component `ways`
+last, with the version of the rules. As for the groups, **only that component says the rows are whole.** An endpoint of
+such a revision with no row in `way_starts` was not followed, and one with a row and none in `way_ends` leads to no
+table that was found. A revision from before has no component and is shown so once it is indexed again.
 
 The API answers what is measured (`apps/aleph-api/measures`). Whether a revision was measured is asked of its roots: one of the
 repository has a `cognitive`, or the second reading took no file. Fan numbers were counted where such a root has a
@@ -258,7 +268,7 @@ The one longer limit is the worker's `ANALYZE` after a job's last row, 30 second
 ## Planner statistics
 
 The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups`, `unresolved_references`,
-the tables of the history, those of the changes and those of the file groups itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+the tables of the history, those of the changes, those of the file groups and those of the ways itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
 40 ms once analyzed. Autovacuum does the same work only up to a minute later. The job runs into it as well: counting the changes of the

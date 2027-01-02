@@ -379,6 +379,73 @@ wholly inside the target does not count. What five questions found in the produc
 Two-way dependencies between packages are common in all three, while few types have them. No rule is drawn from that yet.
 The functions without a caller are a list to start from and not dead code: Ktor starts many of them.
 
+### From an endpoint to its tables
+
+**Built: the worker finds and stores it, the API answers it (`getEndpoints`, `getEndpointWays`) and
+[the page of the endpoints](web/endpoints-page.md) shows it.** For each endpoint, which tables the code behind it can
+read and which it can write, with the shortest way to each.
+
+- **Where it starts.** In the callable the endpoint sits in. Where that callable serves it (Spring, Jakarta REST), all
+  that the callable does is the endpoint's. Where only the endpoint's own lines serve it (Ktor, where one function
+  registers many), the start is what those lines call and use, and what is declared on them, without the lines of an
+  endpoint written inside it. The plugin says which holds for its kind of endpoint.
+- **A step** goes to a callable that is called, a constructor among them; to the method of the same name and parameters
+  in a type below the one that holds the called method; or to a callable declared inside. Nothing takes the place of a
+  method that the code closes (private, static, or not open where the language closes by default). The core asks for the
+  category of a dependency and never for a language.
+- **Certain and possible.** A call that may be another is possible. The method below is certain only where the called
+  one has no body, there is exactly one below, and a chain of sure supertypes leads to it. A way is certain where every
+  step and the use of the table are. For each table and access the shortest certain way is kept, and where there is none
+  the shortest possible one, with the number of callables reached that use the table so.
+- **Test code.** A way from an endpoint of the product never enters test code, and its tables are no end of it. An
+  endpoint of test code is followed through everything.
+- **An endpoint with no table** keeps the ways to the nearest 16 types and files it passes, and how many it passes in
+  all. Nearest is by the shorter way of the two, and at one distance the certain one comes first.
+- **Bounds.** No bound on the depth: in GeoPulse the farthest nearest table is 20 calls away, and a bound of 12 lost
+  137 of its 1,775 ends (measured with SQL before this was built). One endpoint is followed through 20,000 callables, all
+  endpoints of a revision through 20,000,000 units of work (a callable walked, a hop or a use gone through, a visit
+  gone back over to keep a way, `indexing.md`), no more than 5,000 endpoints are followed, and 600 steps are kept for
+  one. What is left out is counted (`persistence.md`, `WAYS_CUT`), and an endpoint that was not followed has no row
+  rather than an empty one.
+
+**Measured** on the test stack before it was built (2027-01-02), with SQL that asks for categories of dependencies only,
+and before a table under a second name was followed, so Toadie has more since:
+
+| Repository | Endpoints | Lead to a table | GET that can write | Endpoint and callable pairs | Most reached by one |
+|---|---|---|---|---|---|
+| GeoPulse | 366 | 336 | 15 | 34,896 | 940 |
+| Flow | 118 | 108 | 1 | 6,992 | 257 |
+| Toadie | 152 | 141 | 5 | 10,238 | 882 |
+| Lettuce | 195 | 192 | 3 | 7,897 | 163 |
+| Apollo | 227 | 195 | 0 | 13,026 | 244 |
+| Conductor | 196 | no tables | | 171,538 | 3,774 |
+
+A revision has 516 to 1,775 ends (an endpoint, a table and an access) and at most 1,402 to 10,314 steps to keep; one
+endpoint has at most 29 ends and 302 steps. Of the paths of 1,517 endpoints there, 14 have a part that is not read (`…`, 13 of them the first),
+23 a wildcard or a value of the code (`*`, `**`, `{*path}`, `${..}`), 8 take any method and none an unread one; the
+longest has 11 parts and 105 characters. Flow declares 3 methods and paths twice, each pair on two handlers.
+
+**Where it is wrong.** What is shown is in the code; a request may not take it, since no condition is looked at. And it
+can miss:
+
+- what runs around a handler and is not written on its lines (filters, interceptors, aspects, plugins, listeners of
+  events, scheduled work);
+- a call on a value that holds a function, and a handler kept outside the lines and only named on them;
+- a table that a shared helper is given as an argument (`EventLog(database, GoalEvents)`): in Lettuce nine tables of
+  events that endpoints use are said to be led to by none, which is why the page says that a way may be missed;
+- what making an object runs without a call of a constructor: an initializer block, the first value of a property;
+- code in the getter or the delegate of a property;
+- a method in the body of an enum constant;
+- a method inherited from a superclass that is not itself below the interface;
+- a method that a compiler plugin opens and that is overridden: it is stored as closed;
+- an override that writes a parameter type otherwise than the method above it;
+- a call or a supertype that is only known to lie inside its target.
+
+So "can write" is a lower bound too. It can also show too much: a helper that registers several routes is reached whole
+from each call of it; a function with more places than the 20 lines that are kept makes what may be on an endpoint's
+lines possible; and where a language does not say whether a method can be taken over, as TypeScript does not, a private
+one is still followed below where a type below has one of its name and parameters.
+
 ## 2. Complexity (built: the scores, their sums, their spread, the API's answers and the pages that show them)
 
 How hard a function is to read.

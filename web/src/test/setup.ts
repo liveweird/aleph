@@ -95,6 +95,14 @@ if (typeof document !== "undefined" && !document.fonts) {
   });
 }
 
+// A browser lays a <wbr> out inline; happy-dom gives it no display, and an accessible name would then be computed with a
+// space at each one.
+if (typeof document !== "undefined") {
+  const style = document.createElement("style");
+  style.textContent = "wbr { display: inline; }";
+  document.head.append(style);
+}
+
 // Unmount FIRST: a file's own `afterEach` runs before this one, so a language reset or a store reset there would update a
 // still-mounted component outside `act`. The language goes back to English here, with nothing left to re-render.
 afterEach(async () => {

@@ -44,7 +44,7 @@ vocabulary is not fitted to the languages shipped.
 | `file_extensions` | The files it reads |
 | `file_names` | Where it claims files by name: the names, without the extension, that it takes among those with its extensions. A name ending in `*` stands for every longer one that starts so. Empty, it takes all |
 | `data_only` | Its files are data and no code: they name nothing, and nothing yet follows who uses what they declare (below) |
-| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in`, `sets_up` and `table`, which marks a kind whose elements are tables of a database |
+| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in`, `sets_up`, `table`, which marks a kind whose elements are tables of a database, and `serves`, which marks a kind of endpoints ([Endpoints](#what-serves-an-endpoint)) |
 | `dependency_kinds` | `id`, `category` and `table_use` ([Tables](#what-a-dependency-does-to-a-table)). A language that declares none says that the names of its files are not read (below) |
 | `syntax` | The parser tool, the stream format and its version |
 | `syntax.dialects` | For a language that needs more than one grammar: for each its name, parser tool, file extensions and change words |
@@ -149,6 +149,21 @@ to a value too, and injection is `Wiring`.
 The API reads both marks when it is asked (`getTables`, `getTableUses`), so nothing of them is stored: a revision that
 is already indexed answers by them, and no plugin version changes.
 
+## What serves an endpoint
+
+An element kind with `serves` is an endpoint: `spring.endpoint`, `jakarta.endpoint` and `ktor.endpoint`. The value says
+what runs when a request comes, which is where a way from the endpoint starts.
+
+| `serves` | What serves the endpoint | Shipped kinds |
+|---|---|---|
+| `Holder` | the callable that it sits in, with all that it does | `spring.endpoint`, `jakarta.endpoint` |
+| `OwnLines` | only what is written on the endpoint's own lines in that callable: one function has many routes | `ktor.endpoint` |
+
+An element of such a kind is named `<method> <path>`, with one space between them, and `aleph.core.endpoint_words`
+splits it for the API, so that no client reads a name. The API says which kinds are
+endpoints (`listKinds`); the worker reads the mark when it follows the endpoints to the tables, so a new plugin with
+endpoints needs no other code there.
+
 ## Naming kinds
 
 - An id is the plugin's id, a dot and a word in lower case with underscores.
@@ -186,6 +201,7 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - A kind of tables is a `Value`, is not external and does not sit at the top. `Reads` and `Writes` are only on a
   dependency of `Access`, `RefersTo` only on one of `Wiring`, and a dependency with a use of a table needs a kind of
   tables among the plugins.
+- A kind of endpoints is a `Callable`, is not external and does not sit at the top, and only callables hold it.
 - The categories fit the table above. Only a module kind sits at the top or is part of a module, and an external kind
   sits in nothing but external kinds. An external module may hold external declarations directly.
 - Following containers from any kind reaches one that can sit at the top.

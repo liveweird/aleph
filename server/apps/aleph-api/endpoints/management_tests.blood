@@ -1,0 +1,132 @@
+namespace aleph_api
+
+@tag("db")
+test "the endpoints of a revision are served to whoever is signed in, and the four answers are told apart" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_endpoint_operations") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_endpoint_operations")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(person)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_endpoints(revision)?
+
+        let path = "/api/v1/revisions/${revision}/endpoints"
+        let whole = send(.Get, path, token, "").body_text()?
+        assert std.text.starts_with(whole, "{\"waysKnown\":true,\"endpoints\":[{\"id\":4,\"method\":\"GET\",\"path\":\"/orders\",\"moduleId\":0,\"handlerId\":3,\"handlerName\":\"routes\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":104,\"lineEnd\":106,\"test\":false,\"followed\":true,\"reached\":3,\"passed\":1,\"cut\":false},")
+        // Not followed, followed with no end, and cut.
+        assert whole.contains("{\"id\":5,\"method\":\"POST\",\"path\":\"/orders\",\"moduleId\":0,\"handlerId\":3,\"handlerName\":\"routes\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":105,\"lineEnd\":107,\"test\":false,\"followed\":false,\"reached\":0,\"passed\":0,\"cut\":false},")
+        assert whole.contains("{\"id\":6,\"method\":\"GET\",\"path\":\"/health\",\"moduleId\":0,\"handlerId\":3,\"handlerName\":\"routes\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":106,\"lineEnd\":108,\"test\":false,\"followed\":true,\"reached\":2,\"passed\":1,\"cut\":false},")
+        assert whole.contains("{\"id\":9,\"method\":\"GET\",\"path\":\"/users/{id}\",\"moduleId\":0,\"handlerId\":8,\"handlerName\":\"show\",\"holderName\":\"UserResource\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":109,\"test\":false,\"followed\":true,\"reached\":2,\"passed\":0,\"cut\":true},")
+        // A name without a method.
+        assert whole.contains("{\"id\":19,\"method\":\"…\",\"path\":\"/probe\",")
+        assert whole.contains("],\"tables\":[{\"id\":14,\"name\":\"users\",\"holderName\":\"Users\",\"test\":false},")
+        assert whole.contains("],\"leads\":[{\"endpointId\":4,\"tableId\":14,\"access\":\"READS\",\"possible\":false,\"distance\":2,\"users\":1},{\"endpointId\":4,\"tableId\":15,\"access\":\"WRITES\",\"possible\":true,\"distance\":3,\"users\":2},{\"endpointId\":9,")
+        assert std.text.ends_with(whole, "\"modules\":[{\"id\":0,\"name\":\"app\"}],\"totalEndpoints\":5,\"truncated\":false}")
+
+        // Without tests neither their endpoints nor their tables; with only tests, every table.
+        let product = send(.Get, "${path}?test=false", token, "").body_text()?
+        assert !product.contains("\"id\":19") && !product.contains("\"name\":\"probe\"") && std.text.ends_with(product, "\"totalEndpoints\":4,\"truncated\":false}")
+        let tests = send(.Get, "${path}?test=true", token, "").body_text()?
+        assert tests.contains("\"name\":\"unused\"") && tests.contains("\"leads\":[{\"endpointId\":19,\"tableId\":14,") && std.text.ends_with(tests, "\"totalEndpoints\":1,\"truncated\":false}")
+        let cut = send(.Get, "${path}?limit=1", token, "").body_text()?
+        assert cut.contains("\"leads\":[{\"endpointId\":4,\"tableId\":14,") && !cut.contains("\"endpointId\":9") && std.text.ends_with(cut, "\"totalEndpoints\":5,\"truncated\":true}")
+
+        let ways = "/api/v1/revisions/${revision}/elements/4/ways"
+        let found = send(.Get, ways, token, "").body_text()?
+        assert found == "{\"waysKnown\":true,\"followed\":true,\"reached\":3,\"passed\":1,\"cut\":false,\"steps\":[{\"step\":0,\"elementId\":3,\"name\":\"routes\",\"kind\":\"kotlin.function\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":103,\"how\":\"START\",\"possible\":false},{\"step\":1,\"parentStep\":0,\"elementId\":11,\"name\":\"find\",\"holderId\":10,\"holderName\":\"Store\",\"kind\":\"kotlin.function\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":111,\"how\":\"CALL\",\"possible\":false},{\"step\":2,\"parentStep\":1,\"elementId\":12,\"name\":\"row\",\"holderId\":10,\"holderName\":\"Store\",\"kind\":\"kotlin.function\",\"fileId\":2,\"filePath\":\"src/Routes.kt\",\"line\":112,\"how\":\"INSIDE\",\"possible\":false}],\"ends\":[{\"tableId\":14,\"tableName\":\"users\",\"access\":\"READS\",\"possible\":false,\"distance\":2,\"users\":1,\"step\":2},{\"tableId\":15,\"tableName\":\"orders\",\"access\":\"WRITES\",\"possible\":true,\"distance\":3,\"users\":2}]}"
+        // Not followed.
+        let skipped = send(.Get, "/api/v1/revisions/${revision}/elements/5/ways", token, "").body_text()?
+        assert skipped == "{\"waysKnown\":true,\"followed\":false,\"reached\":0,\"passed\":0,\"cut\":false,\"steps\":[],\"ends\":[]}"
+        // No end: the way to what it passes.
+        let bare = send(.Get, "/api/v1/revisions/${revision}/elements/6/ways", token, "").body_text()?
+        assert std.text.starts_with(bare, "{\"waysKnown\":true,\"followed\":true,\"reached\":2,\"passed\":1,\"cut\":false,\"steps\":[{\"step\":0,")
+        assert bare.contains("\"how\":\"CALL\",\"possible\":true}],\"ends\":[]}")
+        // Cut.
+        let stopped = send(.Get, "/api/v1/revisions/${revision}/elements/9/ways", token, "").body_text()?
+        assert std.text.starts_with(stopped, "{\"waysKnown\":true,\"followed\":true,\"reached\":2,\"passed\":0,\"cut\":true,")
+        // An element that is no endpoint.
+        let other = send(.Get, "/api/v1/revisions/${revision}/elements/3/ways", token, "")
+        assert other.status == 200
+        assert other.body_text()? == "{\"waysKnown\":true,\"followed\":false,\"reached\":0,\"passed\":0,\"cut\":false,\"steps\":[],\"ends\":[]}"
+
+        for query in ["limit=0", "limit=5001", "limit=x", "limit=1&limit=2", "test=yes", "test=true&test=false"] {
+            assert send(.Get, "${path}?${query}", token, "").status == 400
+        }
+        assert send(.Get, "${path}?limit=5000", token, "").status == 200
+        for address in [path.clone(), ways.clone()] { assert send(.Get, address, "none", "").status == 401 }
+        assert send(.Get, "/api/v1/revisions/x/endpoints", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/x/elements/4/ways", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/${revision}/elements/x/ways", token, "").status == 400
+        assert send(.Get, "/api/v1/revisions/999/endpoints", token, "").status == 404
+        assert send(.Get, "/api/v1/revisions/999/elements/4/ways", token, "").status == 404
+        assert send(.Get, "/api/v1/revisions/${revision}/elements/999/ways", token, "").status == 404
+
+        // A revision that was not followed, whatever rows a step that failed has left.
+        let _ = sql"DELETE FROM revision_components WHERE revision_id = $revision AND component = 'ways'".exec()?
+        let unknown = send(.Get, path, token, "").body_text()?
+        assert std.text.starts_with(unknown, "{\"waysKnown\":false,\"endpoints\":[{\"id\":4,")
+        assert unknown.contains("\"line\":104,\"lineEnd\":106,\"test\":false,\"followed\":false,\"reached\":0,\"passed\":0,\"cut\":false}")
+        assert unknown.contains("\"leads\":[],") && !unknown.contains("\"followed\":true")
+        let none = send(.Get, ways, token, "").body_text()?
+        assert none == "{\"waysKnown\":false,\"followed\":false,\"reached\":0,\"passed\":0,\"cut\":false,\"steps\":[],\"ends\":[]}"
+        sql.exec_script("DROP SCHEMA t_endpoint_operations CASCADE")?
+    }
+}
+
+/// Of an answer of `getEndpoints`: the endpoints, the tables, how many leads, and whether it says that
+/// something is left out.
+priv fn answer_shape(answer: http.Response) -> str {
+    let body: str = match answer.body {
+        .Text(text) => text.clone(),
+        _ => "",
+    }
+    let endpoints: Vec<str> = []
+    for id in [4i64, 5, 6, 9, 19] {
+        if body.contains("{\"id\":$id,\"method\"") { endpoints.push("$id") }
+    }
+    let tables: Vec<str> = []
+    for id in [14i64, 15, 16, 21] {
+        if body.contains("{\"id\":$id,\"name\"") { tables.push("$id") }
+    }
+    let parts: u64 = 0
+    for _ in body.split("{\"endpointId\":") { parts += 1 }
+    let truncated = if std.text.ends_with(body, "\"totalEndpoints\":5,\"truncated\":true}") {
+        "truncated"
+    } else if std.text.ends_with(body, "\"totalEndpoints\":5,\"truncated\":false}") {
+        "whole"
+    } else {
+        "?"
+    }
+    "${std.text.join(endpoints, " ")} / ${std.text.join(tables, " ")} / ${parts - 1} $truncated"
+}
+
+@tag("db")
+test "an answer past its most leads or tables leaves out whole endpoints and says so" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_endpoint_bounds") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config) } {
+        fresh_schema("t_endpoint_bounds")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_endpoints(revision)?
+        let asked = EndpointsRequest { test_code: .None, limit: 100 }
+
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 4, leads: 5 })?) == "4 5 6 9 19 / 14 15 16 21 / 5 whole"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 4, leads: 3 })?) == "4 5 6 9 / 14 15 16 21 / 3 truncated"
+        // A table that no endpoint leads to is not missed by one.
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 3, leads: 5 })?) == "4 5 6 9 19 / 14 15 21 / 5 truncated"
+        // The endpoint of the tests leads to 14, which is listed, and to 21, which is not.
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 5 })?) == "4 5 6 9 / 14 15 / 3 truncated"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 2 })?) == "4 5 6 / 14 15 / 2 truncated"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 1, leads: 4 })?) == " / 14 / 0 truncated"
+
+        // The tables of the earlier endpoints are taken before those of the later ones, whatever their ids.
+        let _ = sql"UPDATE way_ends SET table_id = 16 WHERE revision_id = $revision AND endpoint_id = 4 AND table_id = 14".exec()?
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 5 })?) == "4 5 6 / 15 16 / 2 truncated"
+        sql.exec_script("DROP SCHEMA t_endpoint_bounds CASCADE")?
+    }
+}

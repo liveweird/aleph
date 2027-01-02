@@ -8,6 +8,7 @@ shop=$(cd "$(dirname "$0")/shared" && pwd)
 mixed=$(cd "$(dirname "$0")/mixed" && pwd)
 maven=$(cd "$(dirname "$0")/maven" && pwd)
 tables=$(cd "$(dirname "$0")/tables" && pwd)
+endpoints=$(cd "$(dirname "$0")/endpoints" && pwd)
 
 # It empties the folder, so it takes only one that is empty or that it filled itself.
 marker=.aleph-fixtures
@@ -126,6 +127,12 @@ git init --quiet --initial-branch=main tables
 cp -R "$tables/." tables/
 git -C tables add --all
 git -C tables commit --quiet -m 'feat: a shop with tables'
+
+# `endpoints` serves routes of Ktor and one resource of Jakarta REST, and uses tables behind them. Read only.
+git init --quiet --initial-branch=main endpoints
+cp -R "$endpoints/." endpoints/
+git -C endpoints add --all
+git -C endpoints commit --quiet -m 'feat: a shop with endpoints'
 
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.

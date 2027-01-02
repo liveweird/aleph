@@ -30,6 +30,13 @@ Each scenario runs once per colour scheme, light and dark, with axe on the WCAG 
    has none.
    - *Expected*: no violation in any of the five.
 
+## Scenario: the page of the endpoints passes axe in the <scheme> scheme
+
+1. An administrator opens the endpoints of the `endpoints` repository, chooses `GET /orders/latest`, whose way is only
+   possible, and opens the same as a table; then chooses `users` "By table", and opens the endpoints of `hub`, which has
+   none.
+   - *Expected*: no violation in any of the three.
+
 ## Scenario: the dialogs and menus pass axe in the <scheme> scheme
 
 1. An administrator opens the one-time password dialog, a row's menu, the delete and reset confirmations, the dialog

@@ -844,6 +844,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The endpoints of a revision and the tables each of them leads to
+         * @description Any signed-in user. The endpoints that the code declares, and for each the tables its code can read and write,
+         *     found by following calls, the methods below a called one and what is declared inside a callable. The calls are
+         *     in the code, but a request may not take them: no condition is looked at. What runs around a handler and is not
+         *     written on its lines is not followed, so a missing table is no proof that an endpoint does not use it.
+         *
+         *     Four answers are told apart:
+         *
+         *     - `waysKnown` is `false`: this revision was not followed at all, as one indexed before Aleph did so. Every
+         *       endpoint has `followed` `false` and `leads` is empty. Indexing the repository again follows it.
+         *     - An endpoint with `followed` `false` while `waysKnown` is `true`: a bound on a revision was reached before it.
+         *       Nothing is known of what it leads to.
+         *     - An endpoint with `cut` `true`: it was followed through 20,000 callables and no further, so there can be more
+         *       tables than its `leads` name.
+         *     - An endpoint that was followed, was not cut and has no lead: no table was found.
+         *
+         *     With `test` the `endpoints` are only those of test code, or only those of the rest. With `test=false` the tables
+         *     of test code are left out too; with `test=true` every table is listed, since an endpoint of test code can lead
+         *     to any.
+         *
+         *     The answer is bounded and says what it left out. `endpoints` are the first `limit` of `totalEndpoints`, in the
+         *     order of the code, and fewer where their `leads` would pass 100,000 or would name a table that is not among
+         *     `tables`: an endpoint that is listed has all of its leads. `tables` are at most 2,000: first those that an
+         *     endpoint leads to, those of the earlier endpoints before the others. A revision that is not there, or not
+         *     readable, is `404`.
+         */
+        get: operations["getEndpoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}/ways": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The way from an endpoint to each table it leads to
+         * @description Any signed-in user. For one endpoint, the tables its code can read and write and the shortest way to each, as a
+         *     tree of steps. A way that is sure is preferred to a shorter possible one. A way is not narrowed by a `test`
+         *     filter: it is the same whatever is counted.
+         *
+         *     `waysKnown`, `followed` and `cut` mean what they mean in `getEndpoints`. Where `ends` is empty, `steps` holds the
+         *     ways to the nearest types and files that the endpoint passes, at most 16 of them, of `passed` in all.
+         *
+         *     For an element that is no endpoint the lists are empty and `followed` is `false`. A revision that is not there,
+         *     or not readable, is `404`. So is an element the revision does not have.
+         */
+        get: operations["getEndpointWays"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}/co-changes": {
         parameters: {
             query?: never;
@@ -1516,6 +1592,8 @@ export interface components {
             external: boolean;
             /** @description Elements of this kind are tables of a database. */
             table: boolean;
+            /** @description Elements of this kind are endpoints, named with a method and a path. */
+            endpoint: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */
@@ -2302,6 +2380,197 @@ export interface components {
             /** @description What the use rests on, as names of calls or annotations, such as `save()`. */
             note?: string;
             test: boolean;
+        };
+        Endpoints: {
+            /** @description Whether the endpoints of this revision were followed to their tables at all. */
+            waysKnown: boolean;
+            /** @description In the order of the code, by id. */
+            endpoints: components["schemas"]["EndpointSummary"][];
+            /** @description The tables of the revision, by id, whether an endpoint leads to them or not. */
+            tables: components["schemas"]["EndpointTable"][];
+            /** @description That one of `endpoints` can read or write one of `tables`, once for each access, by endpoint and table. */
+            leads: components["schemas"]["EndpointLead"][];
+            /** @description The modules that hold `endpoints`, by id. */
+            modules: components["schemas"]["EndpointModule"][];
+            /**
+             * Format: int64
+             * @description All endpoints that `test` lets through.
+             */
+            totalEndpoints: number;
+            /** @description `endpoints` holds fewer than `totalEndpoints`, or `tables` not every table. */
+            truncated: boolean;
+        };
+        EndpointSummary: {
+            /**
+             * Format: int32
+             * @description The id of the element that is the endpoint.
+             */
+            id: number;
+            /**
+             * @description The method as the code gives it, such as `GET`; `ANY` where nothing says one, `…` where it could not be
+             *     read. Text from the repository.
+             */
+            method: string;
+            /** @description Text from the repository. A part that could not be read is `…`. */
+            path: string;
+            /**
+             * Format: int32
+             * @description The id of one of `modules`. Absent where no module holds it.
+             */
+            moduleId?: number;
+            /**
+             * Format: int32
+             * @description The callable that the endpoint sits in.
+             */
+            handlerId: number;
+            /** @description Text from the repository. */
+            handlerName: string;
+            /** @description The type around the handler. Text from the repository. Absent where none is. */
+            holderName?: string;
+            /** Format: int32 */
+            fileId: number;
+            /** @description Text from the repository. */
+            filePath: string;
+            /** Format: int32 */
+            line: number;
+            /**
+             * Format: int32
+             * @description The last line of an endpoint that only its own lines serve, where one function registers many. Absent where
+             *     the whole handler serves it.
+             */
+            lineEnd?: number;
+            test: boolean;
+            /** @description Whether it was followed to its tables. */
+            followed: boolean;
+            /**
+             * Format: int64
+             * @description The callables it was followed through, the one it starts in included.
+             */
+            reached: number;
+            /**
+             * Format: int64
+             * @description The types and files those are in, that of the handler left out.
+             */
+            passed: number;
+            /** @description It was followed no further than the most callables, so there can be more tables. */
+            cut: boolean;
+        };
+        EndpointTable: {
+            /**
+             * Format: int32
+             * @description The id of the element that is the table.
+             */
+            id: number;
+            /** @description Text from the repository. Two tables may have one name. */
+            name: string;
+            /** @description Text from the repository. */
+            holderName: string;
+            test: boolean;
+        };
+        EndpointLead: {
+            /** Format: int32 */
+            endpointId: number;
+            /** Format: int32 */
+            tableId: number;
+            access: components["schemas"]["TableAccess"];
+            /** @description No sure way leads there. */
+            possible: boolean;
+            /**
+             * Format: int64
+             * @description The hops of the way, 0 where the handler uses the table itself.
+             */
+            distance: number;
+            /**
+             * Format: int64
+             * @description How many of the callables reached use the table so.
+             */
+            users: number;
+        };
+        EndpointModule: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+        };
+        EndpointWays: {
+            /** @description Whether the endpoints of this revision were followed at all. */
+            waysKnown: boolean;
+            /** @description Whether this endpoint was followed. */
+            followed: boolean;
+            /** Format: int64 */
+            reached: number;
+            /** Format: int64 */
+            passed: number;
+            cut: boolean;
+            /**
+             * @description The ways as one tree, by `step`. A step comes after its parent, and the start alone has none. Where there is
+             *     a start it is step 0.
+             */
+            steps: components["schemas"]["WayStep"][];
+            /** @description The tables, each once for each access, the nearest first. At most 4,000 are answered: the nearest. */
+            ends: components["schemas"]["WayEnd"][];
+        };
+        WayStep: {
+            /** Format: int32 */
+            step: number;
+            /**
+             * Format: int32
+             * @description The `step` before it. Absent for the start.
+             */
+            parentStep?: number;
+            /**
+             * Format: int32
+             * @description The callable.
+             */
+            elementId: number;
+            /** @description Text from the repository. */
+            name: string;
+            /**
+             * Format: int32
+             * @description The type around the callable. Absent where none is; its file holds it then.
+             */
+            holderId?: number;
+            /** @description Text from the repository. There with `holderId`. */
+            holderName?: string;
+            /** @description The exact kind of the callable, see `listKinds`. */
+            kind: string;
+            /** Format: int32 */
+            fileId: number;
+            /** @description Text from the repository. */
+            filePath: string;
+            /** Format: int32 */
+            line: number;
+            how: components["schemas"]["WayHow"];
+            /** @description This one hop may not be taken. */
+            possible: boolean;
+        };
+        /**
+         * @description How a step is reached from its parent.
+         *
+         *     - `START`: where the way starts, the callable that the endpoint sits in.
+         *     - `CALL`: the parent calls it.
+         *     - `BELOW`: the parent is a method, and this one takes its place in a type below.
+         *     - `INSIDE`: it is declared inside the parent.
+         * @enum {string}
+         */
+        WayHow: "START" | "CALL" | "BELOW" | "INSIDE";
+        WayEnd: {
+            /** Format: int32 */
+            tableId: number;
+            /** @description Text from the repository. */
+            tableName: string;
+            access: components["schemas"]["TableAccess"];
+            /** @description No sure way leads there: a hop, or the use itself, is only possible. */
+            possible: boolean;
+            /** Format: int64 */
+            distance: number;
+            /** Format: int64 */
+            users: number;
+            /**
+             * Format: int32
+             * @description The `step` that uses the table. Absent where the way to it is not kept.
+             */
+            step?: number;
         };
         GroupedFile: {
             /** Format: int32 */
@@ -4251,6 +4520,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TableUses"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getEndpoints: {
+        parameters: {
+            query?: {
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `endpoints` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Endpoints"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getEndpointWays: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndpointWays"];
                 };
             };
             400: components["responses"]["BadRequest"];

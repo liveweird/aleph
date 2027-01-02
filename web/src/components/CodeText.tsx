@@ -3,14 +3,34 @@ import { Code } from "@mantine/core";
 import { escapeOf, INVISIBLE } from "../utils/hiddenText";
 import classes from "../theme.module.css";
 
-/** [text] with what cannot be seen written out, framed so that it is told from the same letters typed there. */
-export function Written({ text }: { text: string }) {
+/** Where a long name may be broken between its words: after a dot or an underscore, and before a capital. */
+const BREAKS = /(?<=[._])|(?<=[\p{Ll}\p{Nd}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u;
+
+/**
+ * [part] with a place to break between its words, which adds no text. Hidden from assistive technology, or a browser
+ * reads the name with a space at each place.
+ */
+const breakable = (part: string) =>
+  part.split(BREAKS).map((word, index) => (
+    <Fragment key={index}>
+      {index > 0 && <wbr aria-hidden="true" />}
+      {word}
+    </Fragment>
+  ));
+
+/**
+ * [text] with what cannot be seen written out, framed so that it is told from the same letters typed there. With
+ * `breaks`, a line too narrow for it is broken between its words before it is broken inside one.
+ */
+export function Written({ text, breaks }: { text: string; breaks?: boolean }) {
   // The matches are at the odd indexes.
   return text.split(INVISIBLE).map((part, index) =>
     index % 2 === 1 ? (
       <span key={index} className={classes.folderEscape}>
         {escapeOf(part)}
       </span>
+    ) : breaks ? (
+      <Fragment key={index}>{breakable(part)}</Fragment>
     ) : (
       part
     ),
@@ -18,10 +38,10 @@ export function Written({ text }: { text: string }) {
 }
 
 /** A name from the code: text, isolated from the words around it. */
-export default function CodeText({ text }: { text: string }) {
+export default function CodeText({ text, breaks }: { text: string; breaks?: boolean }) {
   return (
     <bdi className={classes.codeText}>
-      <Written text={text} />
+      <Written text={text} breaks={breaks} />
     </bdi>
   );
 }

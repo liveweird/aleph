@@ -1,15 +1,21 @@
 // Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA. And that a name
 // which is a link looks like one, which only a browser can say: the style sheet draws the line under it.
-import { hubRepository, sharedRepository, tablesRepository } from "../contract/support.mjs";
+import { endpointsRepository, hubRepository, sharedRepository, tablesRepository } from "../contract/support.mjs";
 import { accountMenu, closeDialog, dialog, expect, expectScheme, fillSignIn, findUser, newUser, rowAction, scan, test, unique } from "./helpers";
 
 let shared: { id: number };
 let shop: { id: number };
 let tableless: { id: number };
+let served: { id: number };
 
 test.beforeAll(async () => {
   test.setTimeout(90_000);
-  [shared, shop, tableless] = await Promise.all([sharedRepository(), tablesRepository(), hubRepository()]);
+  [shared, shop, tableless, served] = await Promise.all([
+    sharedRepository(),
+    tablesRepository(),
+    hubRepository(),
+    endpointsRepository(),
+  ]);
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -103,6 +109,31 @@ for (const scheme of ["light", "dark"] as const) {
     await page.goto(`/repositories/${tableless.id}/tables`);
     await expect(page.getByText(/^No table was found in the code\./)).toBeVisible();
     await scan(page, "a repository without tables");
+  });
+
+  test(`the page of the endpoints passes axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
+    test.slow(); // three scans
+    const page = await newDevice({ colorScheme: scheme, storageState: adminState });
+
+    await page.goto(`/repositories/${served.id}/endpoints`);
+    await expectScheme(page, scheme);
+    // An endpoint with a possible way, and the same as a table.
+    await page.getByRole("button", { name: "GET /orders/latest: can possibly read 2 tables", exact: true }).click();
+    await expect(page.getByRole("list", { name: "The way from GET /orders/latest" })).toBeVisible();
+    await page.getByRole("button", { name: "The same as a table" }).click();
+    await expect(page.getByRole("table", { name: "Endpoints and the tables they lead to" })).toBeVisible();
+    await scan(page, "the endpoints by path, one chosen");
+
+    await page.getByRole("radiogroup", { name: "Picture" }).getByText("By table", { exact: true }).click();
+    const matrix = page.getByRole("table", { name: /^Which endpoints lead to each table\./ });
+    await matrix.getByRole("link", { name: "users", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Can be written by 1 endpoint" })).toBeVisible();
+    await scan(page, "the endpoints by table, one chosen");
+
+    // `hub` has no table, and no endpoint either.
+    await page.goto(`/repositories/${tableless.id}/endpoints`);
+    await expect(page.getByText(/^No endpoint was found in the code\./)).toBeVisible();
+    await scan(page, "a repository without endpoints");
   });
 
   test(`the dialogs and menus pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
