@@ -68,6 +68,12 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     }
   });
 
+  // A frame and no fill, on the ground a cell has (components/Endpoints.module.css).
+  it("the frame of the chosen endpoint stands out against a cell", () => {
+    const pair = [resolved("var(--aleph-accent-ink)"), resolved("var(--mantine-color-body)")] as const;
+    expect(contrast(...pair), `${pair[0]} on ${pair[1]}`).toBeGreaterThanOrEqual(3);
+  });
+
   it("what is written on every shade of the code map is readable", () => {
     for (const shade of [0, 1, 2, 3, 4, 5]) {
       expectReadable(scheme, `var(--aleph-map-ink-${shade})`, `var(--aleph-map-${shade})`);

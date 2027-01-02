@@ -1,0 +1,581 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { Route, Routes, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import type { Endpoints } from "../api/endpoints";
+import type { Revision } from "../api/revisions";
+import i18n from "../i18n";
+import { endpoint, endpointsOf, lead, SHOP_ENDPOINTS, USERS } from "../test/endpoints";
+import { currentRevision, elementDetail, indexJob, kindList, repositoryResponse, revisionResponse } from "../test/fixtures";
+import { jsonResponse, mockFetch } from "../test/http";
+import { act, fireEvent, renderWithProviders, screen, waitFor, within } from "../test/render";
+import { signInAsUser } from "../test/session";
+import RepositoryEndpoints from "./RepositoryEndpoints";
+
+const endpointKind = (plugin: string) => ({
+  kind: `${plugin}.endpoint`,
+  plugin,
+  label: "endpoint",
+  category: "CALLABLE" as const,
+  external: false,
+  table: false,
+  endpoint: true,
+});
+const KINDS = { ...kindList, elementKinds: [...kindList.elementKinds, endpointKind("jakarta"), endpointKind("ktor")] };
+
+function stubApi({
+  endpoints = SHOP_ENDPOINTS,
+  revision = {},
+}: { endpoints?: Endpoints | Response; revision?: Partial<Revision> } = {}) {
+  const answer = (body: unknown) => () => (body instanceof Response ? body.clone() : jsonResponse(200, body));
+  const api = mockFetch([
+    {
+      match: "/api/v1/repositories/3",
+      respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob() })),
+    },
+    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse(revision)) },
+    { match: "/api/v1/kinds", respond: answer(KINDS) },
+    { match: /\/revisions\/5\/endpoints(\?|$)/, respond: answer(endpoints) },
+    {
+      match: /\/api\/v1\/revisions\/5\/elements\/\d+$/,
+      respond: () => jsonResponse(200, elementDetail({ id: USERS, name: "users", kind: "exposed.table", category: "VALUE" })),
+    },
+    {
+      match: /\/elements\/\d+\/dependencies\?/,
+      respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }),
+    },
+  ]);
+  vi.stubGlobal("fetch", api);
+  return api;
+}
+
+const asked = (api: ReturnType<typeof stubApi>) =>
+  api.mock.calls.map(([url]) => url).filter((url) => url.includes("/endpoints"));
+
+function Address() {
+  const how = useNavigationType();
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="address" data-how={how}>
+        {useLocation().search}
+      </output>
+      <button type="button" onClick={() => navigate(-1)}>
+        back
+      </button>
+    </>
+  );
+}
+
+function renderPage(search = "") {
+  return renderWithProviders(
+    <>
+      <Routes>
+        <Route path="/repositories/:id/endpoints" element={<RepositoryEndpoints />} />
+      </Routes>
+      <Address />
+    </>,
+    { route: `/repositories/3/endpoints${search}` },
+  );
+}
+
+const address = () => screen.getByTestId("address").textContent ?? "";
+const tree = () => screen.findByRole("treegrid", { name: /^Endpoints by path and method/ });
+const panel = () => screen.getByRole("complementary", { name: "The chosen endpoint" });
+const sentences = () => within(screen.getByRole("list", { name: "What stands out" })).getAllByRole("listitem").map((item) => item.textContent);
+const names = (grid: HTMLElement) => within(grid).getAllByRole("rowheader").map((head) => head.textContent);
+const marks = (button: Element) =>
+  [...button.querySelectorAll("svg [data-access]")].map(
+    (mark) => `${mark.getAttribute("data-access")}${mark.hasAttribute("data-hollow") ? " hollow" : ""}`,
+  );
+const cell = (name: string | RegExp) => screen.getByRole("button", { name });
+/** The name of a row that opens. This DOM sets its inline parts apart, so what is between them is not held to. */
+const opener = (grid: HTMLElement, part: string) => within(grid).getByRole("button", { name: new RegExp(`^/\\s*${part}`) });
+
+beforeEach(() => signInAsUser());
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  await i18n.changeLanguage("en");
+});
+
+describe("the tree of paths", () => {
+  test("starts closed, sums what is below a closed row, and opens it on a press", async () => {
+    const api = stubApi();
+    renderPage();
+    const grid = await tree();
+
+    expect(asked(api)).toEqual(["/api/v1/revisions/5/endpoints?test=false"]);
+    await waitFor(() => expect(address()).toBe("?revision=5"));
+    expect(names(grid)).toEqual(["/health", "/users5, 5 endpoints", "/… (a part Aleph could not read)"]);
+    expect(within(grid).getAllByRole("columnheader").map((head) => head.textContent)).toEqual([
+      "8 endpoints",
+      "GET",
+      "POST",
+      "DELETE",
+      "any method",
+    ]);
+
+    const below = cell("GET /users and below, 3 endpoints: can write 1 table; can read 2 tables");
+    expect(marks(below)).toEqual(["READS", "WRITES"]);
+    expect(below).toHaveTextContent("3");
+    expect(below).not.toHaveAttribute("aria-pressed");
+    expect(marks(cell("ANY /…: can possibly read 1 table"))).toEqual(["READS hollow"]);
+    const twice = cell("GET /health, 2 endpoints here: Aleph found no table");
+    expect(twice).toHaveTextContent("×2");
+    expect(twice.querySelector("[data-none]")).not.toBeNull();
+
+    await userEvent.click(below);
+    // `/{id}` is alone at its level, so it is open as soon as it is on show.
+    expect(names(grid)).toEqual(["/health", "/users", "/{id}", "/orders", "/… (a part Aleph could not read)"]);
+    const row = opener(grid, "users").closest("tr")!;
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(row).toHaveAttribute("aria-level", "1");
+    // Its own cells now, which choose.
+    expect(cell("GET /users: can write 1 table; can read 1 table")).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(screen.getByRole("button", { name: "Close all" }));
+    expect(names(grid)).toHaveLength(3);
+    // Closed by hand, a row stays closed when the one above it is opened, and sums what is below it.
+    await userEvent.click(opener(grid, "users"));
+    expect(names(grid)).toContain("/{id}3, 3 endpoints");
+    await userEvent.click(screen.getByRole("button", { name: "Open all" }));
+    expect(names(grid)).toHaveLength(5);
+    await userEvent.click(opener(grid, "users"));
+    expect(names(grid)).toHaveLength(3);
+  });
+
+  test("says what stands out, with links to the endpoints", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+
+    expect(sentences()).toEqual([
+      "Endpoints that can lead to a table: 6 of 8. For the others Aleph found no table.",
+      "GET endpoints that can write a table: 1 of 5, for example GET /users. Show only these",
+      "DELETE /users/{id} can write the most tables that Aleph found: 2.",
+      "No endpoint outside test code is seen to lead to audit_log.",
+      "Methods and paths declared more than once in one module: 1, for example GET /health.",
+    ]);
+    const list = screen.getByRole("list", { name: "What stands out" });
+    expect(within(list).getByRole("link", { name: "audit_log" })).toHaveAttribute("href", "/repositories/3/element?revision=5&id=73");
+    // A press on an endpoint chooses it, opens the rows over it and brings it into view.
+    const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    await userEvent.click(within(list).getByRole("link", { name: "DELETE /users/{id}" }));
+    expect(address()).toBe("?revision=5&endpoint=4");
+    expect(cell("DELETE /users/{id}: can write 2 tables")).toHaveAttribute("aria-pressed", "true");
+    expect(scrolled).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    // The rows stay open as the next is chosen, and open again when it is asked for anew.
+    await userEvent.click(opener(await tree(), "users"));
+    expect(screen.queryByRole("button", { name: /^DELETE \/users\/\{id\}:/ })).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("link", { name: "DELETE /users/{id}" }));
+    expect(cell("DELETE /users/{id}: can write 2 tables")).toHaveAttribute("aria-pressed", "true");
+    scrolled.mockRestore();
+  });
+
+  test("chooses an endpoint without a step in the history, and says what it leads to", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+    expect(panel()).toHaveTextContent("No endpoint chosen");
+
+    await userEvent.click(cell("ANY /…: can possibly read 1 table"));
+    expect(screen.getByTestId("address")).toHaveAttribute("data-how", "REPLACE");
+    expect(address()).toBe("?revision=5&endpoint=8");
+    expect(screen.getByText("Chosen endpoint: ANY /…")).toHaveAttribute("role", "status");
+    const side = panel();
+    expect(within(side).getByRole("link", { name: "ANY /…" })).toHaveAttribute("href", "/repositories/3/element?revision=5&id=8");
+    expect(side).toHaveTextContent("Routes.kt:60-62");
+    expect(side).toHaveTextContent("Registered in routes. From the start, only what is written on its lines 60–62 is followed.");
+    expect(side).toHaveTextContent("Can possibly read 1 table.");
+    expect(within(side).getByRole("heading", { name: "Can read" })).toBeInTheDocument();
+    expect(within(side).queryByRole("heading", { name: "Can write" })).not.toBeInTheDocument();
+    expect(marks(side)).toEqual(["READS hollow"]);
+    expect(side).toHaveTextContent("can read userspossible");
+    // One module: none is named.
+    expect(side).not.toHaveTextContent("Module");
+    await userEvent.click(within(side).getByRole("link", { name: "users" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  test("tells both of the endpoints that share a cell", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+    await userEvent.click(cell(/^GET \/health/));
+
+    const side = panel();
+    expect(within(side).getAllByRole("link", { name: "GET /health" })).toHaveLength(2);
+    expect(side).toHaveTextContent("Served by ShopResource.handle6.");
+    expect(side).toHaveTextContent("Served by ShopResource.handle7.");
+    expect(side).toHaveTextContent("Aleph found no table.");
+    expect(side).toHaveTextContent("Types and files that it was seen to pass: 2.");
+  });
+
+  test("tells three of many at one method and path and names the rest, each of which can be chosen", async () => {
+    const endpoints = [1, 2, 3, 4].map((id) => endpoint(id, "GET", "/a", { passed: 0, line: id }));
+    stubApi({ endpoints: endpointsOf(endpoints) });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+
+    const side = panel();
+    expect(within(side).getAllByRole("heading", { level: 3 })).toHaveLength(3);
+    expect(side).toHaveTextContent("Also of this method and path:");
+    expect(side).not.toHaveTextContent("seen to pass");
+    await userEvent.click(within(side).getAllByRole("link", { name: "GET /a" })[3]);
+    expect(address()).toBe("?revision=5&endpoint=4");
+    expect(within(panel()).getAllByRole("heading", { level: 3 })[0].parentElement).toHaveTextContent("ShopResource.java:4");
+  });
+
+  test("is one stop for the Tab key, and the arrow keys move between names and marks", async () => {
+    stubApi();
+    renderPage();
+    const grid = await tree();
+    const stops = () => [...grid.querySelectorAll<HTMLElement>("[data-place]")].filter((place) => place.tabIndex === 0);
+    expect(stops()).toEqual([cell("GET /health, 2 endpoints here: Aleph found no table")]);
+
+    const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    act(() => stops()[0].focus());
+    await userEvent.keyboard("{ArrowDown}");
+    expect(cell(/^GET \/users and below/)).toHaveFocus();
+    expect(stops()).toEqual([document.activeElement]);
+    expect(scrolled).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(opener(grid, "users")).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(names(grid)).toContain("/{id}");
+    await userEvent.keyboard("{ArrowRight}{Enter}");
+    expect(address()).toContain("endpoint=1");
+    await userEvent.keyboard("{Control>}{ArrowDown}{/Control}{ArrowUp}{ArrowUp}{ArrowUp}");
+    // Up from a mark goes to the marks of its column, and no further than the last of them.
+    expect(cell(/^GET \/health/)).toHaveFocus();
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    scrolled.mockRestore();
+  });
+
+  test("shows each module under its name, the largest first", async () => {
+    const endpoints = [
+      endpoint(1, "GET", "/a", { moduleId: 2 }),
+      endpoint(2, "GET", "/a", { moduleId: 1 }),
+      endpoint(3, "POST", "/b", { moduleId: 1 }),
+      endpoint(4, "GET", "/c", { moduleId: undefined }),
+    ];
+    const modules = [
+      { id: 1, name: "web" },
+      { id: 2, name: "api" },
+    ];
+    stubApi({ endpoints: endpointsOf(endpoints, { modules }) });
+    renderPage();
+    const grid = await tree();
+
+    expect(names(grid)).toEqual(["web2 endpoints", "/a", "/b", "no module1 endpoint", "/c", "api1 endpoint", "/a"]);
+    expect(within(grid).getByRole("link", { name: "web" })).toHaveAttribute("href", "/repositories/3/element?revision=5&id=1");
+    await userEvent.click(within(grid).getByRole("link", { name: "api" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  test("tells the module of the chosen endpoint where there are several", async () => {
+    const endpoints = [endpoint(1, "GET", "/a", { moduleId: 2 }), endpoint(2, "GET", "/b", { moduleId: 1 })];
+    const modules = [
+      { id: 1, name: "web" },
+      { id: 2, name: "api" },
+    ];
+    stubApi({ endpoints: endpointsOf(endpoints, { modules }) });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+
+    expect(panel()).toHaveTextContent("Module api");
+    await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
+    const list = screen.getByRole("table", { name: "Endpoints and the tables they lead to" });
+    expect(within(list).getByRole("columnheader", { name: "Module" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "web" })).toBeInTheDocument();
+  });
+
+  test("draws no cell again but those of the rows that the choice changes", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+    const before = cell(/^ANY \/…/);
+    await userEvent.click(cell(/^GET \/health/));
+    expect(cell(/^ANY \/…/)).toBe(before);
+    expect(cell(/^GET \/health/)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("says the same as a table, closed until asked for", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+    await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
+    const list = screen.getByRole("table", { name: "Endpoints and the tables they lead to" });
+    const cells = (name: string) =>
+      within(within(list).getAllByRole("rowheader", { name })[0].closest("tr")!).getAllByRole("cell").map((one) => one.textContent);
+
+    expect(cells("GET /users/{id}")).toEqual(["ShopResource.handle3", "src/ShopResource.java:13", "none found", "users, orders (possible)"]);
+    expect(cells("GET /health")).toEqual(["ShopResource.handle6", "src/ShopResource.java:40", "none found", "none found"]);
+    // A press on an endpoint chooses it in the tree.
+    await userEvent.click(within(list).getByRole("link", { name: "GET /users/{id}/orders" }));
+    expect(address()).toContain("endpoint=5");
+    await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
+    expect(screen.queryByRole("table", { name: "Endpoints and the tables they lead to" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the filters", () => {
+  test("opens what a part of a path matches, as one step of the history", async () => {
+    stubApi();
+    renderPage();
+    const grid = await tree();
+
+    await userEvent.click(screen.getByRole("textbox", { name: "Part of a path" }));
+    await userEvent.paste("orders");
+    expect(screen.getByTestId("address")).toHaveAttribute("data-how", "PUSH");
+    expect(address()).toBe("?revision=5&q=orders");
+    expect(names(await tree())).toEqual(["/users/{id}/orders"]);
+    await userEvent.type(screen.getByRole("textbox", { name: "Part of a path" }), "x");
+    expect(screen.getByTestId("address")).toHaveAttribute("data-how", "REPLACE");
+    expect(screen.getByRole("textbox", { name: "Part of a path" })).toHaveValue("ordersx");
+    expect(screen.getByText("No endpoint matches these filters.", { exact: false })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "back" }));
+    expect(screen.getByRole("textbox", { name: "Part of a path" })).toHaveValue("");
+    expect(names(await tree())).toHaveLength(3);
+    expect(grid).toBeDefined();
+  });
+
+  test("shows only the GET that can write, and everything again", async () => {
+    stubApi();
+    renderPage();
+    await tree();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show only these" }));
+    expect(screen.getByTestId("address")).toHaveAttribute("data-how", "PUSH");
+    expect(address()).toBe("?revision=5&write=on");
+    expect(screen.getByRole("switch", { name: "Only GET that can write" })).toBeChecked();
+    expect(names(await tree())).toEqual(["/users"]);
+    // Every row is open while a filter holds, so there is nothing to open or close.
+    expect(screen.queryByRole("button", { name: "Open all" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Only GET that can write" }));
+    expect(address()).toBe("?revision=5");
+    await userEvent.click(screen.getByRole("switch", { name: "Only GET that can write" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop showing only these" }));
+    expect(address()).toBe("?revision=5");
+    // "These" are all of them, whatever part of a path was asked for.
+    await userEvent.click(screen.getByRole("textbox", { name: "Part of a path" }));
+    await userEvent.paste("orders");
+    await userEvent.click(screen.getByRole("button", { name: "Show only these" }));
+    expect(address()).toBe("?revision=5&write=on");
+    await userEvent.click(screen.getByRole("switch", { name: "Only GET that can write" }));
+
+    // An endpoint the filters hide is shown with them dropped.
+    await userEvent.click(screen.getByRole("switch", { name: "Only GET that can write" }));
+    await userEvent.click(within(screen.getByRole("list", { name: "What stands out" })).getByRole("link", { name: "DELETE /users/{id}" }));
+    expect(address()).toBe("?revision=5&endpoint=4");
+  });
+
+  test("offers everything back where the filters leave no endpoint", async () => {
+    stubApi();
+    renderPage("?revision=5&q=nothing&write=on");
+
+    expect(await screen.findByText("No endpoint matches these filters.", { exact: false })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear the filters" }));
+    expect(await tree()).toBeInTheDocument();
+    expect(address()).toBe("?revision=5");
+  });
+
+  test("counts tests when asked, remembers it, and shows the old answer with its own words meanwhile", async () => {
+    const api = stubApi();
+    let answer!: () => void;
+    const held = new Promise<Response>((resolve) => {
+      answer = () => resolve(jsonResponse(200, SHOP_ENDPOINTS));
+    });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url === "/api/v1/revisions/5/endpoints" ? held : api(url, init),
+    );
+    renderPage();
+    await tree();
+    await userEvent.click(screen.getByRole("switch", { name: "Count tests too" }));
+
+    expect(localStorage.getItem("aleph.viewSettings.endpoints.tests")).toBe("true");
+    expect(sentences()).toContain("No endpoint outside test code is seen to lead to audit_log.");
+    await act(async () => answer());
+    await waitFor(() => expect(sentences()).toContain("No endpoint is seen to lead to audit_log."));
+  });
+});
+
+describe("what is not known", () => {
+  test("says to index again where the endpoints were not followed, and draws nothing", async () => {
+    const unknown = SHOP_ENDPOINTS.endpoints.map((one) => ({ ...one, followed: false }));
+    stubApi({ endpoints: { ...SHOP_ENDPOINTS, waysKnown: false, endpoints: unknown, leads: [] } });
+    renderPage();
+
+    expect(await screen.findByText(/^The endpoints of this index were not followed to their tables/)).toBeInTheDocument();
+    expect(screen.queryByRole("treegrid")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Count tests too" })).toBeInTheDocument();
+  });
+
+  test("keeps apart what was not followed, what was followed in part, and what leads to no table", async () => {
+    const endpoints = [
+      endpoint(1, "GET", "/a/x"),
+      endpoint(2, "GET", "/a/y", { followed: false }),
+      endpoint(3, "GET", "/b", { cut: true, reached: 20_000 }),
+      endpoint(4, "POST", "/b", { cut: true, reached: 20_000, passed: 40 }),
+      endpoint(5, "GET", "/c", { followed: false }),
+      endpoint(6, "GET", "/d"),
+    ];
+    stubApi({ endpoints: endpointsOf(endpoints, { leads: [lead(1, USERS, "READS"), lead(3, USERS, "WRITES", true)] }) });
+    renderPage();
+    const grid = await tree();
+
+    const some = cell("GET /a and below, 2 endpoints: can read 1 table; not followed among them: 1");
+    expect(some).toHaveTextContent("?2");
+    const part = cell("GET /b: can possibly write 1 table; Aleph stopped early, so there can be more tables");
+    expect(part).toHaveTextContent("+");
+    const empty = cell("POST /b: Aleph found no table; Aleph stopped early, so there can be more tables");
+    expect(empty.querySelector("[data-none]")).toBeNull();
+    const unfollowed = cell("GET /c: not followed, so the tables are not known");
+    expect(unfollowed).toHaveTextContent("?");
+    expect(unfollowed.querySelector("[data-none]")).toBeNull();
+    expect(cell("GET /d: Aleph found no table").querySelector("[data-none]")).not.toBeNull();
+    expect(screen.getByRole("list", { name: "What the marks mean" })).toHaveTextContent("not followed");
+    expect(screen.getByRole("list", { name: "What the marks mean" })).toHaveTextContent("Aleph stopped early, there can be more");
+
+    expect(sentences()).toEqual([
+      "Followed endpoints that can lead to a table: 2 of 4. For the others Aleph found no table.",
+      "GET endpoints that possibly write a table, none of them surely: 1 of 3, for example GET /b. Show only these",
+      "Endpoints that Aleph did not follow: 2. It reached a limit for the whole index first, so nothing is known of what they lead to.",
+      "Endpoints that Aleph followed only up to its limit: 2. They can lead to more tables than are shown.",
+    ]);
+
+    await userEvent.click(cell(/^GET \/c:/));
+    expect(panel()).toHaveTextContent("Aleph did not follow this endpoint: it reached a limit for the whole index first.");
+    expect(panel()).not.toHaveTextContent("Aleph found no table");
+    await userEvent.click(cell(/^POST \/b:/));
+    expect(panel()).toHaveTextContent("Aleph found no table.Aleph stopped after following 20,000 functions, so there can be more tables.");
+    expect(panel()).toHaveTextContent("Types and files that it was seen to pass: 40.");
+
+    await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
+    const list = screen.getByRole("table", { name: "Endpoints and the tables they lead to" });
+    expect(within(list).getAllByRole("cell", { name: "not followed" })).toHaveLength(4);
+    expect(within(list).getAllByRole("cell", { name: "(there can be more)" })).toHaveLength(3);
+    expect(grid).toBeDefined();
+  });
+
+  test("says that nothing was followed without naming numbers of it", async () => {
+    stubApi({ endpoints: endpointsOf([endpoint(1, "GET", "/a", { followed: false })]) });
+    renderPage();
+    await tree();
+
+    expect(sentences()).toEqual([expect.stringMatching(/^Endpoints that Aleph did not follow: 1\./)]);
+  });
+
+  test("says so where the code has no table, and shows what endpoints pass instead", async () => {
+    const data = endpointsOf([endpoint(1, "GET", "/a"), endpoint(2, "GET", "/b", { cut: true })], { tables: [] });
+    stubApi({ endpoints: data });
+    renderPage();
+    await tree();
+
+    expect(sentences()).toEqual([
+      "Aleph found no table outside test code. For an endpoint, the page shows the types and files it passes instead.",
+    ]);
+    expect(screen.queryByRole("switch", { name: "Only GET that can write" })).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "What the marks mean" })).not.toHaveTextContent("reads");
+    expect(screen.queryByText(/^A mark sums up/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Count tests too" }));
+    await waitFor(() => expect(sentences()[0]).toMatch(/^Aleph found no table in the code\./));
+  });
+
+  test("says of GET endpoints without a write only that none was found, and counts the rest of a long list", async () => {
+    const tables = Array.from({ length: 12 }, (_, index) => ({ id: 100 + index, name: `t${index}`, holderName: "T", test: false }));
+    const data = endpointsOf([endpoint(1, "GET", "/a"), endpoint(2, "PUT", "/b"), endpoint(3, "PATCH", "/c")], {
+      tables,
+      leads: [lead(2, 100, "WRITES"), lead(3, 100, "WRITES"), lead(2, 101, "WRITES", true)],
+    });
+    stubApi({ endpoints: data });
+    renderPage();
+    await tree();
+
+    expect(sentences()).toEqual([
+      "Endpoints that can lead to a table: 2 of 3. For the others Aleph found no table.",
+      "Followed GET endpoints: 1. Aleph found no write behind any of them.",
+      "PUT /b and others (1) can write the most tables that Aleph found, each 1.",
+      expect.stringMatching(/^No endpoint outside test code is seen to lead to t2, .*t11\.$/),
+    ]);
+  });
+
+  test("says what is possible beside what is sure", async () => {
+    const data = endpointsOf([endpoint(1, "GET", "/a"), endpoint(2, "GET", "/b")], {
+      leads: [lead(1, USERS, "WRITES"), lead(1, 72, "WRITES", true), lead(2, USERS, "WRITES", true)],
+    });
+    stubApi({ endpoints: data });
+    renderPage();
+    await tree();
+
+    expect(sentences()).toContain("GET endpoints that can write a table: 1 of 2, for example GET /a. Possibly 1 more. Show only these");
+    expect(sentences()).toContain("GET /a can write the most tables that Aleph found: 1. Possibly 1 more.");
+    expect(cell("GET /a: can write 1 table, possibly 1 more")).toBeInTheDocument();
+  });
+
+  test("says what was left out of a cut answer, and what was not read", async () => {
+    stubApi({
+      endpoints: { ...SHOP_ENDPOINTS, totalEndpoints: 3000, truncated: true },
+      revision: { files: { indexed: 1, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 2 } },
+    });
+    renderPage("?revision=5&endpoint=99");
+    await tree();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Only the first 8 of 3,000 endpoints are listed. What is said below is about them. Dependencies are missing from indexed files whose references were not read: 2.",
+    );
+    expect(sentences().join()).not.toMatch(/seen to lead/);
+    expect(panel()).toHaveTextContent("The endpoint in the address is not listed here");
+  });
+
+  test("says that only some tables are listed", async () => {
+    stubApi({ endpoints: { ...SHOP_ENDPOINTS, truncated: true } });
+    renderPage();
+    await tree();
+    expect(screen.getByRole("alert")).toHaveTextContent("Only 3 tables are listed: there are more.");
+  });
+
+  test("names the plugins that find endpoints where there is none", async () => {
+    stubApi({ endpoints: endpointsOf([]) });
+    renderPage();
+
+    expect(
+      await screen.findByText(
+        "No endpoint was found in the code. Endpoints are found by these plugins: jakarta, ktor. Routes of other frameworks are not read. Endpoints in test code are not counted.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Count tests too" }));
+    expect(await screen.findByText(/frameworks are not read\.$/)).toBeInTheDocument();
+  });
+
+  test("says that it could not be loaded", async () => {
+    stubApi({ endpoints: jsonResponse(500, {}) });
+    renderPage();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Count tests too" })).toBeInTheDocument();
+  });
+
+  test("drops the choice of another index and says so", async () => {
+    stubApi();
+    renderPage("?revision=4&endpoint=1&q=users");
+
+    expect(await screen.findByText(/A newer index replaced/)).toBeInTheDocument();
+    await waitFor(() => expect(address()).toBe("?revision=5&q=users"));
+    await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(/A newer index replaced/)).not.toBeInTheDocument();
+  });
+});
+
+test("speaks Polish", async () => {
+  await i18n.changeLanguage("pl");
+  stubApi();
+  renderPage("?revision=5&endpoint=1");
+
+  expect(await screen.findByRole("treegrid", { name: /^Endpointy według ścieżki i metody/ })).toBeInTheDocument();
+  expect(cell("GET /users: może zapisać 1 tabelę; może odczytać 1 tabelę")).toHaveAttribute("aria-pressed", "true");
+  expect(cell("GET /health, tutaj 2 endpointy: Aleph nie znalazł tabeli")).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Co się wyróżnia" })).toHaveTextContent("Endpointy, które mogą prowadzić do tabeli: 6 z 8.");
+  expect(screen.getByRole("complementary", { name: "Wybrany endpoint" })).toHaveTextContent("Może zapisać 1 tabelę; może odczytać 1 tabelę.");
+});

@@ -25,6 +25,7 @@ const RepositoryDetails = lazy(() => import("./pages/RepositoryDetails"));
 const RepositoryCoChanges = lazy(() => import("./pages/RepositoryCoChanges"));
 const RepositoryElement = lazy(() => import("./pages/RepositoryElement"));
 const RepositoryElements = lazy(() => import("./pages/RepositoryElements"));
+const RepositoryEndpoints = lazy(() => import("./pages/RepositoryEndpoints"));
 const RepositoryFiles = lazy(() => import("./pages/RepositoryFiles"));
 const RepositoryMap = lazy(() => import("./pages/RepositoryMap"));
 const RepositoryReach = lazy(() => import("./pages/RepositoryReach"));
@@ -165,6 +166,7 @@ export default function App() {
               <Route path="repositories/:id/map/reach" element={<RepositoryReach />} />
               <Route path="repositories/:id/graph" element={<RepositoryGraph />} />
               <Route path="repositories/:id/tables" element={<RepositoryTables />} />
+              <Route path="repositories/:id/endpoints" element={<RepositoryEndpoints />} />
               <Route path="users" element={<Users />} />
               <Route path="users/new" element={<CreateUser />} />
               <Route path="users/:id/edit" element={<EditUser />} />

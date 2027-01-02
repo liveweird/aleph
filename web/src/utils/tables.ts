@@ -129,7 +129,7 @@ export function filterGroups(
 }
 
 /** By id, what tells a table from another of its name: what it is written in. Absent where the name says enough. */
-export function holdersOf(tables: readonly TableSummary[]): Map<number, string> {
+export function holdersOf(tables: readonly Pick<TableSummary, "id" | "name" | "holderName">[]): Map<number, string> {
   const times = new Map<string, number>();
   for (const table of tables) times.set(table.name, (times.get(table.name) ?? 0) + 1);
   return new Map(tables.filter((table) => times.get(table.name)! > 1).map((table) => [table.id, table.holderName]));
