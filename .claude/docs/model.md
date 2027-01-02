@@ -403,7 +403,7 @@ read and which it can write, with the shortest way to each.
   all. Nearest is by the shorter way of the two, and at one distance the certain one comes first.
 - **Bounds.** No bound on the depth: in GeoPulse the farthest nearest table is 20 calls away, and a bound of 12 lost
   137 of its 1,775 ends (measured with SQL before this was built). One endpoint is followed through 20,000 callables, all
-  endpoints of a revision through 5,000,000 units of work (a callable walked, a hop or a use gone through,
+  endpoints of a revision through 20,000,000 units of work (a callable walked, a hop or a use gone through,
   `indexing.md`), no more than 5,000 endpoints are followed, and 600 steps are kept for one. What is left out is counted
   (`persistence.md`, `WAYS_CUT`), and an endpoint that was not followed has no row rather than an empty one.
 

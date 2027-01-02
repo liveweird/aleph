@@ -65,12 +65,21 @@ Last, each endpoint is followed to the tables its code can reach (`model.md`, "F
 over and use are read a page at a time and held while the endpoints are followed, one after another. A revision with no
 endpoint reads none of them. A refused row or a statement that takes too long leaves the revision without the ways, and
 from its third attempt on a job leaves them out, as for the groups. The log says `ways=done|not_done ways_ms=`, and with
-endpoints their number, `way_work=` of the 5,000,000 a revision may take, and `ways_cut=`. A unit of that work is a
+endpoints their number, `way_work=` of the 20,000,000 a revision may take, and `ways_cut=`. A unit of that work is a
 callable walked, a hop or a use gone through, or one thing looked at below a type or on a line. In a release build
-5,000,000 units took 0.1 to 2 s on three made-up graphs (100,000 callables calling two others each, near or far, and
+20,000,000 units took 0.5 to 7 s on three made-up graphs (100,000 callables calling two others each, near or far, and
 1,000 that all call each other; 2027-01-02, a loaded machine).
 
-Time and memory of this step on GeoPulse, Conductor and Flow: to be measured.
+On real projects, on the same day and the same loaded machine:
+
+| | Elements | Endpoints | `way_work` | Time of the step |
+|---|---|---|---|---|
+| Conductor | 51,438 | 198 | 722,101 | 2.8 s |
+| GeoPulse | 37,849 | 366 | 159,775 | 1.4 s |
+| Flow | 34,370 | 118 | 35,185 | 0.8 s |
+
+The whole worker held at most 178 MB while it indexed ten such projects one after another. A repository of a million
+elements was not tried. The bound is 28 times what Conductor takes, so a repository many times larger still fits.
 
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
