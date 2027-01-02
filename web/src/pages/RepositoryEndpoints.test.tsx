@@ -1,10 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation, useNavigate, useNavigationType } from "react-router-dom";
-import type { Endpoints } from "../api/endpoints";
+import type { Endpoints, EndpointWays } from "../api/endpoints";
 import type { Revision } from "../api/revisions";
 import i18n from "../i18n";
-import { endpoint, endpointsOf, lead, SHOP_ENDPOINTS, USERS } from "../test/endpoints";
+import {
+  endpoint,
+  endpointsOf,
+  lead,
+  SHOP_ENDPOINTS,
+  SHOP_WAYS,
+  USERS,
+  wayEnd,
+  waysAnswer,
+  wayStep,
+} from "../test/endpoints";
 import { currentRevision, elementDetail, indexJob, kindList, repositoryResponse, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, fireEvent, renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -24,8 +34,9 @@ const KINDS = { ...kindList, elementKinds: [...kindList.elementKinds, endpointKi
 
 function stubApi({
   endpoints = SHOP_ENDPOINTS,
+  ways = waysAnswer(),
   revision = {},
-}: { endpoints?: Endpoints | Response; revision?: Partial<Revision> } = {}) {
+}: { endpoints?: Endpoints | Response; ways?: EndpointWays | Response; revision?: Partial<Revision> } = {}) {
   const answer = (body: unknown) => () => (body instanceof Response ? body.clone() : jsonResponse(200, body));
   const api = mockFetch([
     {
@@ -35,6 +46,7 @@ function stubApi({
     { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse(revision)) },
     { match: "/api/v1/kinds", respond: answer(KINDS) },
     { match: /\/revisions\/5\/endpoints(\?|$)/, respond: answer(endpoints) },
+    { match: /\/revisions\/5\/elements\/\d+\/ways$/, respond: answer(ways) },
     {
       match: /\/api\/v1\/revisions\/5\/elements\/\d+$/,
       respond: () => jsonResponse(200, elementDetail({ id: USERS, name: "users", kind: "exposed.table", category: "VALUE" })),
@@ -187,10 +199,9 @@ describe("the tree of paths", () => {
     expect(side).toHaveTextContent("Routes.kt:60-62");
     expect(side).toHaveTextContent("Registered in routes. From the start, only what is written on its lines 60–62 is followed.");
     expect(side).toHaveTextContent("Can possibly read 1 table.");
-    expect(within(side).getByRole("heading", { name: "Can read" })).toBeInTheDocument();
-    expect(within(side).queryByRole("heading", { name: "Can write" })).not.toBeInTheDocument();
+    // No way is kept for the table here, so it is named apart.
+    await waitFor(() => expect(side).toHaveTextContent("No way is shown to:can read userspossible"));
     expect(marks(side)).toEqual(["READS hollow"]);
-    expect(side).toHaveTextContent("can read userspossible");
     // One module: none is named.
     expect(side).not.toHaveTextContent("Module");
     await userEvent.click(within(side).getByRole("link", { name: "users" }));
@@ -316,6 +327,109 @@ describe("the tree of paths", () => {
     expect(address()).toContain("endpoint=5");
     await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
     expect(screen.queryByRole("table", { name: "Endpoints and the tables they lead to" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the ways to the tables", () => {
+  const way = (name = "GET /users") => screen.findByRole("list", { name: `The way from ${name}` });
+
+  test("draws the functions as a tree, with the tables where they are used, and no code", async () => {
+    const api = stubApi({ ways: SHOP_WAYS });
+    renderPage("?revision=5&endpoint=1");
+    const list = await way();
+
+    expect(api.mock.calls.map(([url]) => url)).toContain("/api/v1/revisions/5/elements/1/ways");
+    const steps = within(list).getAllByRole("listitem");
+    // What goes on from a step is under it.
+    expect(within(steps[1]).getAllByRole("listitem")).toHaveLength(3);
+    const own = steps.map((step) => step.firstElementChild!);
+    expect(own[0].textContent).toBe("ShopResource.list");
+    expect(own[0]).toHaveAttribute("title", "src/ShopResource.java:20");
+    expect(own[2].textContent).toBe("StoredUsers.loadin a subtypepossible");
+    expect(steps[2]).toHaveAttribute("data-possible", "true");
+    // The type is not named again under itself.
+    expect(own[3].textContent).toBe("rowdeclared insidecan read usersand 2 more functions");
+    expect(own[4].textContent).toBe("auditcan write orders");
+    expect(within(list).getByRole("link", { name: "StoredUsers" })).toHaveAttribute("href", "/repositories/3/element?revision=5&id=903");
+    expect(marks(list)).toEqual(["READS", "WRITES"]);
+    expect(panel()).toHaveTextContent(
+      "A way shown to a table is the shortest sure one, or where none is sure, the shortest possible one. The calls are in the code, but a request may not take them: Aleph does not see conditions.",
+    );
+    expect(panel()).not.toHaveTextContent("No way is shown");
+    await userEvent.click(within(list).getByRole("link", { name: "all" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  test("tells a read and a write of one table apart where they are not alike", async () => {
+    const data = endpointsOf([endpoint(1, "GET", "/users", { line: 7, lineEnd: 7 })], {
+      leads: [lead(1, USERS, "READS"), lead(1, USERS, "WRITES", true), lead(1, 72, "READS"), lead(1, 72, "WRITES")],
+    });
+    const ways = waysAnswer({
+      steps: [wayStep(0, "routes")],
+      ends: [
+        wayEnd(USERS, "READS", 0, { users: 2 }),
+        wayEnd(USERS, "WRITES", 0, { possible: true }),
+        wayEnd(72, "READS", 0),
+        // No way fitted, and one to a table that is not counted, which is not shown.
+        wayEnd(72, "WRITES", undefined),
+        wayEnd(999, "READS", 0),
+      ],
+    });
+    stubApi({ endpoints: data, ways });
+    renderPage("?revision=5&endpoint=1");
+    const list = await way();
+
+    expect(within(list).getByRole("listitem").firstElementChild!.textContent).toBe(
+      "routesline 7can read usersand 1 more functioncan write userspossiblecan read orders",
+    );
+    expect(panel()).toHaveTextContent("No way is shown to:can write orders");
+  });
+
+  test("says both of a chip that reads surely and writes possibly", async () => {
+    const data = endpointsOf([endpoint(1, "GET", "/users")], {
+      leads: [lead(1, USERS, "READS"), lead(1, USERS, "WRITES", true)],
+    });
+    const ways = waysAnswer({
+      steps: [wayStep(0, "list")],
+      ends: [wayEnd(USERS, "READS", 0), wayEnd(USERS, "WRITES", 0, { possible: true })],
+    });
+    stubApi({ endpoints: data, ways });
+    renderPage("?revision=5&endpoint=1");
+
+    expect(within(await way()).getByRole("listitem")).toHaveTextContent("listcan read can write userswrite possible");
+  });
+
+  test("shows the ways to what an endpoint passes where it leads to no table", async () => {
+    stubApi({
+      endpoints: endpointsOf([endpoint(1, "GET", "/users")]),
+      ways: waysAnswer({ steps: [wayStep(0, "list"), wayStep(1, "check")] }),
+    });
+    renderPage("?revision=5&endpoint=1");
+    await way();
+
+    expect(panel()).toHaveTextContent("Types and files that it was seen to pass: 2.");
+    expect(panel()).toHaveTextContent("The ways to the nearest of them are shown, 16 at most.");
+    expect(panel()).not.toHaveTextContent("A way shown to a table");
+    expect(panel()).toHaveTextContent("Aleph does not see conditions.");
+  });
+
+  test("asks for no way where there is none to ask for", async () => {
+    const data = endpointsOf([endpoint(1, "GET", "/a", { passed: 0 }), endpoint(2, "GET", "/b", { followed: false })]);
+    const api = stubApi({ endpoints: data });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+    await userEvent.click(cell(/^GET \/b:/));
+
+    expect(api.mock.calls.filter(([url]) => url.endsWith("/ways"))).toEqual([]);
+  });
+
+  test("says that the ways could not be loaded, beside what is known without them", async () => {
+    stubApi({ ways: jsonResponse(500, {}) });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+
+    expect(await within(panel()).findByRole("alert")).toBeInTheDocument();
+    expect(panel()).toHaveTextContent("Can write 1 table; can read 1 table.");
   });
 });
 

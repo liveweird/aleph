@@ -4,21 +4,19 @@ import type { EndpointSummary, EndpointTable } from "../api/endpoints";
 import { useEndpointWords } from "../hooks/useEndpointWords";
 import { tallyOf, type Leads } from "../utils/endpoints";
 import { formatCount } from "../utils/format";
-import { ACCESSES } from "../utils/tables";
 import ElementLink from "./ElementLink";
 import EndpointLink from "./EndpointLink";
-import EndpointTableChip from "./EndpointTableChip";
+import EndpointWayPanel from "./EndpointWayPanel";
 import SourcePlace from "./SourcePlace";
 
 /** As many endpoints of one cell as are told whole; the others are named. */
 const TOLD = 3;
 
-const HEADINGS = { READS: "endpoints.panel.canRead", WRITES: "endpoints.panel.canWrite" } as const;
-
 const capitalized = (sentence: string, language: string | undefined) =>
   `${sentence.charAt(0).toLocaleUpperCase(language)}${sentence.slice(1)}.`;
 
 interface Told {
+  revisionId: number;
   leads: Leads;
   tables: Map<number, EndpointTable>;
   holders: Map<number, string>;
@@ -81,8 +79,8 @@ function Head({ endpoint, modules, grouped, onOpen }: { endpoint: EndpointSummar
   );
 }
 
-/** What one endpoint leads to, or why that is not known. */
-function Leading({ endpoint, leads, tables, holders, onOpen }: { endpoint: EndpointSummary } & Told) {
+/** What one endpoint leads to, with the ways there, or why that is not known. */
+function Leading({ endpoint, revisionId, leads, tables, holders, onOpen }: { endpoint: EndpointSummary } & Told) {
   const { t, i18n } = useTranslation();
   const words = useEndpointWords();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
@@ -96,30 +94,17 @@ function Leading({ endpoint, leads, tables, holders, onOpen }: { endpoint: Endpo
       {led.length === 0 && endpoint.passed > 0 && (
         <Text size="sm">{t("endpoints.panel.passed", { value: count(endpoint.passed) })}</Text>
       )}
-      {ACCESSES.map((access) => {
-        const found = led.filter((lead) => lead.access === access);
-        return (
-          found.length > 0 && (
-            <Stack key={access} gap={4}>
-              <Title order={4} size="h6">
-                {t(HEADINGS[access])}
-              </Title>
-              <Group gap={6}>
-                {found.map((lead) => (
-                  <EndpointTableChip
-                    key={lead.tableId}
-                    // Every lead is of a listed table.
-                    table={tables.get(lead.tableId)!}
-                    holder={holders.get(lead.tableId)}
-                    accesses={[lead]}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </Group>
-            </Stack>
-          )
-        );
-      })}
+      {/* With no table and nothing passed there is no way to ask for. */}
+      {(led.length > 0 || endpoint.passed > 0) && (
+        <EndpointWayPanel
+          revisionId={revisionId}
+          endpoint={endpoint}
+          leads={led}
+          tables={tables}
+          holders={holders}
+          onOpen={onOpen}
+        />
+      )}
     </>
   );
 }

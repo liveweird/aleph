@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { endpoint, endpointsOf, endpointTable, lead, SHOP_ENDPOINTS, USERS } from "../test/endpoints";
+import { endpoint, endpointsOf, endpointTable, lead, SHOP_ENDPOINTS, SHOP_WAYS, USERS, wayEnd, wayStep } from "../test/endpoints";
 import {
   alongside,
   branchesOf,
@@ -17,6 +17,7 @@ import {
   tallyOf,
   treeMove,
   treeOf,
+  waysOf,
   type PathNode,
 } from "./endpoints";
 
@@ -215,6 +216,28 @@ describe("what endpoints lead to", () => {
       endpoint(6, "GET", "/b", { moduleId: 2 }),
     ]);
     expect(findingsOf(data, new Map()).doubles).toEqual([]);
+  });
+});
+
+describe("the ways", () => {
+  test("are a tree of the steps, with a chip where a way ends at a table", () => {
+    const { roots, hidden } = waysOf(SHOP_WAYS.steps, SHOP_WAYS.ends, [lead(1, USERS, "READS"), lead(1, 72, "WRITES")]);
+    expect(roots).toHaveLength(1);
+    const [all] = roots[0].next;
+    expect(all.next.map((node) => node.step.name)).toEqual(["load", "audit"]);
+    expect(all.next[0].next[0].chips).toEqual([{ tableId: USERS, users: 3, accesses: [{ access: "READS", possible: false }] }]);
+    expect(hidden).toEqual([]);
+  });
+
+  test("shows nothing that is not led to, and names what is led to without a way", () => {
+    const ends = [wayEnd(USERS, "READS", 0), wayEnd(72, "READS", 7), wayEnd(999, "READS", 0)];
+    const leads = [lead(1, USERS, "READS"), lead(1, USERS, "WRITES"), lead(1, 72, "READS")];
+    const { roots, hidden } = waysOf([wayStep(0, "list")], ends, leads);
+    expect(roots[0].chips.map((chip) => chip.tableId)).toEqual([USERS]);
+    expect(hidden.map((chip) => [chip.tableId, chip.accesses.map((one) => one.access)])).toEqual([
+      [USERS, ["WRITES"]],
+      [72, ["READS"]],
+    ]);
   });
 });
 

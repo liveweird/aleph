@@ -1,6 +1,6 @@
 // What the page of the endpoints makes of its answer: the tree of paths and its columns, what a mark sums up, what the
 // filters let through, what is said above the picture, and where the arrow keys lead.
-import type { EndpointLead, Endpoints, EndpointSummary, EndpointTable } from "../api/endpoints";
+import type { EndpointLead, Endpoints, EndpointSummary, EndpointTable, WayEnd, WayStep } from "../api/endpoints";
 import type { Access, Counts } from "./tables";
 
 /** By endpoint id, the tables it leads to. An endpoint that leads to none has no entry. */
@@ -304,6 +304,66 @@ export function findingsOf(data: Endpoints, leads: Leads): Findings {
     unreached: whole ? data.tables.filter((table) => !table.test && !led.has(table.id)) : [],
     doubles: doublesOf(data.endpoints),
   };
+}
+
+/* ── The ways ─────────────────────────────────────────────────────────────── */
+
+/** A table where a way ends at it: how it is used there, and by how many functions in all. */
+export interface WayChip {
+  tableId: number;
+  users: number;
+  accesses: { access: Access; possible: boolean }[];
+}
+
+/** One step of the ways with the steps that go on from it and the tables used in it. */
+export interface WayNode {
+  step: WayStep;
+  next: WayNode[];
+  chips: WayChip[];
+}
+
+export interface Ways {
+  roots: WayNode[];
+  /** The tables the endpoint leads to that no way is shown to. */
+  hidden: WayChip[];
+}
+
+const keyOfUse = (one: { tableId: number; access: Access }) => `${one.tableId} ${one.access}`;
+
+/** One chip for a table that is read and written by as many functions, else one for each of the two. */
+function chipped(ends: readonly Pick<WayEnd, "tableId" | "access" | "possible" | "users">[]): WayChip[] {
+  const held = new Map<string, WayChip>();
+  for (const { tableId, access, possible, users } of ends) {
+    const key = `${tableId} ${users}`;
+    const chip = held.get(key);
+    if (chip) chip.accesses.push({ access, possible });
+    else held.set(key, { tableId, users, accesses: [{ access, possible }] });
+  }
+  return [...held.values()];
+}
+
+/**
+ * The stored steps as a tree, with a chip where a way ends at a table. What is led to is what [leads] say, which is what
+ * the marks and the sentences count: a way to anything else is not shown, and a table without a way is named apart.
+ */
+export function waysOf(steps: readonly WayStep[], ends: readonly WayEnd[], leads: readonly EndpointLead[]): Ways {
+  const nodes = new Map(steps.map((step) => [step.step, { step, next: [], chips: [] } as WayNode]));
+  const roots: WayNode[] = [];
+  for (const node of nodes.values()) {
+    const parent = node.step.parentStep === undefined ? undefined : nodes.get(node.step.parentStep);
+    (parent ? parent.next : roots).push(node);
+  }
+  const led = new Set(leads.map(keyOfUse));
+  const byNode = new Map<WayNode, WayEnd[]>();
+  const shown = new Set<string>();
+  for (const end of ends) {
+    const node = end.step === undefined ? undefined : nodes.get(end.step);
+    if (!node || !led.has(keyOfUse(end))) continue;
+    shown.add(keyOfUse(end));
+    byNode.set(node, [...(byNode.get(node) ?? []), end]);
+  }
+  for (const [node, held] of byNode) node.chips = chipped(held);
+  return { roots, hidden: chipped(leads.filter((lead) => !shown.has(keyOfUse(lead)))) };
 }
 
 /* ── The arrow keys ───────────────────────────────────────────────────────── */

@@ -1,7 +1,7 @@
 # The page of the endpoints in the web app (`web/`)
 
 Which endpoints a repository has and which tables each of them can lead to: `/repositories/:id/endpoints`. What is
-answered: the contract, `getEndpoints`. Which kinds are endpoints and what serves one, the plugins say
+answered: the contract, `getEndpoints` and `getEndpointWays`. Which kinds are endpoints and what serves one, the plugins say
 ([plugins](../plugins.md)); the worker follows the ways, and the page names no language and no framework.
 
 ## By path (`pages/RepositoryEndpoints.tsx`, `components/RepositoryEndpointsView.tsx`)
@@ -25,6 +25,21 @@ answered: the contract, `getEndpoints`. Which kinds are endpoints and what serve
 - The tree is one stop for the Tab key; the arrow keys move between names and marks (`utils/endpoints.ts` `treeMove`).
   It scrolls in a region of its own only where it does not fit. That region is positioned, or the hidden words of the
   cells would widen the page.
+
+## The panel of one endpoint (`components/EndpointPanel.tsx`, `components/EndpointWayPanel.tsx`)
+
+- Where it is written, what runs it, what it leads to in words, and **the way to each table** as a tree of functions
+  (`utils/endpoints.ts` `waysOf`). Each name is a link; a function's type is not named again under itself; a step's
+  place is its hint. **No source code is shown.**
+- **A step says how it is reached** where that is not a plain call: "in a subtype" (a method of the same name below,
+  whether the type above is an interface or a class), "declared inside", and "possible", which also has a dashed elbow.
+- **A table is a chip** where its way ends, with how many other functions use it so. A read and a write by unequal
+  numbers of functions are two chips.
+- **The tables shown are those the list says the endpoint leads to**, so the panel never counts other than the marks.
+  One whose way did not fit (no `step`) is named under "No way is shown to".
+- With no table, the ways to the nearest types and files the endpoint passes are drawn, 16 at most.
+- The line under the tree says what a way is not: a request may not take it, since no condition is looked at.
+- A way is asked for only where an endpoint was followed and leads to a table or passes something.
 
 ## Four things that are kept apart
 

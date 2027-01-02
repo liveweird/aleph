@@ -40,12 +40,14 @@ type Address = ReturnType<typeof useEndpointsAddress>;
 
 /** One answer: what stands out, the tree with the panel of the chosen endpoint beside it, and the table. */
 function Answer({
+  revisionId,
   data,
   address,
   tests,
   unread,
   onOpen,
 }: {
+  revisionId: number;
   data: Endpoints;
   address: Address;
   tests: boolean;
@@ -144,6 +146,7 @@ function Answer({
         <Box component="aside" className={classes.aside} aria-label={t("endpoints.panel.label")}>
           <Paper withBorder radius="md" p="sm">
             <EndpointPanel
+              revisionId={revisionId}
               endpoints={panel}
               chosen={endpointId}
               leads={leads}
@@ -221,6 +224,7 @@ export default function RepositoryEndpointsView({
     return (
       <Box opacity={stale ? STALE_OPACITY : undefined}>
         <Answer
+          revisionId={revision.id}
           data={data}
           address={address}
           tests={counted}

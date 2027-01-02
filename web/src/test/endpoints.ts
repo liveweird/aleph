@@ -1,6 +1,6 @@
 // The endpoints of a small shop, as the API would answer them: one module, a tree of a few paths, an endpoint written
 // twice, a path that could not be read, and three tables of which one is led to by none.
-import type { Endpoints, EndpointLead, EndpointSummary, EndpointTable } from "../api/endpoints";
+import type { Endpoints, EndpointLead, EndpointSummary, EndpointTable, EndpointWays, WayEnd, WayStep } from "../api/endpoints";
 
 export const endpoint = (id: number, method: string, path: string, overrides: Partial<EndpointSummary> = {}): EndpointSummary => ({
   id,
@@ -80,3 +80,51 @@ export const SHOP_ENDPOINTS: Endpoints = endpointsOf(
     ],
   },
 );
+
+export const wayStep = (step: number, name: string, overrides: Partial<WayStep> = {}): WayStep => ({
+  step,
+  ...(step === 0 ? {} : { parentStep: step - 1 }),
+  elementId: 800 + step,
+  name,
+  kind: "java.method",
+  fileId: 600,
+  filePath: "src/ShopResource.java",
+  line: 20 + step,
+  how: step === 0 ? "START" : "CALL",
+  possible: false,
+  ...overrides,
+});
+
+export const wayEnd = (tableId: number, access: WayEnd["access"], step: number | undefined, overrides: Partial<WayEnd> = {}): WayEnd => ({
+  tableId,
+  tableName: "t",
+  access,
+  possible: false,
+  distance: 1,
+  users: 1,
+  ...(step === undefined ? {} : { step }),
+  ...overrides,
+});
+
+export const waysAnswer = (overrides: Partial<EndpointWays> = {}): EndpointWays => ({
+  waysKnown: true,
+  followed: true,
+  reached: 3,
+  passed: 2,
+  cut: false,
+  steps: [],
+  ends: [],
+  ...overrides,
+});
+
+/** From `GET /users`: through a service into a subtype that reads users, and on, possibly, to one that writes orders. */
+export const SHOP_WAYS = waysAnswer({
+  steps: [
+    wayStep(0, "list", { holderId: 901, holderName: "ShopResource" }),
+    wayStep(1, "all", { holderId: 902, holderName: "Users" }),
+    wayStep(2, "load", { holderId: 903, holderName: "StoredUsers", how: "BELOW", possible: true }),
+    wayStep(3, "row", { holderId: 903, holderName: "StoredUsers", how: "INSIDE" }),
+    wayStep(4, "audit", { parentStep: 1 }),
+  ],
+  ends: [wayEnd(71, "READS", 3, { users: 3 }), wayEnd(72, "WRITES", 4)],
+});
