@@ -60,13 +60,31 @@ test "the leads that do not fit are left out an endpoint at a time" {
     for (endpoint, table) in [(1i64, 5i64), (1, 6), (2, 5), (3, 5), (3, 6)] {
         leads.push(LeadRecord { endpoint_id: endpoint, table_id: table, writes: false, possible: false, distance: 0, users: 1 })
     }
-    let (all, none) = whole_leads(leads.clone(), 5)
+    let both: std.BTreeSet<i64> = std.BTreeSet.new()
+    let _ = both.insert(5)
+    let _ = both.insert(6)
+    let (all, none) = whole_leads(leads.clone(), both, 5)
     assert all.len() == 5 && none is .None
     // The fourth row is the first of the third endpoint, whose rows are then all left out.
-    let (some, first) = whole_leads(leads.clone(), 4)
+    let (some, first) = whole_leads(leads.clone(), both, 4)
     assert leads_text(some) == "1>5 r 0 1, 1>6 r 0 1, 2>5 r 0 1" && first == .Some(3i64)
-    let (part, second) = whole_leads(leads.clone(), 1)
+    let (part, second) = whole_leads(leads.clone(), both, 1)
     assert part.len() == 0 && second == .Some(1i64)
+
+    // A table that is not listed leaves out its endpoint whole, with the row that came before it.
+    let one: std.BTreeSet<i64> = std.BTreeSet.new()
+    let _ = one.insert(5)
+    let (listed, unlisted) = whole_leads(leads.clone(), one, 5)
+    assert listed.len() == 0 && unlisted == .Some(1i64)
+    let third: Vec<LeadRecord> = []
+    for (endpoint, table) in [(1i64, 5i64), (2, 5), (3, 5), (3, 6), (4, 5)] {
+        third.push(LeadRecord { endpoint_id: endpoint, table_id: table, writes: false, possible: false, distance: 0, users: 1 })
+    }
+    let (before, out) = whole_leads(third.clone(), one, 5)
+    assert leads_text(before) == "1>5 r 0 1, 2>5 r 0 1" && out == .Some(3i64)
+    // Of the two bounds the one met first counts.
+    let (fewer, sooner) = whole_leads(third.clone(), one, 1)
+    assert fewer.len() == 1 && sooner == .Some(2i64)
 }
 
 @tag("db")

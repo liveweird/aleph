@@ -75,3 +75,58 @@ test "the endpoints of a revision are served to whoever is signed in, and the fo
         sql.exec_script("DROP SCHEMA t_endpoint_operations CASCADE")?
     }
 }
+
+/// Of an answer of `getEndpoints`: the endpoints, the tables, how many leads, and whether it says that
+/// something is left out.
+priv fn answer_shape(answer: http.Response) -> str {
+    let body: str = match answer.body {
+        .Text(text) => text.clone(),
+        _ => "",
+    }
+    let endpoints: Vec<str> = []
+    for id in [4i64, 5, 6, 9, 19] {
+        if body.contains("{\"id\":$id,\"method\"") { endpoints.push("$id") }
+    }
+    let tables: Vec<str> = []
+    for id in [14i64, 15, 16, 21] {
+        if body.contains("{\"id\":$id,\"name\"") { tables.push("$id") }
+    }
+    let parts: u64 = 0
+    for _ in body.split("{\"endpointId\":") { parts += 1 }
+    let truncated = if std.text.ends_with(body, "\"totalEndpoints\":5,\"truncated\":true}") {
+        "truncated"
+    } else if std.text.ends_with(body, "\"totalEndpoints\":5,\"truncated\":false}") {
+        "whole"
+    } else {
+        "?"
+    }
+    "${std.text.join(endpoints, " ")} / ${std.text.join(tables, " ")} / ${parts - 1} $truncated"
+}
+
+@tag("db")
+test "an answer past its most leads or tables leaves out whole endpoints and says so" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_endpoint_bounds") else { assert false; return }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(config) } {
+        fresh_schema("t_endpoint_bounds")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_endpoints(revision)?
+        let asked = EndpointsRequest { test_code: .None, limit: 100 }
+
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 4, leads: 5 })?) == "4 5 6 9 19 / 14 15 16 21 / 5 whole"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 4, leads: 3 })?) == "4 5 6 9 / 14 15 16 21 / 3 truncated"
+        // A table that no endpoint leads to is not missed by one.
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 3, leads: 5 })?) == "4 5 6 9 19 / 14 15 21 / 5 truncated"
+        // The endpoint of the tests leads to 14, which is listed, and to 21, which is not.
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 5 })?) == "4 5 6 9 / 14 15 / 3 truncated"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 2 })?) == "4 5 6 / 14 15 / 2 truncated"
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 1, leads: 4 })?) == " / 14 / 0 truncated"
+
+        // The tables of the earlier endpoints are taken before those of the later ones, whatever their ids.
+        let _ = sql"UPDATE way_ends SET table_id = 16 WHERE revision_id = $revision AND endpoint_id = 4 AND table_id = 14".exec()?
+        assert answer_shape(read_endpoints(revision, asked, EndpointBounds { tables: 2, leads: 5 })?) == "4 5 6 / 15 16 / 2 truncated"
+        sql.exec_script("DROP SCHEMA t_endpoint_bounds CASCADE")?
+    }
+}

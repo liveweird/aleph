@@ -45,7 +45,7 @@ test("the endpoints of a revision come with the tables they lead to, to everybod
   const endpoint = new Map(all.endpoints.map((/** @type {any} */ one) => [one.id, named(one)]));
   const table = new Map(all.tables.map((/** @type {any} */ one) => [one.id, one.name]));
   assert.deepEqual(
-    sorted(all.leads.map((/** @type {any} */ lead) => [endpoint.get(lead.endpointId), table.get(lead.tableId), lead.access, lead.possible, lead.distance])),
+    sorted(all.leads.map((/** @type {any} */ lead) => [endpoint.get(lead.endpointId), table.get(lead.tableId), lead.access, lead.possible, lead.distance, lead.users])),
     sorted(LEADS),
   );
 

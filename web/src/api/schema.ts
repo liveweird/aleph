@@ -875,8 +875,9 @@ export interface paths {
          *     to any.
          *
          *     The answer is bounded and says what it left out. `endpoints` are the first `limit` of `totalEndpoints`, in the
-         *     order of the code, and fewer where their `leads` would pass 100,000: an endpoint that is listed has all of its
-         *     leads. `tables` are at most 2,000, those that an endpoint leads to first. A revision that is not there, or not
+         *     order of the code, and fewer where their `leads` would pass 100,000 or would name a table that is not among
+         *     `tables`: an endpoint that is listed has all of its leads. `tables` are at most 2,000: first those that an
+         *     endpoint leads to, those of the earlier endpoints before the others. A revision that is not there, or not
          *     readable, is `404`.
          */
         get: operations["getEndpoints"];
@@ -2506,7 +2507,7 @@ export interface components {
              *     a start it is step 0.
              */
             steps: components["schemas"]["WayStep"][];
-            /** @description The tables, each once for each access, the nearest first. */
+            /** @description The tables, each once for each access, the nearest first. At most 4,000 are answered: the nearest. */
             ends: components["schemas"]["WayEnd"][];
         };
         WayStep: {

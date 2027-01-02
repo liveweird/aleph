@@ -66,11 +66,12 @@ over and use are read a page at a time and held while the endpoints are followed
 endpoint reads none of them. A refused row or a statement that takes too long leaves the revision without the ways, and
 from its third attempt on a job leaves them out, as for the groups. The log says `ways=done|not_done ways_ms=`, and with
 endpoints their number, `way_work=` of the 20,000,000 a revision may take, and `ways_cut=`. A unit of that work is a
-callable walked, a hop or a use gone through, or one thing looked at below a type or on a line. In a release build
+callable walked, a hop or a use gone through, one thing looked at below a type or on a line, or a visit gone back over to
+keep a way. In a release build
 20,000,000 units took 0.5 to 7 s on three made-up graphs (100,000 callables calling two others each, near or far, and
 1,000 that all call each other; 2027-01-02, a loaded machine).
 
-On real projects, on the same day and the same loaded machine:
+On real projects, on the same day and the same loaded machine, before the visits of the kept ways were counted as work:
 
 | | Elements | Endpoints | `way_work` | Time of the step |
 |---|---|---|---|---|

@@ -28,16 +28,19 @@ export const ENDPOINTS = [
   ["GET", "/invoices", "latest", "InvoiceResource", RESOURCE, 15, null, 2, 1],
 ];
 
-/** The endpoint by its method, path and handler, the table, the access, whether only possible, and the hops. */
+/**
+ * The endpoint by its method, path and handler, the table, the access, whether only possible, the hops, and the
+ * callables reached that use the table so.
+ */
 export const LEADS = [
-  ["GET /users users", "users", "READS", false, 1],
-  ["GET /users users", "visits", "WRITES", false, 1],
-  ["POST /users users", "users", "WRITES", false, 1],
+  ["GET /users users", "users", "READS", false, 1, 1],
+  ["GET /users users", "visits", "WRITES", false, 1, 1],
+  ["POST /users users", "users", "WRITES", false, 1, 1],
   // Two are below the method that is called, so neither is sure to run.
-  ["GET /orders/latest users", "orders", "READS", true, 2],
-  ["GET /orders/latest users", "archive", "READS", true, 2],
-  ["GET /users status", "users", "READS", false, 1],
-  ["GET /invoices latest", "invoices", "READS", false, 1],
+  ["GET /orders/latest users", "orders", "READS", true, 2, 1],
+  ["GET /orders/latest users", "archive", "READS", true, 2, 1],
+  ["GET /users status", "users", "READS", false, 1, 1],
+  ["GET /invoices latest", "invoices", "READS", false, 1, 1],
 ];
 
 /** The way of `GET /orders/latest`: name, the type around it, how it is reached, whether the hop is possible. */

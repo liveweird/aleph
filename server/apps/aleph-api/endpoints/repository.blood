@@ -123,10 +123,12 @@ pub fn first_endpoints(revision: i64, kinds: EndpointKinds, known: bool, test_co
     sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, e.module_id, coalesce(e.file_id, e.id) AS file_id, coalesce(e.line_start, 1) AS line, e.line_end, e.kind_id, e.is_test FROM ${endpoints_listed(revision, kinds)} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY e.id LIMIT $limit) SELECT c.id, c.name, c.module_id, c.parent_id AS handler_id, h.name AS handler_name, c.file_id, coalesce(f.path, '') AS path, c.line, CASE WHEN c.kind_id = ANY(CAST(${kinds.own_lines} AS INTEGER[])) THEN c.line_end END AS line_end, c.is_test, w.reached IS NOT NULL AS followed, coalesce(w.reached, 0) AS reached, coalesce(w.passed, 0) AS passed, coalesce(w.cut, FALSE) AS cut FROM chosen AS c CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h LEFT JOIN LATERAL (SELECT path FROM elements WHERE revision_id = ${hidden} AND id = c.file_id OFFSET 0) AS f ON TRUE LEFT JOIN LATERAL (SELECT reached, passed, cut FROM way_starts WHERE revision_id = ${hidden} AND endpoint_id = c.id AND ${known} OFFSET 0) AS w ON TRUE ORDER BY c.id".query_as<EndpointRecord>()?
 }
 
-/// `limit` tables of the revision, by id: those that an endpoint leads to first.
+/// `limit` tables of the revision, by id. Those that an endpoint leads to are taken first, those of the
+/// earlier endpoints before the others, so that the endpoints whose tables are all taken are as many as
+/// can be.
 pub fn endpoint_tables(revision: i64, kinds: TableKinds, known: bool, test_code: Option<bool>, limit: i64) -> Vec<EndpointTableRecord> needs { sql.Db } fails { sql.Error } {
     let hidden = hidden_revision(revision)
-    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, e.is_test FROM ${tables_listed(revision, kinds)} LEFT JOIN LATERAL (SELECT w.endpoint_id FROM way_ends AS w WHERE w.revision_id = ${hidden} AND w.table_id = e.id ORDER BY w.table_id, w.endpoint_id LIMIT 1) AS l ON ${known} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY l.endpoint_id IS NULL, e.id LIMIT $limit) SELECT c.id, c.name, h.name AS holder_name, c.is_test FROM chosen AS c CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h ORDER BY c.id".query_as<EndpointTableRecord>()?
+    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.parent_id, e.is_test FROM ${tables_listed(revision, kinds)} LEFT JOIN LATERAL (SELECT w.endpoint_id FROM way_ends AS w WHERE w.revision_id = ${hidden} AND w.table_id = e.id ORDER BY w.table_id, w.endpoint_id LIMIT 1) AS l ON ${known} WHERE ${of_code(sql.frag("e.is_test"), test_code)} ORDER BY l.endpoint_id IS NULL, l.endpoint_id, e.id LIMIT $limit) SELECT c.id, c.name, h.name AS holder_name, c.is_test FROM chosen AS c CROSS JOIN LATERAL (SELECT name FROM elements WHERE revision_id = ${hidden} AND id = c.parent_id OFFSET 0) AS h ORDER BY c.id".query_as<EndpointTableRecord>()?
 }
 
 /// The tables that each of `endpoints` leads to, by endpoint and table: `limit` rows at most.
@@ -135,17 +137,26 @@ pub fn endpoint_leads(revision: i64, endpoints: [i64], limit: i64) -> Vec<LeadRe
     sql"SELECT w.endpoint_id, w.table_id, w.writes, w.possible, w.distance, w.users FROM (SELECT unnest(CAST(${id_array(endpoints)} AS INTEGER[])) AS id) AS e CROSS JOIN LATERAL (SELECT endpoint_id, table_id, writes, possible, distance, users FROM way_ends WHERE revision_id = ${hidden} AND endpoint_id = e.id ORDER BY endpoint_id, table_id, writes OFFSET 0) AS w ORDER BY w.endpoint_id, w.table_id, w.writes LIMIT $limit".query_as<LeadRecord>()?
 }
 
-/// Of `leads`, which are by endpoint, those of the endpoints whose rows are all among the first `most`,
-/// and the first endpoint left out, none where all fit. So an endpoint that is answered never seems to
-/// lead to fewer tables than it does.
-pub fn whole_leads(move leads: Vec<LeadRecord>, most: u64) -> (Vec<LeadRecord>, Option<i64>) {
-    let .Some(over) = leads.get_cloned(most) else { return (leads, .None) }
+/// Of `leads`, which are by endpoint, those of the endpoints before the first one with a row past the
+/// first `most` or with a table that is not in `listed`, and that endpoint, none where there is none. So
+/// an endpoint that is answered never seems to lead to fewer tables than it does.
+pub fn whole_leads(move leads: Vec<LeadRecord>, listed: std.BTreeSet<i64>, most: u64) -> (Vec<LeadRecord>, Option<i64>) {
+    let first_out: Option<i64> = .None
+    let at: u64 = 0
+    for lead in leads {
+        if at >= most || !listed.contains(lead.table_id) {
+            first_out = .Some(lead.endpoint_id)
+            break
+        }
+        at += 1
+    }
+    let .Some(out) = first_out else { return (leads, .None) }
     let kept: Vec<LeadRecord> = []
     for lead in leads {
-        if lead.endpoint_id >= over.endpoint_id { break }
+        if lead.endpoint_id >= out { break }
         kept.push(lead)
     }
-    (kept, .Some(over.endpoint_id))
+    (kept, first_out)
 }
 
 /// For each of `ids` that a type is around, the nearest. An element's parent has a lower id, so the

@@ -98,8 +98,8 @@ test "a holder's endpoint goes the shortest way to each table and access, and co
     let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
     assert way.reached == 3 && way.passed == 0 && !way.cut
     assert way_told(way) == "900r 0 2 0, 900w 2 1 2, 901w 2 1 2 / 3, 4<0 call, 5<1 call"
-    // Three callables, two hops and five uses.
-    assert ways.work_done() == 10
+    // Three callables, two hops, five uses, and three ways to keep of one, three and three visits.
+    assert ways.work_done() == 17
 }
 
 test "a sure way is taken before a shorter possible one, and else the shortest possible one" {
@@ -475,6 +475,33 @@ test "work is counted by the hops and uses gone through, so callables that all c
     for _ in 0..501 { uses.uses(2, 900, .Reads, true) }
     assert uses.follow(0) is .None
     assert uses.work_done() == 502
+}
+
+test "keeping the ways is work as well, and stops once it runs out" {
+    // Ten callables in a chain, the last of which uses fifty tables.
+    let elements: Vec<WayElement> = [way_file(1)]
+    for id in 2u64..12 { elements.push(way_fn(id, 1)) }
+    for i in 0u64..50 { elements.push(way_table(900 + i)) }
+    let bounds = WayBounds.standard()
+    let enough = way_built(bounds, elements.clone(), [way_held(100, 2)])
+    let little = WayBounds.standard()
+    little.work = 200
+    let short = way_built(little, elements, [way_held(100, 2), way_held(101, 2)])
+    for id in 2u64..11 {
+        enough.call(id, id + 1, true)
+        short.call(id, id + 1, true)
+    }
+    for i in 0u64..50 {
+        enough.uses(11, 900 + i, .Reads, true)
+        short.uses(11, 900 + i, .Reads, true)
+    }
+    // The walk costs 10 callables, 9 hops and 50 uses; each of the 50 ways goes back over 10 visits.
+    assert enough.follow(0) is .Some(_)
+    assert enough.work_done() == 569
+    // 69 for the walk, and the ways up to the first that passes 200.
+    assert short.follow(0) is .None
+    assert short.work_done() == 209
+    assert short.follow(1) is .None
 }
 
 test "the work runs out also on the lines of a start and among the endpoints inside another" {

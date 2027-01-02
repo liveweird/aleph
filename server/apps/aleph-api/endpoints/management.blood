@@ -107,6 +107,17 @@ struct EndpointsRequest {
     limit: i64,
 }
 
+/// The most tables and leads of one answer.
+@derive(Copy)
+struct EndpointBounds {
+    tables: i64,
+    leads: u64,
+}
+
+fn EndpointBounds.standard() -> EndpointBounds {
+    EndpointBounds { tables: MAX_ENDPOINT_TABLES, leads: MAX_ENDPOINT_LEADS }
+}
+
 priv fn endpoints_request(query: str) -> Result<EndpointsRequest, str> {
     let test_code: Option<bool> = flag_param(query, "test")?
     let .Some(limit) = number_param(query, "limit", DEFAULT_ENDPOINTS, MAX_ENDPOINTS) else { return .Err("limit must be one number from 1 to ${MAX_ENDPOINTS}") }
@@ -134,12 +145,12 @@ pub fn get_endpoints(req: http.Request) -> http.Response needs { sql.Db } fails 
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
-            read_endpoints(id, asked)?
+            read_endpoints(id, asked, EndpointBounds.standard())?
         }
     })?
 }
 
-priv fn read_endpoints(id: i64, asked: EndpointsRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+priv fn read_endpoints(id: i64, asked: EndpointsRequest, bounds: EndpointBounds) -> http.Response needs { sql.Db } fails { sql.Error } {
     let known = ways_known(id)?
     let kinds = endpoint_kind_ids()?
     let table_kinds = table_kind_ids()?
@@ -149,7 +160,7 @@ priv fn read_endpoints(id: i64, asked: EndpointsRequest) -> http.Response needs 
     let tables_of: Option<bool> = if asked.test_code == .Some(false) { .Some(false) } else { .None }
     let tables: Vec<EndpointTableResponse> = []
     let listed: std.BTreeSet<i64> = std.BTreeSet.new()
-    for t in endpoint_tables(id, table_kinds, known, tables_of, MAX_ENDPOINT_TABLES)? {
+    for t in endpoint_tables(id, table_kinds, known, tables_of, bounds.tables)? {
         let _ = listed.insert(t.id)
         tables.push(EndpointTableResponse { id: t.id, name: t.name.clone(), holder_name: t.holder_name.clone(), is_test: t.is_test })
     }
@@ -160,10 +171,9 @@ priv fn read_endpoints(id: i64, asked: EndpointsRequest) -> http.Response needs 
     let leads: Vec<EndpointLeadResponse> = []
     let end: Option<i64> = .None
     if known && ids.len() > 0 {
-        let (whole, over) = whole_leads(move endpoint_leads(id, ids.view_of(), MAX_ENDPOINT_LEADS.to_i64() + 1)?, MAX_ENDPOINT_LEADS)
+        let (whole, over) = whole_leads(move endpoint_leads(id, ids.view_of(), bounds.leads.to_i64() + 1)?, listed, bounds.leads)
         end = over
         for lead in whole {
-            if !listed.contains(lead.table_id) { continue }
             leads.push(EndpointLeadResponse {
                 endpoint_id: lead.endpoint_id, table_id: lead.table_id, access: access_word(lead.writes), possible: lead.possible,
                 distance: lead.distance, users: lead.users,

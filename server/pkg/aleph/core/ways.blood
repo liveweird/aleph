@@ -12,11 +12,12 @@
 ///
 /// An endpoint costs the callables it reaches, each with its hops and uses, once for each of the two walks.
 /// All endpoints together stop at `WayBounds.work`, which counts one for each callable walked, each hop and
-/// each use gone through, each type and method looked at below called ones, and each line mark and endpoint
-/// inside another at a start. So time is bounded however the calls are tangled: a walk looks at the bound
-/// before each callable, and what passes it is at most the hops of one callable and the uses that one
-/// endpoint reaches. Memory grows with the elements, the dependencies and those methods below, which the
-/// same bound holds.
+/// each use gone through, each type and method looked at below called ones, each line mark and endpoint
+/// inside another at a start, and each visit gone back over to keep a way. So time is bounded however the
+/// calls are tangled: a walk looks at the bound before each callable and so does the keeping before each
+/// way, and what passes it is at most the hops of one callable, the uses that one endpoint reaches and one
+/// way. Memory grows with the elements, the dependencies and those methods below, which the same bound
+/// holds.
 namespace aleph.core
 
 /// The version of the rules, recorded with a revision. Raised when the same code would give other ways.
@@ -25,7 +26,7 @@ pub const WAY_RULES: u64 = 1
 /// The most callables one endpoint is followed through.
 pub const MAX_WAY_REACH: u64 = 20_000
 /// The most work for all endpoints of a revision together: callables walked, hops and uses gone through,
-/// and what is looked at below types and on lines.
+/// what is looked at below types and on lines, and the visits of the ways that are kept.
 pub const MAX_WAY_WORK: u64 = 20_000_000
 /// The most endpoints of a revision that are followed, in the order of the code.
 pub const MAX_WAY_ENDPOINTS: u64 = 5_000
@@ -763,12 +764,14 @@ priv fn Ways.passed_holders(w: Ways, walk: WayWalk, sure: WayPass, all: WayPass)
 priv fn Ways.keep(mut w: Ways, walk: WayWalk, pass: WayPass, to: u64, mut kept: KeptSteps) -> Option<u64> {
     // A way of more hops than there are steps fits nowhere, and is not gone along.
     if pass.visits[to].far >= w.bounds.steps { return .None }
+    if w.spent() { return .None }
     let chain: Vec<u64> = [to]
     let here = to
     while here > 0 {
         here = pass.visits[here].from
         chain.push(here)
     }
+    w.work += chain.len()
     let last: Option<u64> = .None
     let shared: u64 = 0
     while shared < chain.len() {
