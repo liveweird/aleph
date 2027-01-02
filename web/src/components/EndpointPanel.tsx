@@ -24,6 +24,8 @@ interface Told {
   /** Whether the endpoints are in more than one module, which is then told. */
   grouped: boolean;
   onOpen: (elementId: number) => void;
+  /** What a press on a table's name does. */
+  onTable: (tableId: number) => void;
 }
 
 /** The file's own name, as the place of an endpoint is written; its link leads to the file, with the whole path. */
@@ -80,7 +82,7 @@ function Head({ endpoint, modules, grouped, onOpen }: { endpoint: EndpointSummar
 }
 
 /** What one endpoint leads to, with the ways there, or why that is not known. */
-function Leading({ endpoint, revisionId, leads, tables, holders, onOpen }: { endpoint: EndpointSummary } & Told) {
+function Leading({ endpoint, revisionId, leads, tables, holders, onOpen, onTable }: { endpoint: EndpointSummary } & Told) {
   const { t, i18n } = useTranslation();
   const words = useEndpointWords();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
@@ -103,6 +105,7 @@ function Leading({ endpoint, revisionId, leads, tables, holders, onOpen }: { end
           tables={tables}
           holders={holders}
           onOpen={onOpen}
+          onTable={onTable}
         />
       )}
     </>

@@ -21,6 +21,7 @@ export default function EndpointsList({
   modules,
   grouped,
   onChoose,
+  onTable,
   onOpen,
 }: {
   endpoints: EndpointSummary[];
@@ -30,6 +31,7 @@ export default function EndpointsList({
   modules: Map<number, string>;
   grouped: boolean;
   onChoose: (endpointId: number) => void;
+  onTable: (tableId: number) => void;
   onOpen: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
@@ -45,7 +47,7 @@ export default function EndpointsList({
         {found.map((lead, index) => (
           <Fragment key={lead.tableId}>
             {index > 0 && ", "}
-            <TableName table={tables.get(lead.tableId)!} holder={holders.get(lead.tableId)} onOpen={onOpen} />
+            <TableName table={tables.get(lead.tableId)!} holder={holders.get(lead.tableId)} onOpen={onTable} />
             {lead.possible && ` (${t("endpoints.chip.possible")})`}
           </Fragment>
         ))}

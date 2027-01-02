@@ -5,6 +5,7 @@ import {
   branchesOf,
   branchesTo,
   columnsOfMethods,
+  endpointsOfTable,
   filterEndpoints,
   findingsOf,
   isGrouped,
@@ -13,7 +14,9 @@ import {
   leadsByEndpoint,
   moduleTrees,
   partsOf,
+  sectionOf,
   shownRows,
+  tableMatrix,
   tallyOf,
   treeMove,
   treeOf,
@@ -282,5 +285,50 @@ describe("the arrow keys in the tree", () => {
     ["a", 1, 0, undefined],
   ])("%s from row %i, column %i", (key, row, col, to) => {
     expect(treeMove(key, places, row, col)).toEqual(to);
+  });
+});
+
+describe("the picture by table", () => {
+  test.each([
+    ["/api/v1/notes/{id}", "notes"],
+    ["/rest/notes", "notes"],
+    ["/v2/api/notes", "notes"],
+    ["/apiary/x", "apiary"],
+    ["/version/x", "version"],
+    ["/api", ""],
+    ["/", ""],
+  ])("puts %s in the column of %j", (path, section) => {
+    expect(sectionOf(path)).toBe(section);
+  });
+
+  test("counts the endpoints of each table by column, each once in all, and orders both by how many", () => {
+    const { endpoints, leads, tables } = SHOP_ENDPOINTS;
+    const matrix = tableMatrix(endpoints, leadsByEndpoint(leads), tables);
+    expect(matrix.sections).toEqual(["users", "health", "…"]);
+    expect(matrix.rows.map((row) => [row.table.name, row.all])).toEqual([
+      ["users", 5],
+      ["orders", 4],
+      ["audit_log", 0],
+    ]);
+    expect(matrix.rows[0].cells.get("users")).toEqual({ reading: 2, writing: 2, possiblyReading: 0, possiblyWriting: 0 });
+    expect(matrix.rows[0].cells.get("…")).toEqual({ reading: 0, writing: 0, possiblyReading: 1, possiblyWriting: 0 });
+    expect(matrix.rows[0].cells.has("health")).toBe(false);
+    // One endpoint that both reads and writes a table is one endpoint.
+    const both = tableMatrix(
+      [endpoint(1, "GET", "/a")],
+      leadsByEndpoint([lead(1, USERS, "READS"), lead(1, USERS, "WRITES")]),
+      [endpointTable(USERS, "users")],
+    );
+    expect(both.rows[0].all).toBe(1);
+  });
+
+  test("lists the endpoints that can use a table so, by path and then method", () => {
+    const { endpoints, leads } = SHOP_ENDPOINTS;
+    const found = endpointsOfTable(endpoints, leadsByEndpoint(leads), USERS, "READS");
+    expect(found.map((one) => [one.endpoint.id, one.possible, one.distance])).toEqual([
+      [8, true, 1],
+      [1, false, 1],
+      [3, false, 1],
+    ]);
   });
 });

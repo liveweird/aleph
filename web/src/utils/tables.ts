@@ -82,18 +82,18 @@ export function columnsOf(groups: readonly TableGroup[], used: UsedBy, names: Ma
 
 export const COLUMNS_AT_ONCE = 24;
 
-export interface ColumnPage {
+export interface ColumnPage<Column = number> {
   page: number;
   pages: number;
   /** The first and the last of those shown, counted from 1. */
   first: number;
   last: number;
-  shown: number[];
+  shown: Column[];
   /** Those on the other pages. */
-  hidden: number[];
+  hidden: Column[];
 }
 
-export function columnPage(columns: readonly number[], asked: number): ColumnPage {
+export function columnPage<Column>(columns: readonly Column[], asked: number): ColumnPage<Column> {
   const pages = Math.max(1, Math.ceil(columns.length / COLUMNS_AT_ONCE));
   const page = Math.min(asked, pages);
   const from = (page - 1) * COLUMNS_AT_ONCE;

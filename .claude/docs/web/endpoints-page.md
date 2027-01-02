@@ -35,8 +35,10 @@ answered: the contract, `getEndpoints` and `getEndpointWays`. Which kinds are en
   place is its hint. **No source code is shown.**
 - **A step says how it is reached** where that is not a plain call: "in a subtype" (a method of the same name below,
   whether the type above is an interface or a class), "declared inside", and "possible", which also has a dashed elbow.
-- **A table is a chip** where its way ends, with how many other functions use it so. A read and a write by unequal
-  numbers of functions are two chips.
+- **A table is a chip** where its way ends, with in how many other functions it is used the same way. A read and a write
+  by unequal numbers of functions are two chips. A press on its name shows the table's endpoints.
+- A long name is broken between its words first (`breaks` of `components/ElementLink.tsx`). The break is a
+  `<wbr aria-hidden>`: without the attribute a browser reads the name with a space at each one.
 - **The tables shown are those the list says the endpoint leads to**, so the panel never counts other than the marks.
   One whose way did not fit (no `step`) is named under "No way is shown to".
 - With no table, the ways to the nearest types and files the endpoint passes are drawn, 16 at most.
@@ -62,8 +64,30 @@ Each has its own words, and none is shown as another:
 - What is declared twice leaves out methods and paths that could not be read whole.
 - With no table in the revision there is no "Only GET that can write", and the sentences about writes give way to one.
 
+## By table (`components/EndpointsByTable.tsx`)
+
+Reached by the switch "By path / By table" and by the name of a table anywhere on the page.
+
+- **Tables against the first part of the path** (`components/EndpointTableMatrix.tsx`, `utils/endpoints.ts`
+  `tableMatrix`). A leading `api`, `rest` or version such as `v1` is passed over; a path with no other part is in the
+  column `/`. Columns are ordered by how many endpoints they have, tables by how many lead to them.
+- **Paged at 24 columns with the rest summed**, as the matrix of the tables page, and moved over with the same keys.
+- **A mark's size counts endpoints**, each once for a read and once for a write; hollow where all are only possible.
+  The last column, which stays in view, is how many lead to the table in all, or "none".
+- **The head of a column shows the paths with that part**: "By path" with the part as its filter, a step for Back.
+- **The panel of a table** (`components/EndpointsOfTablePanel.tsx`) lists the endpoints that can write it and read it,
+  surely and only possibly apart, each with how many steps away the table is on the shortest way kept, and its module
+  where there is more than one. It needs no request of its own: the leads say it. A press on an endpoint shows its way,
+  a step for Back. It links to the table on the tables page.
+- **Both filters hold here too**: only the endpoints they let through are counted, which the card and the panel say. Both
+  also say that the counts can be too low where an endpoint was not followed to its end.
+- **Where the panel finds no endpoint it says what was counted**: every one, those outside test code, or, with a filter
+  or a cut list, only the counted ones.
+- With no table in the revision there is nothing to draw: the words of the tables page say why, and no filter is offered.
+
 ## The address
 
-`?revision&endpoint&q&write=on` (`hooks/useEndpointsAddress.ts`). Starting to filter and "Only GET that can write" are
-steps for Back; typing on and choosing an endpoint are not. An address of another revision drops the chosen endpoint and
-says so. "Count tests too" is kept on the device (`endpoints.tests`); off sends `test=false`.
+`?revision&view=tables&endpoint&table&q&write=on` (`hooks/useEndpointsAddress.ts`). The other picture, starting to filter
+and "Only GET that can write" are steps for Back; typing on and choosing an endpoint or a table in its own picture are
+not. An address of another revision drops the chosen endpoint and table and says so. "Count tests too" is kept on the
+device (`endpoints.tests`); off sends `test=false`. The rows opened in the tree are kept while the other picture is shown.

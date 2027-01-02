@@ -1,13 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Alert, Anchor, Box, Flex, Group, Paper, Stack, Switch, Text, Title, VisuallyHidden } from "@mantine/core";
+import { Alert, Anchor, Box, Flex, Group, Paper, SegmentedControl, Stack, Switch, Text, Title, VisuallyHidden } from "@mantine/core";
 import { IconRoute } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { getEndpoints, type Endpoints } from "../api/endpoints";
 import type { RepositoryResponse } from "../api/repositories";
 import { useElementSelection } from "../hooks/useElementSelection";
-import { useEndpointsAddress } from "../hooks/useEndpointsAddress";
+import { useEndpointsAddress, type EndpointsView } from "../hooks/useEndpointsAddress";
 import { useKinds } from "../hooks/useKinds";
+import { useOpenedRows } from "../hooks/useOpenedRows";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isBoolean, useStoredState } from "../hooks/useStoredState";
@@ -31,33 +32,40 @@ import EndpointFindings from "./EndpointFindings";
 import EndpointPanel from "./EndpointPanel";
 import EndpointPathTree from "./EndpointPathTree";
 import classes from "./Endpoints.module.css";
+import EndpointsByTable from "./EndpointsByTable";
 import EndpointsLegend from "./EndpointsLegend";
 import EndpointsList from "./EndpointsList";
 import { STALE_OPACITY } from "./GraphPicture";
 import LoadingBlock from "./LoadingBlock";
+import NoTables from "./NoTables";
 
 type Address = ReturnType<typeof useEndpointsAddress>;
 
-/** One answer: what stands out, the tree with the panel of the chosen endpoint beside it, and the table. */
+/** One answer: what stands out, the picture with the panel of what is chosen in it beside it, and the table. */
 function Answer({
+  repositoryId,
   revisionId,
   data,
   address,
   tests,
   unread,
+  plugins,
   onOpen,
 }: {
+  repositoryId: number;
   revisionId: number;
   data: Endpoints;
   address: Address;
   tests: boolean;
   /** The files of the revision whose references were not read: their calls are missing. */
   unread: number;
+  /** Those that find tables. */
+  plugins: string[];
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
-  const { q, writeOnly, endpointId, choose } = address;
+  const { view, q, writeOnly, endpointId, tableId, choose, chooseTable } = address;
   const [revealed, setRevealed] = useState(0);
   const read = useMemo(() => {
     const leads = leadsByEndpoint(data.leads);
@@ -75,6 +83,7 @@ function Answer({
   const filtered = q !== "" || writeOnly;
   const listed = useMemo(() => filterEndpoints(data.endpoints, leads, { q, writeOnly }), [data, leads, q, writeOnly]);
   const trees = useMemo(() => moduleTrees(listed, data.modules, grouped), [listed, data.modules, grouped]);
+  const opened = useOpenedRows(trees, endpointId, revealed);
   const chosen = data.endpoints.find((one) => one.id === endpointId);
   const panel = useMemo(() => (chosen ? alongside(data.endpoints, chosen) : []), [data, chosen]);
   const reveal = (id: number) => {
@@ -104,80 +113,116 @@ function Answer({
         writeOnly={writeOnly}
         onWrites={(only) => (only ? address.onlyWrites() : address.filterWrites(false))}
         onReveal={reveal}
-        onOpen={onOpen}
+        onTable={chooseTable}
       />
-      <VisuallyHidden role="status">
-        {chosen ? t("endpoints.panel.chosen", { name: revealHidden(`${chosen.method} ${chosen.path}`) }) : ""}
-      </VisuallyHidden>
-      <Flex direction={{ base: "column", lg: "row" }} align={{ base: "stretch", lg: "flex-start" }} gap="md">
-        <Paper component="section" withBorder radius="md" p="sm" flex="1 1 24rem" miw={0} aria-labelledby="endpoints-picture">
-          <Stack gap="xs">
-            <Title order={3} size="h5" id="endpoints-picture">
-              {t("endpoints.picture.title")}
-            </Title>
-            <Text size="sm" c="dimmed">
-              {t("endpoints.picture.about")}
-              {!findings.noTables && ` ${t("endpoints.picture.marks")}`}
-            </Text>
-            <EndpointsLegend tables={!findings.noTables} notFollowed={findings.notFollowed > 0} cut={findings.cut > 0} />
-            {listed.length === 0 ? (
-              <Text size="sm">
-                {t("endpoints.filter.none")}{" "}
-                <Anchor component="button" type="button" size="sm" underline="always" onClick={address.showAll}>
-                  {t("endpoints.filter.clear")}
-                </Anchor>
-              </Text>
-            ) : (
-              <EndpointPathTree
-                trees={trees}
-                grouped={grouped}
-                columns={read.columns}
-                leads={leads}
-                total={listed.length}
-                filtered={filtered}
-                chosen={endpointId}
-                revealed={revealed}
-                onChoose={choose}
-                onOpen={onOpen}
-              />
-            )}
-          </Stack>
-        </Paper>
-        <Box component="aside" className={classes.aside} aria-label={t("endpoints.panel.label")}>
-          <Paper withBorder radius="md" p="sm">
-            <EndpointPanel
-              revisionId={revisionId}
-              endpoints={panel}
-              chosen={endpointId}
-              leads={leads}
-              tables={read.tables}
-              holders={read.holders}
-              modules={read.modules}
-              grouped={grouped}
-              onChoose={choose}
-              onOpen={onOpen}
-            />
-          </Paper>
-        </Box>
-      </Flex>
-      <EndpointsList
-        endpoints={listed}
-        leads={leads}
-        tables={read.tables}
-        holders={read.holders}
-        modules={read.modules}
-        grouped={grouped}
-        onChoose={reveal}
-        onOpen={onOpen}
-      />
+      {view === "paths" && (
+        <>
+          <VisuallyHidden role="status">
+            {chosen ? t("endpoints.panel.chosen", { name: revealHidden(`${chosen.method} ${chosen.path}`) }) : ""}
+          </VisuallyHidden>
+          <Flex direction={{ base: "column", lg: "row" }} align={{ base: "stretch", lg: "flex-start" }} gap="md">
+            <Paper component="section" withBorder radius="md" p="sm" flex="1 1 24rem" miw={0} aria-labelledby="endpoints-picture">
+              <Stack gap="xs">
+                <Title order={3} size="h5" id="endpoints-picture">
+                  {t("endpoints.picture.title")}
+                </Title>
+                <Text size="sm" c="dimmed">
+                  {t("endpoints.picture.about")}
+                  {!findings.noTables && ` ${t("endpoints.picture.marks")}`}
+                </Text>
+                <EndpointsLegend tables={!findings.noTables} notFollowed={findings.notFollowed > 0} cut={findings.cut > 0} />
+                {listed.length === 0 ? (
+                  <Text size="sm">
+                    {t("endpoints.filter.none")}{" "}
+                    <Anchor component="button" type="button" size="sm" underline="always" onClick={address.showAll}>
+                      {t("endpoints.filter.clear")}
+                    </Anchor>
+                  </Text>
+                ) : (
+                  <EndpointPathTree
+                    trees={trees}
+                    grouped={grouped}
+                    columns={read.columns}
+                    leads={leads}
+                    total={listed.length}
+                    filtered={filtered}
+                    chosen={endpointId}
+                    opened={opened}
+                    onChoose={choose}
+                    onOpen={onOpen}
+                  />
+                )}
+              </Stack>
+            </Paper>
+            <Box component="aside" className={classes.aside} aria-label={t("endpoints.panel.label")}>
+              <Paper withBorder radius="md" p="sm">
+                <EndpointPanel
+                  revisionId={revisionId}
+                  endpoints={panel}
+                  chosen={endpointId}
+                  leads={leads}
+                  tables={read.tables}
+                  holders={read.holders}
+                  modules={read.modules}
+                  grouped={grouped}
+                  onChoose={choose}
+                  onOpen={onOpen}
+                  onTable={chooseTable}
+                />
+              </Paper>
+            </Box>
+          </Flex>
+        </>
+      )}
+      {view === "tables" &&
+        (data.tables.length === 0 ? (
+          <NoTables plugins={plugins} tests={tests} />
+        ) : (
+          <EndpointsByTable
+            repositoryId={repositoryId}
+            revisionId={revisionId}
+            listed={listed}
+            total={data.endpoints.length}
+            filtered={filtered}
+            // A filter or a cut list leaves endpoints out, of which nothing can be said.
+            looked={filtered || endpointsCut ? "counted" : tests ? "all" : "outsideTests"}
+            leads={leads}
+            tables={data.tables}
+            holders={read.holders}
+            modules={read.modules}
+            grouped={grouped}
+            tableId={tableId}
+            onChooseTable={chooseTable}
+            onPickPart={address.pickPart}
+            onChooseEndpoint={reveal}
+            onShowAll={address.showAll}
+            onOpen={onOpen}
+          />
+        ))}
+      {/* With no table to draw by, there are no facts by table to repeat. */}
+      {(view === "paths" || data.tables.length > 0) && (
+        <EndpointsList
+          endpoints={listed}
+          leads={leads}
+          tables={read.tables}
+          holders={read.holders}
+          modules={read.modules}
+          grouped={grouped}
+          onChoose={reveal}
+          onTable={chooseTable}
+          onOpen={onOpen}
+        />
+      )}
     </Stack>
   );
 }
 
 /** The endpoints of one revision: what to look at and what to count, and the answer drawn. */
 export default function RepositoryEndpointsView({
+  repositoryId,
   revision,
 }: {
+  repositoryId: number;
   revision: NonNullable<RepositoryResponse["currentRevision"]>;
 }) {
   const { t } = useTranslation();
@@ -221,10 +266,13 @@ export default function RepositoryEndpointsView({
         </Alert>
       );
     }
+    const tablePlugins = [...new Set(elementKinds.filter((kind) => kind.table).map((kind) => kind.plugin))];
     return (
       <Box opacity={stale ? STALE_OPACITY : undefined}>
         <Answer
+          repositoryId={repositoryId}
           revisionId={revision.id}
+          plugins={tablePlugins}
           data={data}
           address={address}
           tests={counted}
@@ -235,8 +283,9 @@ export default function RepositoryEndpointsView({
     );
   };
 
-  // The filters are of the picture, so they stand where one is.
   const pictured = data?.waysKnown === true && data.totalEndpoints > 0;
+  // The filters are of a picture, so they stand where one is: by table there is none without a table.
+  const filterable = pictured && (address.view === "paths" || data.tables.length > 0);
   return (
     <Stack gap="sm">
       {address.dropped && (
@@ -251,6 +300,20 @@ export default function RepositoryEndpointsView({
       )}
       <Group gap="8px 24px" align="flex-end">
         {pictured && (
+          <SegmentedControl
+            size="xs"
+            // Level with the middle of the field beside it, which is taller.
+            mb={4}
+            aria-label={t("endpoints.view.label")}
+            value={address.view}
+            onChange={(value) => address.showView(value as EndpointsView)}
+            data={[
+              { value: "paths", label: t("endpoints.view.paths") },
+              { value: "tables", label: t("endpoints.view.tables") },
+            ]}
+          />
+        )}
+        {filterable && (
           <ClearableTextInput
             label={t("endpoints.filter.path")}
             clearLabel={t("endpoints.filter.clearPath")}
@@ -258,7 +321,7 @@ export default function RepositoryEndpointsView({
             onChange={address.search}
           />
         )}
-        {pictured && data.tables.length > 0 && (
+        {filterable && data.tables.length > 0 && (
           <Switch
             size="xs"
             label={t("endpoints.filter.writes")}

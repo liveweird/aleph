@@ -16,9 +16,11 @@ interface Named {
   tables: Map<number, EndpointTable>;
   holders: Map<number, string>;
   onOpen: (elementId: number) => void;
+  /** A press on a table's name shows its endpoints. */
+  onTable: (tableId: number) => void;
 }
 
-function Chip({ chip, tables, holders, onOpen }: Named & { chip: WayChip }) {
+function Chip({ chip, tables, holders, onTable }: Named & { chip: WayChip }) {
   return (
     <EndpointTableChip
       // Only the ways to listed tables are shown.
@@ -26,7 +28,7 @@ function Chip({ chip, tables, holders, onOpen }: Named & { chip: WayChip }) {
       holder={holders.get(chip.tableId)}
       accesses={chip.accesses}
       more={chip.users - 1}
-      onOpen={onOpen}
+      onOpen={onTable}
     />
   );
 }
@@ -60,12 +62,12 @@ function Step({
           {holderId !== undefined && holderName !== undefined && holderId !== above && (
             <>
               <span className={classes.holder}>
-                <ElementLink element={{ id: holderId, name: holderName }} onOpen={named.onOpen} inherit fw={400} />
+                <ElementLink element={{ id: holderId, name: holderName }} onOpen={named.onOpen} inherit fw={400} breaks />
               </span>
               .
             </>
           )}
-          <ElementLink element={{ id: step.elementId, name: step.name }} onOpen={named.onOpen} inherit fw={400} />
+          <ElementLink element={{ id: step.elementId, name: step.name }} onOpen={named.onOpen} inherit fw={400} breaks />
         </span>
         {told.map((word) => (
           <span key={word} className={classes.how}>

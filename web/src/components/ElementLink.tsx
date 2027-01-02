@@ -21,6 +21,7 @@ export default function ElementLink({
   style,
   current,
   place,
+  breaks,
 }: Pick<AnchorProps, "size" | "fw" | "inherit" | "className" | "style"> & {
   element: { id: number; name: string };
   onOpen?: (elementId: number) => void;
@@ -38,9 +39,11 @@ export default function ElementLink({
    * `data-place`, out of the Tab order.
    */
   place?: string;
+  /** Where the name stands in little room: it is broken between its words first. */
+  breaks?: boolean;
 }) {
   const pageOf = useElementPage();
-  const written = <ElementName name={element.name} />;
+  const written = <ElementName name={element.name} breaks={breaks} />;
   const words = typeof children === "function" ? children(written) : (children ?? written);
   if (!pageOf) return words;
   const open = (event: MouseEvent) => {

@@ -51,9 +51,10 @@ const LISTS: {
     use: "an element's name is written by <ElementLink>, a path by <SourcePlace>; other text is listed here with why",
     allowed: [
       ["components/CommitList.tsx", "text={row.summary}", "a commit's message"],
-      ["components/ElementName.tsx", "text={name}", "the name itself, which ElementLink, a title and a heading write"],
+      ["components/ElementName.tsx", "text={name} breaks={breaks}", "the name itself, which ElementLink, a title and a heading write"],
       ["components/EndpointPathTree.tsx", "text={part}", "a part of a path, which is no element"],
       ["components/EndpointPathTree.tsx", "text={method}", "a method, which is no element"],
+      ["components/EndpointTableMatrix.tsx", "text={`/${section}`}", "the first part of a path, which is no element"],
       ["components/ElementRelations.tsx", "text={row.name}", "the name of an unresolved reference, which is no element"],
       ["components/ElementView.tsx", "text={modifier}", "a modifier of a declaration"],
       ["components/ElementView.tsx", "text={element.evidence}", "what a derived element was derived from"],

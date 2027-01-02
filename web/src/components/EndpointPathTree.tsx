@@ -5,10 +5,10 @@ import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { EndpointSummary } from "../api/endpoints";
 import { useEndpointWords } from "../hooks/useEndpointWords";
+import type { useOpenedRows } from "../hooks/useOpenedRows";
 import { useOneTabStop } from "../hooks/useOneTabStop";
 import {
   branchesOf,
-  branchesTo,
   isUnread,
   isVariable,
   leadsToTables,
@@ -198,7 +198,7 @@ export default function EndpointPathTree({
   total,
   filtered,
   chosen,
-  revealed,
+  opened: { choices, setChoices, asked },
   onChoose,
   onOpen,
 }: {
@@ -210,25 +210,17 @@ export default function EndpointPathTree({
   total: number;
   filtered: boolean;
   chosen: number | undefined;
-  /** Raised each time an endpoint is asked to be shown, so that it is brought into view again. */
-  revealed: number;
+  /** The rows opened and closed by hand, and what was last asked to be shown. */
+  opened: ReturnType<typeof useOpenedRows>;
   onChoose: (endpointId: number) => void;
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => ({ count: value, value: formatCount(value, i18n.resolvedLanguage) });
   const words = useEndpointWords();
-  const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
-  // The rows over the chosen endpoint are opened when it is chosen, and stay so until closed.
-  const [openedFor, setOpenedFor] = useState("");
-  const asked = `${chosen} ${revealed}`;
-  if (chosen !== undefined && asked !== openedFor) {
-    setOpenedFor(asked);
-    setChoices(new Map([...choices, ...branchesTo(trees, chosen).map((node) => [node.key, true] as const)]));
-  }
-  const opened = (node: PathNode, holdsMost: boolean) => filtered || (choices.get(node.key) ?? holdsMost);
+  const isOpen = (node: PathNode, holdsMost: boolean) => filtered || (choices.get(node.key) ?? holdsMost);
   const branches = useMemo(() => trees.flatMap((tree) => branchesOf(tree.rows)), [trees]);
-  const shown = trees.map((tree) => ({ tree, rows: shownRows(tree.rows, opened) }));
+  const shown = trees.map((tree) => ({ tree, rows: shownRows(tree.rows, isOpen) }));
   const keys = new Set(shown.flatMap((one) => one.rows).filter((row) => row.open).map((row) => row.node.key));
   const allOpen = branches.every((node) => keys.has(node.key));
 
@@ -239,7 +231,8 @@ export default function EndpointPathTree({
     // The table's width is a whole number, the room for it need not be.
     setFits(root.current!.querySelector("table")!.offsetWidth <= Math.ceil(width));
   }, [root, width, columns]);
-  const inView = useRef(asked);
+  // Also when the picture is first drawn: it may be reached by a link to one endpoint.
+  const inView = useRef("");
   useLayoutEffect(() => {
     if (inView.current === asked) return;
     inView.current = asked;

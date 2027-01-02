@@ -310,6 +310,83 @@ export function findingsOf(data: Endpoints, leads: Leads): Findings {
   };
 }
 
+/* ── By table ─────────────────────────────────────────────────────────────── */
+
+/** What stands before the part of a path that says what it is about. */
+const PREFIX = /^(?:api|rest|v\d+)$/;
+
+/** The column of a path in the picture of the tables: its first part after those, or "" where it has none. */
+export const sectionOf = (path: string) => partsOf(path).find((part) => !PREFIX.test(part)) ?? "";
+
+export interface TableRow {
+  table: EndpointTable;
+  /** By column, how many endpoints lead to the table: a column with none has no entry. */
+  cells: Map<string, Counts>;
+  /** The endpoints that lead to it, each once. */
+  all: number;
+}
+
+export interface TableMatrix {
+  /** The columns, the one with the most endpoints first. */
+  sections: string[];
+  /** Every table, the one the most endpoints lead to first; those that none leads to come last. */
+  rows: TableRow[];
+}
+
+const SIDES = {
+  READS: { sure: "reading", possible: "possiblyReading" },
+  WRITES: { sure: "writing", possible: "possiblyWriting" },
+} as const satisfies Record<Access, { sure: keyof Counts; possible: keyof Counts }>;
+
+export function tableMatrix(endpoints: readonly EndpointSummary[], leads: Leads, tables: readonly EndpointTable[]): TableMatrix {
+  const held = new Map<string, number>();
+  const rows = new Map(tables.map((table) => [table.id, { table, cells: new Map<string, Counts>(), all: 0 }]));
+  for (const endpoint of endpoints) {
+    const section = sectionOf(endpoint.path);
+    held.set(section, (held.get(section) ?? 0) + 1);
+    const counted = new Set<number>();
+    for (const lead of leads.get(endpoint.id) ?? []) {
+      // Every lead is of a listed table.
+      const row = rows.get(lead.tableId)!;
+      let cell = row.cells.get(section);
+      if (!cell) {
+        cell = { reading: 0, writing: 0, possiblyReading: 0, possiblyWriting: 0 };
+        row.cells.set(section, cell);
+      }
+      cell[SIDES[lead.access][lead.possible ? "possible" : "sure"]] += 1;
+      if (!counted.has(lead.tableId)) row.all += 1;
+      counted.add(lead.tableId);
+    }
+  }
+  return {
+    sections: [...held.keys()].sort((a, b) => held.get(b)! - held.get(a)! || a.localeCompare(b)),
+    rows: [...rows.values()].sort((a, b) => b.all - a.all || a.table.name.localeCompare(b.table.name)),
+  };
+}
+
+/** One endpoint that leads to a table, by one access. */
+export interface Leading {
+  endpoint: EndpointSummary;
+  possible: boolean;
+  distance: number;
+}
+
+/** The endpoints that can use the table so, by path. */
+export function endpointsOfTable(
+  endpoints: readonly EndpointSummary[],
+  leads: Leads,
+  tableId: number,
+  access: Access,
+): Leading[] {
+  return endpoints
+    .flatMap((endpoint) =>
+      (leads.get(endpoint.id) ?? [])
+        .filter((lead) => lead.tableId === tableId && lead.access === access)
+        .map(({ possible, distance }) => ({ endpoint, possible, distance })),
+    )
+    .sort((a, b) => a.endpoint.path.localeCompare(b.endpoint.path) || a.endpoint.method.localeCompare(b.endpoint.method));
+}
+
 /* ── The ways ─────────────────────────────────────────────────────────────── */
 
 /** A table where a way ends at it: how it is used there, and by how many functions in all. */

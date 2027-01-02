@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { Alert, Anchor, Box, Flex, Group, Paper, SegmentedControl, Stack, Switch, Text, Title, VisuallyHidden } from "@mantine/core";
-import { IconDatabase } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Trans, useTranslation } from "react-i18next";
 import { getTables, type Tables } from "../api/tables";
@@ -17,9 +16,9 @@ import { revealHidden } from "../utils/hiddenText";
 import { loadErrorMessage } from "../utils/saveError";
 import { columnsOf, filterGroups, findingsOf, groupsOf, holdersOf, usedByTables } from "../utils/tables";
 import ElementPanel from "./ElementPanel";
-import EmptyState from "./EmptyState";
 import { STALE_OPACITY } from "./GraphPicture";
 import LoadingBlock from "./LoadingBlock";
+import NoTables from "./NoTables";
 import PackageName from "./PackageName";
 import TableFindings from "./TableFindings";
 import TableRelationsPicture from "./TableRelationsPicture";
@@ -39,18 +38,6 @@ const WORDS = {
 } as const;
 
 type Address = ReturnType<typeof useTablesAddress>;
-
-/** Why there is no table to draw, and what finds one. */
-function NoTables({ plugins, tests }: { plugins: string[]; tests: boolean }) {
-  const { t } = useTranslation();
-  const sentences = [
-    t("tables.empty.none"),
-    t("tables.empty.plugins", { list: plugins.join(", ") }),
-    t("tables.empty.migration"),
-    ...(tests ? [] : [t("tables.empty.tests")]),
-  ];
-  return <EmptyState icon={IconDatabase} label={sentences.join(" ")} />;
-}
 
 /** One answer: what stands out, the picture with the panel of the chosen table beside it, and the table. */
 function Answer({

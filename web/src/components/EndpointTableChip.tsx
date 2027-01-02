@@ -39,7 +39,7 @@ export default function EndpointTableChip({
           <VisuallyHidden>{t(WORDS[one.access].does)} </VisuallyHidden>
         </span>
       ))}
-      <TableName table={table} holder={holder} onOpen={onOpen} size="xs" />
+      <TableName table={table} holder={holder} onOpen={onOpen} size="xs" breaks />
       {possible.length > 0 && (
         <Text component="span" size="xs" c="dimmed">
           {possible.length === accesses.length ? t("endpoints.chip.possible") : t(WORDS[possible[0].access].possibly)}

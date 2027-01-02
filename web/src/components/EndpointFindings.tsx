@@ -21,7 +21,7 @@ export default function EndpointFindings({
   writeOnly,
   onWrites,
   onReveal,
-  onOpen,
+  onTable,
 }: {
   findings: Findings;
   holders: Map<number, string>;
@@ -31,13 +31,14 @@ export default function EndpointFindings({
   onWrites: (writeOnly: boolean) => void;
   /** Chooses an endpoint and brings it into view. */
   onReveal: (endpointId: number) => void;
-  onOpen: (elementId: number) => void;
+  /** Shows the endpoints of a table. */
+  onTable: (tableId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const count = (number: number) => formatCount(number, i18n.resolvedLanguage);
   const { noTables, followed, notFollowed, cut, leading, gets, most, unreached, doubles } = findings;
   const endpoint = (one: EndpointSummary) => <EndpointLink endpoint={one} onOpen={onReveal} inherit />;
-  const table = (one: EndpointTable) => <TableName table={one} holder={holders.get(one.id)} onOpen={onOpen} />;
+  const table = (one: EndpointTable) => <TableName table={one} holder={holders.get(one.id)} onOpen={onTable} />;
   const possibly = (number: number) => number > 0 && ` ${t("endpoints.find.possibly", { value: count(number) })}`;
   const examples = <Listed between=", " items={gets.examples.map(endpoint)} />;
 

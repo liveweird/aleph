@@ -11,7 +11,7 @@ export default function RepositoryEndpoints() {
           <IndexStateNotice repository={repository} />
           {repository.currentRevision && (
             // Keyed by the repository: nothing of one carries to the next.
-            <RepositoryEndpointsView key={repository.id} revision={repository.currentRevision} />
+            <RepositoryEndpointsView key={repository.id} repositoryId={repository.id} revision={repository.currentRevision} />
           )}
         </>
       )}
