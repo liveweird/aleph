@@ -26,6 +26,7 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 | Links from the web app to the source control | `.claude/docs/web/source-links.md` |
 | The page of an element and its address | `.claude/docs/web/element-page.md` |
 | The page of the tables | `.claude/docs/web/tables.md` |
+| The page of the endpoints | `.claude/docs/web/endpoints-page.md` |
 | Our own code and libraries, one switch | `.claude/docs/web/own-and-external.md` |
 | What Aleph measures and why | `.claude/docs/model.md` |
 | Past decisions | `.claude/docs/decisions.md` |
