@@ -34,7 +34,7 @@ priv struct WayElementRow {
     is_endpoint: bool,
     file_id: i64,
     line: i64,
-    bodiless: bool,
+    abstractness: str,
     segment: str,
 }
 
@@ -93,7 +93,7 @@ pub fn Duty.follow_endpoints(mut duty: Duty, signals: std.sys.SignalWatcher, mut
             }
         }
         duty.write_ways(signals, mut running, mut batch)?
-        std.sys.Stdio.eprintln("level=info job=${running.claim.job} endpoints=${ids.len()} way_visits=${ways.visits()} ways_cut=${batch.cut}")
+        std.sys.Stdio.eprintln("level=info job=${running.claim.job} endpoints=${ids.len()} way_work=${ways.work_done()} ways_cut=${batch.cut}")
     }
     duty.gather_statistics(signals, mut running, ["way_starts", "way_ends", "way_steps"])?
     if !close_ways(running, revision, batch.cut)? { fail halt_of(running)? }
@@ -174,15 +174,17 @@ priv fn parent_of(parent: Option<i64>) -> Option<u64> {
 }
 
 /// The graph the endpoints are followed in: the elements of the repository that hold code or are
-/// tables, what they call, take over and use, and the lines of those where only lines serve.
+/// tables, what they call, take over and use, and the lines of those where only lines serve. Of the
+/// values only tables and those that something is declared in are read: the others, a quarter to four
+/// tenths of all elements, lead nowhere. The rows are given on as they come, so none are held twice.
 priv fn Duty.way_graph(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: WayKinds, bounds: aleph.core.WayBounds, endpoints: Vec<WayEndpointRow>) -> aleph.core.Ways needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     let most = running.limits.batch_rows
-    let elements: Vec<aleph.core.WayElement> = []
+    let ways = aleph.core.Ways.new(bounds)
     let sources: Vec<i64> = []
     let last: i64 = -1
     loop {
         duty.keep(signals, mut running)?
-        let rows = sql"SELECT id, parent_id, category, is_test, kind_id = ANY(CAST(${kinds.tables} AS INTEGER[])) AS is_table, kind_id = ANY(CAST(${kinds.endpoints} AS INTEGER[])) AS is_endpoint, COALESCE(file_id, 0) AS file_id, COALESCE(line_start, 0) AS line, COALESCE(abstractness = 'ABSTRACT', FALSE) AS bodiless, CASE WHEN category = 'CALLABLE' THEN substring(key from '[^|]*$') ELSE '' END AS segment FROM elements WHERE revision_id = $revision AND id > $last AND NOT is_external AND category IN ('CALLABLE', 'TYPE', 'EXTENSION', 'VALUE') ORDER BY id LIMIT ${most.to_i64()}".query_as<WayElementRow>()?
+        let rows = sql"SELECT e.id, e.parent_id, e.category, e.is_test, e.kind_id = ANY(CAST(${kinds.tables} AS INTEGER[])) AS is_table, e.kind_id = ANY(CAST(${kinds.endpoints} AS INTEGER[])) AS is_endpoint, COALESCE(e.file_id, 0) AS file_id, COALESCE(e.line_start, 0) AS line, COALESCE(e.abstractness, '') AS abstractness, CASE WHEN e.category = 'CALLABLE' THEN substring(e.key from '[^|]*$') ELSE '' END AS segment FROM elements e WHERE e.revision_id = $revision AND e.id > $last AND NOT e.is_external AND (e.category IN ('CALLABLE', 'TYPE', 'EXTENSION') OR e.category = 'VALUE' AND (e.kind_id = ANY(CAST(${kinds.tables} AS INTEGER[])) OR EXISTS (SELECT 1 FROM elements c WHERE c.revision_id = $revision AND c.parent_id = e.id))) ORDER BY e.id LIMIT ${most.to_i64()}".query_as<WayElementRow>()?
         for row in rows {
             let category: aleph.core.ElementCategory = match row.category {
                 "CALLABLE" => .Callable,
@@ -191,9 +193,15 @@ priv fn Duty.way_graph(mut duty: Duty, signals: std.sys.SignalWatcher, mut runni
                 _ => .Value,
             }
             if !(category is .Value) { sources.push(row.id) }
-            elements.push(aleph.core.WayElement {
+            let abstractness: Option<aleph.core.Abstractness> = match row.abstractness {
+                "ABSTRACT" => .Some(.Abstract),
+                "OPEN" => .Some(.Open),
+                "FINAL" => .Some(.Final),
+                _ => .None,
+            }
+            ways.element(aleph.core.WayElement {
                 id: counted(row.id), parent: parent_of(row.parent_id), category, is_test: row.is_test, is_table: row.is_table,
-                is_endpoint: row.is_endpoint, file: counted(row.file_id), line: counted(row.line), bodiless: row.bodiless,
+                is_endpoint: row.is_endpoint, file: counted(row.file_id), line: counted(row.line), abstractness,
                 segment: row.segment.clone(),
             })
             last = row.id
@@ -213,7 +221,7 @@ priv fn Duty.way_graph(mut duty: Duty, signals: std.sys.SignalWatcher, mut runni
             if parents.insert(parent) { asked_lines.push(parent) }
         }
     }
-    let ways = aleph.core.Ways.new(bounds, elements, served)
+    ways.serve(served)
     duty.load_links(signals, mut running, revision, kinds, sources, mut ways)?
     duty.load_lines(signals, mut running, revision, kinds, asked_lines, mut ways)?
     ways

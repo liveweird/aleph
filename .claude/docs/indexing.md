@@ -65,7 +65,10 @@ Last, each endpoint is followed to the tables its code can reach (`model.md`, "F
 over and use are read a page at a time and held while the endpoints are followed, one after another. A revision with no
 endpoint reads none of them. A refused row or a statement that takes too long leaves the revision without the ways, and
 from its third attempt on a job leaves them out, as for the groups. The log says `ways=done|not_done ways_ms=`, and with
-endpoints their number, `way_visits=` of the 5,000,000 a revision may take, and `ways_cut=`.
+endpoints their number, `way_work=` of the 5,000,000 a revision may take, and `ways_cut=`. A unit of that work is a
+callable walked, a hop or a use gone through, or one thing looked at below a type or on a line. In a release build
+5,000,000 units took 0.1 to 2 s on three made-up graphs (100,000 callables calling two others each, near or far, and
+1,000 that all call each other; 2027-01-02, a loaded machine).
 
 Time and memory of this step on GeoPulse, Conductor and Flow: to be measured.
 

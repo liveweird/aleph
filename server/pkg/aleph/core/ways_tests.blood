@@ -65,7 +65,16 @@ priv fn way_followed(mut ways: Ways, at: u64) -> str {
 }
 
 priv fn ways_of(move elements: Vec<WayElement>, move endpoints: Vec<WayEndpoint>) -> Ways {
-    Ways.new(WayBounds.standard(), elements, endpoints)
+    way_built(WayBounds.standard(), elements, endpoints)
+}
+
+/// As the worker builds them: the elements by id, then the endpoints.
+priv fn way_built(bounds: WayBounds, move elements: Vec<WayElement>, move endpoints: Vec<WayEndpoint>) -> Ways {
+    elements.sort_by(|a: WayElement, b: WayElement| -> std.Ordering { a.id.cmp(b.id) })
+    let ways = Ways.new(bounds)
+    for element in elements { ways.element(element) }
+    ways.serve(endpoints)
+    ways
 }
 
 test "the bounds are those of the constants" {
@@ -89,7 +98,8 @@ test "a holder's endpoint goes the shortest way to each table and access, and co
     let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
     assert way.reached == 3 && way.passed == 0 && !way.cut
     assert way_told(way) == "900r 0 2 0, 900w 2 1 2, 901w 2 1 2 / 3, 4<0 call, 5<1 call"
-    assert ways.visits() == 3
+    // Three callables, two hops and five uses.
+    assert ways.work_done() == 10
 }
 
 test "a sure way is taken before a shorter possible one, and else the shortest possible one" {
@@ -204,7 +214,7 @@ test "a cut row with no kept line among the endpoint's may be a first step" {
 
 test "one method below a method without a body is the one that runs, and of two either may" {
     let bodiless = way_method(3, 2)
-    bodiless.bodiless = true
+    bodiless.abstractness = .Some(.Abstract)
     // 2 is what is called, 4 the one type below, with another below that.
     let elements: Vec<WayElement> = [
         way_file(1), way_type(2, 1), bodiless, way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900),
@@ -216,7 +226,7 @@ test "one method below a method without a body is the one that runs, and of two 
     assert way_followed(mut ways, 0) == "900r 2 1 2 / 6, 3<0 call, 5<1 below"
 
     let first = way_method(3, 2)
-    first.bodiless = true
+    first.abstractness = .Some(.Abstract)
     let two = ways_of(
         [way_file(1), way_type(2, 1), first, way_type(4, 1), way_method(5, 4), way_type(7, 1), way_method(8, 7), way_fn(9, 1), way_table(900), way_table(901)],
         [way_held(50, 9)],
@@ -243,7 +253,7 @@ test "below a method with a body, or through a supertype that is not certain, is
     assert way_followed(mut ways, 0) == "900r 1 1 1, 901r? 2 1 2 / 6, 3<0 call, 5<1 below?"
 
     let bodiless = way_method(3, 2)
-    bodiless.bodiless = true
+    bodiless.abstractness = .Some(.Abstract)
     let unsure = ways_of(
         [way_file(1), way_type(2, 1), bodiless, way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900)], [way_held(50, 6)],
     )
@@ -251,6 +261,18 @@ test "below a method with a body, or through a supertype that is not certain, is
     unsure.inherits(2, 4, false)
     unsure.uses(5, 900, .Reads, true)
     assert way_followed(mut unsure, 0) == "900r? 2 1 2 / 6, 3<0 call, 5<1 below?"
+}
+
+test "nothing takes the place of a method that the code closes" {
+    let closed = way_method(3, 2)
+    closed.abstractness = .Some(.Final)
+    let ways = ways_of(
+        [way_file(1), way_type(2, 1), closed, way_type(4, 1), way_method(5, 4), way_fn(6, 1), way_table(900)], [way_held(50, 6)],
+    )
+    ways.call(6, 3, true)
+    ways.inherits(2, 4, true)
+    ways.uses(5, 900, .Reads, true)
+    assert way_followed(mut ways, 0) == " / 6, 3<0 call"
 }
 
 test "nothing below a type takes the place of a constructor, or of a callable outside a type" {
@@ -270,7 +292,7 @@ test "nothing below a type takes the place of a constructor, or of a callable ou
 
 test "a way from product code enters no test code, and a way from test code goes anywhere" {
     let bodiless = way_method(3, 2)
-    bodiless.bodiless = true
+    bodiless.abstractness = .Some(.Abstract)
     let fake = way_method(8, 7)
     fake.is_test = true
     let helper = way_fn(9, 1)
@@ -346,6 +368,30 @@ test "an endpoint that leads to no table keeps a way to each type and file it pa
     assert short.passed == 1 && way_told(short) == "900r 0 1 0 / 4"
 }
 
+test "the nearest passed are the nearest by either walk, the sure before the possible at one distance" {
+    // 4 starts a sure chain through eighteen types, and may call the last of them and one more at once.
+    let elements: Vec<WayElement> = [way_file(1), way_type(3, 1), way_method(4, 3), way_type(100, 1), way_method(101, 100)]
+    for i in 0u64..18 {
+        elements.push(way_type(10 + i * 2, 1))
+        elements.push(way_method(11 + i * 2, 10 + i * 2))
+    }
+    let ways = ways_of(elements, [way_held(50, 4)])
+    ways.call(4, 11, true)
+    for i in 0u64..17 { ways.call(11 + i * 2, 13 + i * 2, true) }
+    ways.call(4, 101, false)
+    ways.call(4, 45, false)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert way.passed == 19 && way.steps.len() == 17
+    // At one hop the sure one comes first; the end of the chain is nearer by its possible hop than by the sure way.
+    let near: Vec<str> = []
+    for i in 1u64..5 {
+        let step = way.steps[i]
+        near.push("${step.element}<${step.parent ?? 99}${if step.possible { "?" } else { "" }}")
+    }
+    assert std.text.join(near, ", ") == "11<0, 101<0?, 45<0?, 13<1"
+    assert way.steps[16].element == 37
+}
+
 test "what is not there, a circle of parents and a parent that is no callable all end well" {
     let looped = way_fn(3, 4)
     let other = way_fn(4, 3)
@@ -380,7 +426,7 @@ test "what is not there, a circle of parents and a parent that is no callable al
 test "an endpoint is followed through no more callables than the bound, and is told as cut" {
     let bounds = WayBounds.standard()
     bounds.reach = 3
-    let ways = Ways.new(
+    let ways = way_built(
         bounds, [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_table(900), way_table(901)], [way_held(50, 2)],
     )
     ways.call(2, 3, true)
@@ -395,10 +441,67 @@ test "an endpoint is followed through no more callables than the bound, and is t
     assert way_told(way) == "900r 2 1 2 / 2, 3<0 call, 4<1 call"
 }
 
+test "the bound of callables can be met by the walk along the possible hops alone" {
+    let bounds = WayBounds.standard()
+    bounds.reach = 3
+    let ways = way_built(
+        bounds, [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_table(900), way_table(901)], [way_held(50, 2)],
+    )
+    ways.call(2, 3, true)
+    ways.call(2, 4, false)
+    ways.call(2, 5, false)
+    ways.uses(4, 900, .Reads, true)
+    ways.uses(5, 901, .Reads, true)
+    let way = ways.follow(0) ?? EndpointWay { reached: 0, passed: 0, cut: false, ends: [], steps: [] }
+    assert way.cut && way.reached == 3
+    assert way_told(way) == "900r? 1 1 1 / 2, 4<0 call?"
+}
+
+test "work is counted by the hops and uses gone through, so callables that all call each other meet the bound" {
+    let bounds = WayBounds.standard()
+    bounds.work = 500
+    let elements: Vec<WayElement> = [way_file(1)]
+    for id in 2u64..52 { elements.push(way_fn(id, 1)) }
+    let ways = way_built(bounds, elements, [way_held(100, 2), way_held(101, 2)])
+    for from in 2u64..52 {
+        for to in 2u64..52 { ways.call(from, to, true) }
+    }
+    // Fifty callables are far under the bound, and their 2,500 hops are not. It is met within one callable.
+    assert ways.follow(0) is .None
+    assert ways.work_done() > 500 && ways.work_done() <= 560
+    assert ways.follow(1) is .None
+
+    let uses = way_built(bounds, [way_file(1), way_fn(2, 1), way_table(900)], [way_held(100, 2)])
+    for _ in 0..501 { uses.uses(2, 900, .Reads, true) }
+    assert uses.follow(0) is .None
+    assert uses.work_done() == 502
+}
+
+test "the work runs out also on the lines of a start and among the endpoints inside another" {
+    let bounds = WayBounds.standard()
+    bounds.work = 5
+    let elements: Vec<WayElement> = [way_file(1), way_fn(2, 1), way_fn(3, 1)]
+    let lined = way_built(bounds, elements, [way_on_lines(50, 2, 1, 100)])
+    let lines: Vec<u64> = []
+    for line in 1u64..11 { lines.push(line) }
+    lined.row(way_row(2, 3, .Calls, lines))
+    assert lined.follow(0) is .None
+    // The endpoint among those on its lines and the ten line marks, and nothing of the walk.
+    assert lined.work_done() == 11
+
+    let endpoints: Vec<WayEndpoint> = [way_on_lines(50, 2, 1, 100)]
+    for i in 0u64..10 { endpoints.push(way_on_lines(60 + i, 2, 2 + i * 3, 3 + i * 3)) }
+    let nested = way_built(bounds, [way_file(1), way_fn(2, 1)], endpoints)
+    assert nested.follow(0) is .None
+    assert nested.work_done() == 11
+    let alone = way_built(bounds, [way_file(1), way_fn(2, 1)], [way_on_lines(50, 2, 1, 100)])
+    assert alone.follow(0) is .Some(_)
+}
+
 test "no more endpoints than the bound are followed" {
     let bounds = WayBounds.standard()
     bounds.endpoints = 1
-    let ways = Ways.new(bounds, [way_file(1), way_fn(2, 1)], [way_held(50, 2), way_held(51, 2)])
+    let ways = way_built(bounds, [way_file(1), way_fn(2, 1)], [way_held(50, 2), way_held(51, 2)])
     assert ways.follow(0) is .Some(_)
     assert ways.follow(1) is .None
 }
@@ -406,7 +509,7 @@ test "no more endpoints than the bound are followed" {
 test "once the work runs out, that endpoint and those after it are not followed" {
     let bounds = WayBounds.standard()
     bounds.work = 6
-    let ways = Ways.new(
+    let ways = way_built(
         bounds, [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_fn(6, 1)], [way_held(50, 5), way_held(51, 2), way_held(52, 5)],
     )
     ways.call(2, 3, true)
@@ -427,17 +530,17 @@ test "the work of the types below a method is counted, and stops a long chain of
         elements.push(way_type(10 + i * 2, 1))
         elements.push(way_method(11 + i * 2, 10 + i * 2))
     }
-    let ways = Ways.new(bounds, elements, [way_held(50, 2)])
+    let ways = way_built(bounds, elements, [way_held(50, 2)])
     ways.call(2, 11, true)
     for i in 0u64..29 { ways.inherits(10 + i * 2, 12 + i * 2, true) }
     assert ways.follow(0) is .None
-    assert ways.visits() > 20 && ways.visits() < 40
+    assert ways.work_done() > 20 && ways.work_done() < 40
 }
 
 test "ways that do not fit the steps are left out, the nearest kept, and their ends stay" {
     let bounds = WayBounds.standard()
     bounds.steps = 3
-    let ways = Ways.new(
+    let ways = way_built(
         bounds,
         [way_file(1), way_fn(2, 1), way_fn(3, 1), way_fn(4, 1), way_fn(5, 1), way_fn(6, 1), way_table(900), way_table(901), way_table(902), way_table(903)],
         [way_held(50, 2)],

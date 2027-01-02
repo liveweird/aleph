@@ -11,9 +11,12 @@
 /// around, and no walk comes to a callable twice.
 ///
 /// An endpoint costs the callables it reaches, each with its hops and uses, once for each of the two walks.
-/// All endpoints together stop at `WayBounds.work`, which counts what can grow past the size of the graph:
-/// the callables walked, the types and methods looked at below called ones, and the lines of the starts.
-/// Memory grows with the elements, the dependencies and those methods below, which the same bound holds.
+/// All endpoints together stop at `WayBounds.work`, which counts one for each callable walked, each hop and
+/// each use gone through, each type and method looked at below called ones, and each line mark and endpoint
+/// inside another at a start. So time is bounded however the calls are tangled: a walk looks at the bound
+/// before each callable, and what passes it is at most the hops of one callable and the uses that one
+/// endpoint reaches. Memory grows with the elements, the dependencies and those methods below, which the
+/// same bound holds.
 namespace aleph.core
 
 /// The version of the rules, recorded with a revision. Raised when the same code would give other ways.
@@ -21,8 +24,8 @@ pub const WAY_RULES: u64 = 1
 
 /// The most callables one endpoint is followed through.
 pub const MAX_WAY_REACH: u64 = 20_000
-/// The most visits of callables, for all endpoints of a revision together. What is looked at below types
-/// and on lines counts as a visit each.
+/// The most work for all endpoints of a revision together: callables walked, hops and uses gone through,
+/// and what is looked at below types and on lines.
 pub const MAX_WAY_WORK: u64 = 5_000_000
 /// The most endpoints of a revision that are followed, in the order of the code.
 pub const MAX_WAY_ENDPOINTS: u64 = 5_000
@@ -62,8 +65,8 @@ pub struct WayElement {
     pub file: u64 = 0,
     /// Its first line, 0 for none.
     pub line: u64 = 0,
-    /// It is declared without a body.
-    pub bodiless: bool = false,
+    /// `.Abstract`: declared without a body. `.Final`: nothing below takes its place.
+    pub abstractness: Option<Abstractness> = .None,
     /// The last part of its key, which tells a method by its name and what it takes.
     pub segment: str = "",
 }
@@ -162,7 +165,7 @@ priv struct WayNode {
     is_table: bool,
     is_callable: bool,
     line: u64,
-    bodiless: bool,
+    abstractness: Option<Abstractness>,
     /// The number of its segment.
     segment: u64,
     /// The node of the type it is a method of.
@@ -246,18 +249,24 @@ priv struct WayTally {
     any: u64,
 }
 
+/// The way to a type or file passed: the visit it goes to, in the walk along every hop where `possible`.
+@derive(Copy)
+priv struct PassedWay { far: u64, possible: bool, visit: u64 }
+
 priv struct KeptSteps {
     steps: Vec<WayStep>,
     at: std.BTreeMap<u64, u64>,
 }
 
-/// The ways of one revision. It is given the elements and endpoints, then the dependencies, and is
-/// then asked for each endpoint in turn.
+/// The ways of one revision. It is given the elements one by one, then the endpoints, then the
+/// dependencies, and is then asked for each endpoint in turn.
 pub struct Ways {
     priv bounds: WayBounds,
     priv nodes: Vec<WayNode>,
     priv places: std.BTreeMap<u64, u64>,
     priv endpoints: Vec<WayEndpoint>,
+    /// The number of each segment that a method has.
+    priv segments: std.BTreeMap<str, u64>,
     /// The first method of each segment of each type.
     priv methods: std.BTreeMap<u64, u64>,
     priv lined: Vec<LineIndex>,
@@ -265,22 +274,16 @@ pub struct Ways {
     priv work: u64,
 }
 
-pub fn Ways.new(bounds: WayBounds, move elements: Vec<WayElement>, move endpoints: Vec<WayEndpoint>) -> Ways {
-    let ways = Ways {
-        bounds, nodes: [], places: std.BTreeMap.new(), endpoints, methods: std.BTreeMap.new(), lined: [],
-        lined_at: std.BTreeMap.new(), work: 0,
+pub fn Ways.new(bounds: WayBounds) -> Ways {
+    Ways {
+        bounds, nodes: [], places: std.BTreeMap.new(), endpoints: [], segments: std.BTreeMap.new(),
+        methods: std.BTreeMap.new(), lined: [], lined_at: std.BTreeMap.new(), work: 0,
     }
-    elements.sort_by(|a: WayElement, b: WayElement| -> std.Ordering { a.id.cmp(b.id) })
-    let segments: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    for element in elements { ways.add(element, mut segments) }
-    for at in 0..ways.endpoints.len() {
-        if ways.callable_of(ways.endpoints[at].parent) is .Some(node) { ways.nodes[node].served.push(at) }
-    }
-    ways
 }
 
-/// Adds the element with the next higher id.
-priv fn Ways.add(mut w: Ways, element: WayElement, mut segments: std.BTreeMap<str, u64>) {
+/// Takes the next element. They come in the order of their ids: a parent that has not come by then is not
+/// found.
+pub fn Ways.element(mut w: Ways, element: WayElement) {
     if element.id >= SPAN || w.places.contains(element.id) { return }
     let node = w.nodes.len()
     let parent: Option<u64> = match element.parent {
@@ -301,11 +304,11 @@ priv fn Ways.add(mut w: Ways, element: WayElement, mut segments: std.BTreeMap<st
     let twin: Option<u64> = .None
     if !is_callable || !std.text.starts_with(element.segment, METHOD_SORT) { method_of = .None }
     if method_of is .Some(of) {
-        segment = match segments.get_cloned(element.segment) {
+        segment = match w.segments.get_cloned(element.segment) {
             .Some(found) => found,
             .None => {
-                let next = segments.len()
-                segments.insert(element.segment.clone(), next)
+                let next = w.segments.len()
+                w.segments.insert(element.segment.clone(), next)
                 next
             },
         }
@@ -315,10 +318,18 @@ priv fn Ways.add(mut w: Ways, element: WayElement, mut segments: std.BTreeMap<st
     w.places.insert(element.id, node)
     w.nodes.push(WayNode {
         id: element.id, category: element.category, is_test: element.is_test, is_table: element.is_table, is_callable,
-        line: element.line, bodiless: element.bodiless, segment, method_of, twin, around, holder, calls: [], insides: [],
+        line: element.line, abstractness: element.abstractness, segment, method_of, twin, around, holder, calls: [], insides: [],
         uses: [], subs: [], below: .None, rows: [], served: [],
     })
     if is_callable && around is .Some(outer) { w.nodes[outer].insides.push(node) }
+}
+
+/// Takes the endpoints, once the elements are in. One is then asked for by its place in the list.
+pub fn Ways.serve(mut w: Ways, move endpoints: Vec<WayEndpoint>) {
+    w.endpoints = endpoints
+    for at in 0..w.endpoints.len() {
+        if w.callable_of(w.endpoints[at].parent) is .Some(node) { w.nodes[node].served.push(at) }
+    }
 }
 
 priv fn Ways.callable_of(w: Ways, id: Option<u64>) -> Option<u64> {
@@ -360,8 +371,8 @@ pub fn Ways.row(mut w: Ways, move row: WayRow) {
     w.nodes[from].rows.push(row)
 }
 
-/// The visits done for the endpoints followed so far, as `WayBounds.work` counts them.
-pub fn Ways.visits(w: Ways) -> u64 { w.work }
+/// What the endpoints followed so far have cost, as `WayBounds.work` counts it.
+pub fn Ways.work_done(w: Ways) -> u64 { w.work }
 
 priv fn Ways.spent(w: Ways) -> bool { w.work > w.bounds.work }
 
@@ -514,7 +525,8 @@ priv fn Ways.start_with(mut w: Ways, row: u64, maybe: bool, mut walk: WayWalk) {
 priv fn Ways.find_below(mut w: Ways, node: u64) {
     if w.nodes[node].below is .Some(_) { return }
     let found: Vec<WayEdge> = []
-    if w.nodes[node].method_of is .Some(root) {
+    let closed = w.nodes[node].abstractness == .Some(.Final)
+    if !closed && w.nodes[node].method_of is .Some(root) {
         let types: Vec<WayEdge> = [WayEdge { to: root, sure: true }]
         let seen: std.BTreeSet<u64> = std.BTreeSet.new()
         let _ = seen.insert(root)
@@ -582,6 +594,7 @@ priv fn Ways.leave(mut w: Ways, mut walk: WayWalk, mut pass: WayPass, at: u64, a
     let node = pass.visits[at].node
     let far = pass.visits[at].far + 1
     if node == w.nodes.len() {
+        w.work += walk.hops.len()
         for maybe in [false, true] {
             for i in 0..walk.hops.len() {
                 let hop = walk.hops[i]
@@ -597,13 +610,15 @@ priv fn Ways.leave(mut w: Ways, mut walk: WayWalk, mut pass: WayPass, at: u64, a
     let below: Vec<WayEdge> = []
     let allowed: u64 = 0
     if w.nodes[node].below is .Some(edges) {
+        w.work += edges.len()
         for edge in edges {
             if w.nodes[edge.to].is_test && !walk.through_tests { continue }
             allowed += 1
             below.push(edge)
         }
     }
-    let only = allowed == 1 && w.nodes[node].bodiless
+    let only = allowed == 1 && w.nodes[node].abstractness == .Some(.Abstract)
+    w.work += w.nodes[node].calls.len() + w.nodes[node].insides.len()
     for maybe in [false, true] {
         for i in 0..w.nodes[node].calls.len() {
             let edge = w.nodes[node].calls[i]
@@ -639,6 +654,7 @@ priv fn Ways.tallies(mut w: Ways, walk: WayWalk, sure: WayPass, all: WayPass) ->
             for use in w.nodes[node].uses { uses.push(use) }
         }
         let user = if from_lines { walk.home } else { node }
+        w.work += uses.len()
         for use in uses {
             if w.nodes[use.table].is_test && !walk.through_tests { continue }
             let key = use.table * 2 + if use.writes { 1 } else { 0 }
@@ -697,21 +713,49 @@ priv fn Ways.way(mut w: Ways, walk: WayWalk, sure: WayPass, all: WayPass) -> End
         let step = if ends[i].possible { w.keep(walk, all, visit, mut kept) } else { w.keep(walk, sure, visit, mut kept) }
         ends[i].step = step
     }
-    let shown = ends.len() == 0
-    let passed: std.BTreeSet<u64> = std.BTreeSet.new()
-    let own = w.nodes[walk.home].holder
-    for second in [false, true] {
-        let visits = if second { all.visits.len() } else { sure.visits.len() }
-        for v in 1..visits {
-            let node = if second { all.visits[v].node } else { sure.visits[v].node }
-            if second && sure.at.contains(node) { continue }
-            let holder = w.nodes[node].holder
-            if holder == own || !passed.insert(holder) { continue }
-            if !shown || passed.len() > PASSED_SHOWN { continue }
-            let _ = if second { w.keep(walk, all, v, mut kept) } else { w.keep(walk, sure, v, mut kept) }
+    let near = w.passed_holders(walk, sure, all)
+    let passed = near.len()
+    if ends.len() == 0 {
+        near.sort_by(|a: PassedWay, b: PassedWay| -> std.Ordering {
+            if a.far != b.far { return a.far.cmp(b.far) }
+            if a.possible != b.possible { return if a.possible { std.Ordering.Greater } else { std.Ordering.Less } }
+            a.visit.cmp(b.visit)
+        })
+        for i in 0..std.num.min(near.len(), PASSED_SHOWN) {
+            let found = near[i]
+            let _ = if found.possible { w.keep(walk, all, found.visit, mut kept) } else { w.keep(walk, sure, found.visit, mut kept) }
         }
     }
-    EndpointWay { reached: walk.seen.len() + 1, passed: passed.len(), cut: walk.cut, ends, steps: kept.steps }
+    EndpointWay { reached: walk.seen.len() + 1, passed, cut: walk.cut, ends, steps: kept.steps }
+}
+
+/// For each type and file passed, that of the start left out, the nearest way to it by either walk: the
+/// sure one where none is shorter. The way to one of them then goes only through nearer ones.
+priv fn Ways.passed_holders(w: Ways, walk: WayWalk, sure: WayPass, all: WayPass) -> Vec<PassedWay> {
+    let found: Vec<PassedWay> = []
+    let at: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let own = w.nodes[walk.home].holder
+    for v in 1..sure.visits.len() {
+        let holder = w.nodes[sure.visits[v].node].holder
+        if holder == own || at.contains(holder) { continue }
+        at.insert(holder, found.len())
+        found.push(PassedWay { far: sure.visits[v].far, possible: false, visit: v })
+    }
+    // The first visit of a holder in the walk along every hop is its nearest.
+    let met: std.BTreeSet<u64> = std.BTreeSet.new()
+    for v in 1..all.visits.len() {
+        let holder = w.nodes[all.visits[v].node].holder
+        if holder == own || !met.insert(holder) { continue }
+        let way = PassedWay { far: all.visits[v].far, possible: true, visit: v }
+        match at.get_cloned(holder) {
+            .Some(place) => if way.far < found[place].far { found[place] = way },
+            .None => {
+                at.insert(holder, found.len())
+                found.push(way)
+            },
+        }
+    }
+    found
 }
 
 /// Keeps the way to the visit `to` among the steps, sharing those it has in common with the ways kept

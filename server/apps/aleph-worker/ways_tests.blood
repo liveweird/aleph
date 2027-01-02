@@ -67,7 +67,7 @@ test "each endpoint is followed to the tables it can reach, and the rows say how
                 assert steps_of(9)? == "8, 11<0 CALL, 2<0 CALL?, 5<2 CALL, 7<3 BELOW"
                 assert steps_of(10)? == "8, 2<0 CALL?, 5<1 CALL, 7<2 BELOW"
                 assert steps_of(14)? == ""
-                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("endpoints=4 way_visits=")
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("endpoints=4 way_work=")
 
                 // A second attempt follows them too. The third goes without, in case this is what ended the
                 // ones before.
@@ -121,6 +121,41 @@ test "each endpoint is followed to the tables it can reach, and the rows say how
                 assert ways_said(revision)? == ""
             }
             sql.exec_script("DROP SCHEMA t_ways_code CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a value is read where something is declared in it, and nothing takes the place of a closed method" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_ways_values")?) } {
+            migrated("t_ways_values")?
+            let _ = queued("repo", 10)?
+            let revision = stored("BUILDING", 0, 0)?
+            let _ = sql"UPDATE repositories SET current_revision_id = $revision".exec()?
+            let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('ELEMENT', 'p.thing', 'p', 'TYPE'), ('ELEMENT', 'spring.endpoint', 'spring', 'CALLABLE'), ('ELEMENT', 'exposed.table', 'exposed', 'VALUE'), ('DEPENDENCY', 'p.calls', 'p', 'CALL'), ('DEPENDENCY', 'p.implements', 'p', 'REALIZATION'), ('DEPENDENCY', 'jakarta.reads_table', 'jakarta', 'ACCESS')".exec()?
+            // 2 declares the value 4, whose object has the method 6. 14 is a value that holds nothing. 2 calls the
+            // closed method 8, and the type 9 below its type has one of the same name.
+            let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, abstractness, file_id, line_start, line_end, connections, name, qualified_name, key) SELECT $revision, e.id, e.parent, 0, e.id, k.id, e.category, FALSE, FALSE, 'WRITTEN', e.abstractness, 0, 1, 1, 0, e.name, 'q' || e.id, e.key FROM (VALUES (0, NULL::int, 'FILE', 'p.thing', NULL::text, 'A', 'file:a'), (1, 0, 'TYPE', 'p.thing', NULL, 'C', 'type:C'), (2, 1, 'CALLABLE', 'p.thing', 'FINAL', 'get', 'type:C|callable:get()'), (3, 2, 'CALLABLE', 'spring.endpoint', NULL, 'GET /orders', '@spring.endpoint:GET /orders'), (4, 2, 'VALUE', 'p.thing', NULL, 'loader', 'value:loader'), (5, 4, 'TYPE', 'p.thing', 'FINAL', 'anon', 'type:anon'), (6, 5, 'CALLABLE', 'p.thing', 'FINAL', 'run', 'type:anon|callable:run()'), (7, 0, 'TYPE', 'p.thing', 'OPEN', 'Base', 'type:Base'), (8, 7, 'CALLABLE', 'p.thing', 'FINAL', 'load', 'type:Base|callable:load()'), (9, 0, 'TYPE', 'p.thing', 'FINAL', 'Sub', 'type:Sub'), (10, 9, 'CALLABLE', 'p.thing', 'FINAL', 'load', 'type:Sub|callable:load()'), (12, 0, 'VALUE', 'exposed.table', NULL, 'users', 'value:users'), (13, 0, 'VALUE', 'exposed.table', NULL, 'orders', 'value:orders'), (14, 1, 'VALUE', 'p.thing', NULL, 'count', 'value:count')) AS e (id, parent, category, kind, abstractness, name, key) JOIN kinds k ON k.name = e.kind".exec()?
+            let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT $revision, d.source, d.target, k.id, 'EXACT', 1, '{1}' FROM (VALUES (2, 8, 'p.calls'), (9, 7, 'p.implements'), (6, 12, 'jakarta.reads_table'), (10, 13, 'jakarta.reads_table')) AS d (source, target, kind) JOIN kinds k ON k.name = d.kind".exec()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new("/nowhere")
+                let running = Running { claim: claimed("w", now_ms())?, limits: Limits.standard(), renew_due: std.sys.Clock.now() + 60_000_000_000 }
+                duty.record_ways(signals, mut running, revision)?
+                assert starts_now()? == "3 3 2"
+                assert ends_now()? == "3 12 r 1 1 1"
+                assert steps_of(3)? == "2, 6<0 INSIDE"
+
+                // Open, the called method may be the one of the type below.
+                forget_ways()?
+                let _ = sql"UPDATE elements SET abstractness = 'OPEN' WHERE revision_id = $revision AND id = 8".exec()?
+                duty.record_ways(signals, mut running, revision)?
+                assert starts_now()? == "3 4 3"
+                assert ends_now()? == "3 12 r 1 1 1, 3 13 r? 2 1 3"
+            }
+            sql.exec_script("DROP SCHEMA t_ways_values CASCADE")?
         }
     }
 }
