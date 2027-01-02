@@ -5,6 +5,7 @@ import {
   accessUses,
   allPackages,
   columnPage,
+  columnsThatFit,
   columnsOf,
   COLUMNS_AT_ONCE,
   filterGroups,
@@ -201,5 +202,30 @@ describe("moving between the names of the matrix", () => {
 
   it("writes the address of one table's page", () => {
     expect(tablePath(3, 5, 11)).toBe("/repositories/3/tables?revision=5&table=11");
+  });
+});
+
+describe("the columns that fit", () => {
+  // Names of 240 and columns of 34, so a room of 240 and k columns of 34.
+  const widths = { names: 240, column: 34 };
+  const room = (columns: number) => 240 + columns * 34;
+
+  test.each([
+    ["the room is not known", 0, 40, 24],
+    ["17 columns have room, of which one is for all and one for the rest", room(17), 40, 15],
+    ["a pixel less takes one away", room(17) - 1, 40, 14],
+    ["every column fits beside the one for all", room(17), 16, 16],
+    ["one more does not, and the rest takes a column", room(17), 17, 15],
+    ["there is room for more than a page ever holds", room(60), 40, 24],
+    ["there is room for more than a page and for every column", room(60), 30, 24],
+    ["there is little room", room(5), 40, 6],
+    ["there is none", 100, 40, 6],
+  ])("where %s", (_, space, total, shown) => {
+    expect(columnsThatFit(space, total, widths)).toBe(shown);
+  });
+
+  test("pages by the size it is given", () => {
+    const columns = Array.from({ length: 14 }, (_, index) => index);
+    expect(columnPage(columns, 2, 6)).toMatchObject({ pages: 3, first: 7, last: 12, shown: [6, 7, 8, 9, 10, 11] });
   });
 });

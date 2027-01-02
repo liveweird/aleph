@@ -61,6 +61,8 @@ Each has its own words, and none is shown as another:
 - They are about the listed endpoints, and say so where the list was cut (`totalEndpoints`).
 - "Can write" counts sure ways; possible ones are said apart. Aleph says that it found none, never that there is none.
 - A table is called unreached only where every endpoint and table is listed, followed and whole, and test tables never.
+- Where no endpoint is found for a table, the sentence and the table's panel say that Aleph may have missed a way: a
+  table passed to a shared helper as an argument is not followed.
 - What is declared twice leaves out methods and paths that could not be read whole.
 - With no table in the revision there is no "Only GET that can write", and the sentences about writes give way to one.
 
@@ -71,7 +73,10 @@ Reached by the switch "By path / By table" and by the name of a table anywhere o
 - **Tables against the first part of the path** (`components/EndpointTableMatrix.tsx`, `utils/endpoints.ts`
   `tableMatrix`). A leading `api`, `rest` or version such as `v1` is passed over; a path with no other part is in the
   column `/`. Columns are ordered by how many endpoints they have, tables by how many lead to them.
-- **Paged at 24 columns with the rest summed**, as the matrix of the tables page, and moved over with the same keys.
+- **A page holds the columns that fit**, beside the names, the column of the rest summed and "endpoints in all"
+  (`utils/tables.ts` `columnsThatFit`): at most 24, as on the tables page, and at least 6, below which it scrolls, as on a
+  phone. Where all fit there is no pager. The number is counted from the width of the frame, never from the table's, and
+  the first column on show is kept when it changes. It is moved over with the keys of the tables page.
 - **A mark's size counts endpoints**, each once for a read and once for a write; hollow where all are only possible.
   The last column, which stays in view, is how many lead to the table in all, or "none".
 - **The head of a column shows the paths with that part**: "By path" with the part as its filter, a step for Back.

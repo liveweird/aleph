@@ -175,7 +175,7 @@ describe("the tree of paths", () => {
       "Endpoints that can lead to a table: 6 of 8. For the others Aleph found no table.",
       "GET endpoints that can write a table: 1 of 5, for example GET /users. Show only these",
       "DELETE /users/{id} can write the most tables that Aleph found: 2.",
-      "No endpoint outside test code is seen to lead to audit_log.",
+      "No endpoint outside test code is seen to lead to audit_log. Aleph may have missed a way, for example when a table is passed to a shared helper.",
       "Methods and paths declared more than once in one module: 1, for example GET /health.",
     ]);
     const list = screen.getByRole("list", { name: "What stands out" });
@@ -535,9 +535,9 @@ describe("the filters", () => {
     await userEvent.click(screen.getByRole("switch", { name: "Count tests too" }));
 
     expect(localStorage.getItem("aleph.viewSettings.endpoints.tests")).toBe("true");
-    expect(sentences()).toContain("No endpoint outside test code is seen to lead to audit_log.");
+    expect(sentences()).toContain("No endpoint outside test code is seen to lead to audit_log. Aleph may have missed a way, for example when a table is passed to a shared helper.");
     await act(async () => answer());
-    await waitFor(() => expect(sentences()).toContain("No endpoint is seen to lead to audit_log."));
+    await waitFor(() => expect(sentences()).toContain("No endpoint is seen to lead to audit_log. Aleph may have missed a way, for example when a table is passed to a shared helper."));
   });
 });
 
@@ -638,7 +638,7 @@ describe("what is not known", () => {
       "Endpoints that can lead to a table: 2 of 3. For the others Aleph found no table.",
       "Followed GET endpoints: 1. Aleph found no write behind any of them.",
       "PUT /b and others (1) can write the most tables that Aleph found, each 1.",
-      expect.stringMatching(/^No endpoint outside test code is seen to lead to t2, .*t11\.$/),
+      expect.stringMatching(/^No endpoint outside test code is seen to lead to t2, .*t11\. Aleph may have missed a way, /),
     ]);
   });
 
@@ -811,7 +811,11 @@ describe("the picture by table", () => {
     expect(side).toHaveTextContent("GET /ain the function that serves it, possible");
     expect(marks(side)).toEqual(["WRITES hollow", "READS hollow"]);
 
+    const missed = "Aleph may have missed a way, for example when a table is passed to a shared helper.";
+    // Both were found for this one, possibly at least.
+    expect(tablePanel()).not.toHaveTextContent(missed);
     await press(await matrix(), "audit_log");
+    expect(tablePanel()).toHaveTextContent(missed);
     expect(headings(tablePanel())).toEqual([
       "audit_log",
       "Aleph found no endpoint outside test code that can write it.",
@@ -917,6 +921,53 @@ describe("the picture by table", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByText("Parts 25–26 of 26")).toBeInTheDocument();
+  });
+
+  test("pages by the room there is, keeping the first column shown, with no pager where all fit", async () => {
+    const observed: { node: Element; resize: (width: number) => void }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        notify: ResizeObserverCallback;
+        constructor(notify: ResizeObserverCallback) {
+          this.notify = notify;
+        }
+        observe(node: Element) {
+          const resize = (width: number) =>
+            this.notify([{ borderBoxSize: [{ inlineSize: width, blockSize: 100 }], contentRect: {} } as unknown as ResizeObserverEntry], this);
+          observed.push({ node, resize });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const endpoints = Array.from({ length: 14 }, (_, id) => endpoint(id, "GET", `/p${String(id).padStart(2, "0")}`));
+    stubApi({ endpoints: endpointsOf(endpoints, { leads: endpoints.map((one) => lead(one.id, USERS, "READS")) }) });
+    renderPage("?revision=5&view=tables");
+    const table = await matrix();
+    const region = screen.getByRole("region", { name: "Tables and the first parts of paths" });
+    // Names of 15rem and columns of 2.125rem, at 16 pixels: this is room for `columns` of them.
+    const resize = (columns: number) =>
+      act(() => observed.filter((one) => one.node === region.parentElement).at(-1)!.resize(240 + columns * 34));
+    const heads = () => within(table).queryAllByRole("button", { name: /^\/p/ }).map((head) => head.textContent);
+
+    // Ten have room: eight parts, the rest and all.
+    resize(10);
+    await waitFor(() => expect(screen.getByText("Parts 1–8 of 14")).toBeInTheDocument());
+    expect(within(table).getByRole("columnheader", { name: "in 6 other parts" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(heads()[0]).toBe("/p08");
+
+    // Narrower: the page that holds the first column shown.
+    resize(8);
+    await waitFor(() => expect(screen.getByText("Parts 7–12 of 14")).toBeInTheDocument());
+    expect(heads()).toContain("/p08");
+
+    // Wider than them all: every part, and neither a pager nor a column of the rest.
+    resize(15);
+    await waitFor(() => expect(heads()).toHaveLength(14));
+    expect(screen.queryByRole("navigation", { name: "Pages of path parts" })).not.toBeInTheDocument();
+    expect(within(table).queryByRole("columnheader", { name: /other part/ })).not.toBeInTheDocument();
   });
 
   test("names the module of an endpoint where there is more than one, in Polish too", async () => {

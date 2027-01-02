@@ -8,7 +8,15 @@ import type { TableMatrix, TableRow } from "../utils/endpoints";
 import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import { PAGER_CONTROL_NAMES } from "../utils/pager";
-import { columnPage, matrixMove, summed, type ColumnPage, type Counts, type MatrixAxis } from "../utils/tables";
+import {
+  columnPage,
+  columnsThatFit,
+  matrixMove,
+  summed,
+  type ColumnPage,
+  type Counts,
+  type MatrixAxis,
+} from "../utils/tables";
 import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import own from "./Endpoints.module.css";
@@ -17,6 +25,12 @@ import classes from "./Tables.module.css";
 import TableUseMark from "./TableUseMark";
 
 type Words = ReturnType<typeof useEndpointUseWords>;
+
+/**
+ * The least the column of the names takes and what every other column takes, in rem. They are set on the matrix as its
+ * style sheet's variables, and the columns of a page are counted with them.
+ */
+const WIDTHS = { names: 15, column: 2.125 };
 
 /** One cell: the marks, the words for them, and both in its hint. */
 function Cell({ counts, table, where, words }: { counts: Counts | undefined; table: string; where: string; words: Words }) {
@@ -64,9 +78,9 @@ const Cells = memo(function Cells({
 });
 
 /**
- * Which endpoints lead to each table: a row for each table and a column for each first part of the paths, paged as the
- * matrix of the tables page with the rest summed, and how many endpoints in all. The names are one stop for the Tab key,
- * and the arrow keys move between them.
+ * Which endpoints lead to each table: a row for each table and a column for each first part of the paths, and how many
+ * endpoints in all. A page holds the columns that fit, with the rest summed, so that no row's marks are out of view. The
+ * names are one stop for the Tab key, and the arrow keys move between them.
  */
 export default function EndpointTableMatrix({
   matrix,
@@ -84,11 +98,21 @@ export default function EndpointTableMatrix({
 }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
-  const [asked, setAsked] = useState(1);
-  const page = useMemo(() => columnPage(matrix.sections, asked), [matrix.sections, asked]);
   const words = useEndpointUseWords();
   const { root, onFocus } = useOneTabStop();
   const { ref: frame, width } = useElementSize<HTMLDivElement>();
+  // Read before the first picture is painted; the observer's width comes a frame later.
+  const [first, setFirst] = useState(0);
+  useLayoutEffect(() => setFirst(root.current!.clientWidth), [root]);
+  // The room of the frame, which does not depend on what is drawn in it.
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const size = columnsThatFit(width || first, matrix.sections.length, {
+    names: WIDTHS.names * rem,
+    column: WIDTHS.column * rem,
+  });
+  // The first column of the page asked for is kept, not its number: it stays on show when the width changes.
+  const [from, setFrom] = useState(0);
+  const page = useMemo(() => columnPage(matrix.sections, Math.floor(from / size) + 1, size), [matrix.sections, from, size]);
   const [fits, setFits] = useState(false);
   useLayoutEffect(() => {
     setFits(root.current!.querySelector("table")!.offsetWidth <= Math.ceil(width));
@@ -123,7 +147,7 @@ export default function EndpointTableMatrix({
           <Pagination
             size="xs"
             value={page.page}
-            onChange={setAsked}
+            onChange={(next) => setFrom((next - 1) * size)}
             total={page.pages}
             siblings={0}
             withEdges
@@ -134,6 +158,7 @@ export default function EndpointTableMatrix({
       <Box
         ref={root}
         className={classes.viewport}
+        style={{ "--row-head": `${WIDTHS.names}rem`, "--column": `${WIDTHS.column}rem` }}
         data-fits={fits || undefined}
         role="region"
         aria-label={t("endpoints.tables.region")}

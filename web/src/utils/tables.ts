@@ -82,6 +82,21 @@ export function columnsOf(groups: readonly TableGroup[], used: UsedBy, names: Ma
 
 export const COLUMNS_AT_ONCE = 24;
 
+/** With fewer columns than this a matrix says too little, and it scrolls instead. */
+const FEWEST_COLUMNS = 6;
+
+/**
+ * How many columns a page of a matrix holds so that it is all in view in `room`, beside the names: every one where
+ * `total` fits with the column of what they come to in all, else as many as leave room for a column of the rest as well.
+ * With the room not known yet, as many as a page ever holds.
+ */
+export function columnsThatFit(room: number, total: number, { names, column }: { names: number; column: number }): number {
+  if (room <= 0) return COLUMNS_AT_ONCE;
+  const beside = Math.floor((room - names) / column) - 1;
+  const fit = total <= beside ? beside : beside - 1;
+  return Math.max(FEWEST_COLUMNS, Math.min(COLUMNS_AT_ONCE, fit));
+}
+
 export interface ColumnPage<Column = number> {
   page: number;
   pages: number;
@@ -93,18 +108,18 @@ export interface ColumnPage<Column = number> {
   hidden: Column[];
 }
 
-export function columnPage<Column>(columns: readonly Column[], asked: number): ColumnPage<Column> {
-  const pages = Math.max(1, Math.ceil(columns.length / COLUMNS_AT_ONCE));
+export function columnPage<Column>(columns: readonly Column[], asked: number, size = COLUMNS_AT_ONCE): ColumnPage<Column> {
+  const pages = Math.max(1, Math.ceil(columns.length / size));
   const page = Math.min(asked, pages);
-  const from = (page - 1) * COLUMNS_AT_ONCE;
-  const shown = columns.slice(from, from + COLUMNS_AT_ONCE);
+  const from = (page - 1) * size;
+  const shown = columns.slice(from, from + size);
   return {
     page,
     pages,
     first: from + 1,
     last: from + shown.length,
     shown,
-    hidden: [...columns.slice(0, from), ...columns.slice(from + COLUMNS_AT_ONCE)],
+    hidden: [...columns.slice(0, from), ...columns.slice(from + size)],
   };
 }
 

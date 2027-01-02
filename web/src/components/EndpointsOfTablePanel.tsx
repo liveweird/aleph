@@ -167,6 +167,11 @@ export default function EndpointsOfTablePanel({
       {ACCESSES.map((access) => (
         <Section key={access} access={access} found={found[access]} looked={looked} {...told} />
       ))}
+      {ACCESSES.some((access) => found[access].length === 0) && (
+        <Text size="xs" c="dimmed">
+          {t("endpoints.find.missed")}
+        </Text>
+      )}
     </Stack>
   );
 }

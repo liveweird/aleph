@@ -103,7 +103,8 @@ export default function EndpointFindings({
                     <Listed between=", " more={unreached.length - NAMED} items={unreached.slice(0, NAMED).map(table)} />
                   ),
                 }}
-              />
+              />{" "}
+              {t("endpoints.find.missed")}
             </List.Item>
           )}
         </>
