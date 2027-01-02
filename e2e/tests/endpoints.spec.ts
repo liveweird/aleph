@@ -124,6 +124,8 @@ test("a table's name leads to the endpoints of the table, and Back returns", asy
   await chip.getByRole("link", { name: "users", exact: true }).click();
 
   await expect(matrix(page)).toBeVisible();
+  // The name that was pressed went with the other picture: the focus is on the heading of this one.
+  await expect(page.getByRole("heading", { level: 3, name: "Which endpoints lead to each table", exact: true })).toBeFocused();
   expect(address(page).get("view")).toBe("tables");
   await expect(matrix(page).getByRole("columnheader")).toHaveText([
     "Table",
@@ -151,6 +153,7 @@ test("a table's name leads to the endpoints of the table, and Back returns", asy
   await matrix(page).getByRole("button", { name: "/orders", exact: true }).click();
   await expect(rows(page)).toHaveText(["/orders/latest"]);
   await expect(page.getByRole("textbox", { name: "Part of a path" })).toHaveValue("/orders");
+  await expect(page.getByRole("heading", { level: 3, name: "What each endpoint leads to", exact: true })).toBeFocused();
 
   await page.goBack();
   await expect(tablePanel(page).getByRole("heading", { level: 3, name: "carts", exact: true })).toBeVisible();

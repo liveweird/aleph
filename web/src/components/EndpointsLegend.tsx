@@ -76,7 +76,7 @@ export default function EndpointsLegend({ tables, notFollowed, cut }: { tables: 
       {tables && <Uses size={t("endpoints.legend.size")} />}
       <Item mark={<NoTableDot />}>{t("endpoints.legend.none")}</Item>
       {notFollowed && <Item mark={sign("?")}>{t("endpoints.legend.notFollowed")}</Item>}
-      {cut && <Item mark={sign("+")}>{t("endpoints.legend.cut")}</Item>}
+      {cut && <Item mark={sign("+")}>{t(tables ? "endpoints.legend.cut" : "endpoints.legend.cutAlone")}</Item>}
     </Group>
   );
 }

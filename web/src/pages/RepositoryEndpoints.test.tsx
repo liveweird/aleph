@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { QueryClient } from "@tanstack/react-query";
 import type { Endpoints, EndpointWays } from "../api/endpoints";
 import type { Revision } from "../api/revisions";
 import i18n from "../i18n";
@@ -37,22 +38,25 @@ function stubApi({
   ways = waysAnswer(),
   revision = {},
   element = elementDetail({ id: USERS, name: "users", kind: "exposed.table", category: "VALUE" }),
+  current = () => currentRevision,
 }: {
   endpoints?: Endpoints | Response;
   ways?: EndpointWays | Response;
   revision?: Partial<Revision>;
   /** What the panel of an element answers. */
   element?: ReturnType<typeof elementDetail>;
+  /** The repository's current revision, asked each time. */
+  current?: () => typeof currentRevision;
 } = {}) {
   const answer = (body: unknown) => () => (body instanceof Response ? body.clone() : jsonResponse(200, body));
   const api = mockFetch([
     {
       match: "/api/v1/repositories/3",
-      respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob() })),
+      respond: () => jsonResponse(200, repositoryResponse({ currentRevision: current(), latestJob: indexJob() })),
     },
     { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse(revision)) },
     { match: "/api/v1/kinds", respond: answer(KINDS) },
-    { match: /\/revisions\/5\/endpoints(\?|$)/, respond: answer(endpoints) },
+    { match: /\/revisions\/[56]\/endpoints(\?|$)/, respond: answer(endpoints) },
     { match: /\/revisions\/5\/elements\/\d+\/ways$/, respond: answer(ways) },
     {
       match: /\/api\/v1\/revisions\/5\/elements\/\d+$/,
@@ -85,7 +89,7 @@ function Address() {
   );
 }
 
-function renderPage(search = "") {
+function renderPage(search = "", queryClient?: QueryClient) {
   return renderWithProviders(
     <>
       <Routes>
@@ -93,7 +97,7 @@ function renderPage(search = "") {
       </Routes>
       <Address />
     </>,
-    { route: `/repositories/3/endpoints${search}` },
+    { route: `/repositories/3/endpoints${search}`, queryClient },
   );
 }
 
@@ -286,7 +290,62 @@ describe("the tree of paths", () => {
     await userEvent.keyboard("{Control>}{ArrowDown}{/Control}{ArrowUp}{ArrowUp}{ArrowUp}");
     // Up from a mark goes to the marks of its column, and no further than the last of them.
     expect(cell(/^GET \/health/)).toHaveFocus();
-    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    // A key on the table itself, which is no place in the tree, is left to the browser.
+    expect(fireEvent.keyDown(grid, { key: "ArrowDown" })).toBe(true);
+    expect(cell(/^GET \/health/)).toHaveFocus();
+    scrolled.mockRestore();
+  });
+
+  test("keeps the keys in the tree where a mark opens a row that then has no mark of its own", async () => {
+    const paths = ["/api/v1/a", "/api/v1/b", "/x", "/y", "/z"];
+    stubApi({ endpoints: endpointsOf(paths.map((path, index) => endpoint(index + 1, "GET", path))) });
+    renderPage();
+    const grid = await tree();
+
+    cell(/^GET \/api\/v1 and below, 2 endpoints/).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(names(grid)).toContain("/a");
+    expect(opener(grid, "api")).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(cell(/^GET \/api\/v1\/a:/)).toHaveFocus();
+  });
+
+  test("opens the rows over an endpoint chosen while a filter held", async () => {
+    const paths = ["/a/b/c", "/a/d", "/x", "/y", "/z"];
+    stubApi({ endpoints: endpointsOf(paths.map((path, index) => endpoint(index + 1, "GET", path))) });
+    renderPage();
+    await tree();
+    await userEvent.click(screen.getByRole("textbox", { name: "Part of a path" }));
+    await userEvent.paste("b/c");
+    // Filtered, the endpoint is alone, its whole path in one row.
+    await userEvent.click(cell(/^GET \/a\/b\/c:/));
+    await userEvent.click(screen.getByRole("button", { name: "Clear the part of a path" }));
+
+    expect(names(await tree())).toContain("/b/c");
+    expect(cell(/^GET \/a\/b\/c:/)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("opens and brings into view the chosen endpoint that a filter had left out", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const paths = ["/a/b", "/a/c", "/x", "/y", "/z"];
+    const data = endpointsOf(
+      paths.map((path, index) => endpoint(index + 1, "GET", path)),
+      { leads: [lead(1, USERS, "WRITES")] },
+    );
+    stubApi({ endpoints: data });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+    // The rows over the chosen endpoint start open.
+    await userEvent.click(screen.getByRole("button", { name: "Close all" }));
+    await userEvent.click(screen.getByRole("textbox", { name: "Part of a path" }));
+    await userEvent.paste("x");
+    scrolled.mockClear();
+
+    await userEvent.click(within(screen.getByRole("list", { name: "What stands out" })).getAllByRole("link", { name: "GET /a/b" })[0]);
+
+    const pressed = cell(/^GET \/a\/b:/);
+    expect(pressed).toHaveAttribute("aria-pressed", "true");
+    expect(scrolled.mock.contexts).toContain(pressed);
     scrolled.mockRestore();
   });
 
@@ -389,7 +448,7 @@ describe("the ways to the tables", () => {
 
   test("tells a read and a write of one table apart where they are not alike", async () => {
     const data = endpointsOf([endpoint(1, "GET", "/users", { line: 7, lineEnd: 7 })], {
-      leads: [lead(1, USERS, "READS"), lead(1, USERS, "WRITES", true), lead(1, 72, "READS"), lead(1, 72, "WRITES")],
+      leads: [lead(1, USERS, "READS"), lead(1, USERS, "WRITES", true), lead(1, 72, "READS"), { ...lead(1, 72, "WRITES"), users: 3 }],
     });
     const ways = waysAnswer({
       steps: [wayStep(0, "routes")],
@@ -409,7 +468,8 @@ describe("the ways to the tables", () => {
     expect(within(list).getByRole("listitem").firstElementChild!.textContent).toBe(
       "routesline 7can read usersused the same way in 1 more functioncan write userspossiblecan read orders",
     );
-    expect(panel()).toHaveTextContent("No way is shown to:can write orders");
+    // Where no function is shown, all of them are counted.
+    expect(panel()).toHaveTextContent("No way is shown to:can write ordersused this way in 3 functions");
   });
 
   test("says both of a chip that reads surely and writes possibly", async () => {
@@ -464,7 +524,7 @@ describe("the filters", () => {
   test("opens what a part of a path matches, as one step of the history", async () => {
     stubApi();
     renderPage();
-    const grid = await tree();
+    await tree();
 
     await userEvent.click(screen.getByRole("textbox", { name: "Part of a path" }));
     await userEvent.paste("orders");
@@ -478,7 +538,6 @@ describe("the filters", () => {
     await userEvent.click(screen.getByRole("button", { name: "back" }));
     expect(screen.getByRole("textbox", { name: "Part of a path" })).toHaveValue("");
     expect(names(await tree())).toHaveLength(5);
-    expect(grid).toBeDefined();
   });
 
   test("shows only the GET that can write, and everything again", async () => {
@@ -564,7 +623,7 @@ describe("what is not known", () => {
     ];
     stubApi({ endpoints: endpointsOf(endpoints, { leads: [lead(1, USERS, "READS"), lead(3, USERS, "WRITES", true)] }) });
     renderPage();
-    const grid = await tree();
+    await tree();
 
     const some = cell("GET /a and below, 2 endpoints: can read 1 table; not followed among them: 1");
     expect(some).toHaveTextContent("?2");
@@ -597,7 +656,6 @@ describe("what is not known", () => {
     const list = screen.getByRole("table", { name: "Endpoints and the tables they lead to" });
     expect(within(list).getAllByRole("cell", { name: "not followed" })).toHaveLength(4);
     expect(within(list).getAllByRole("cell", { name: "(there can be more)" })).toHaveLength(3);
-    expect(grid).toBeDefined();
   });
 
   test("says that nothing was followed without naming numbers of it", async () => {
@@ -620,6 +678,18 @@ describe("what is not known", () => {
     expect(screen.queryByRole("switch", { name: "Only GET that can write" })).not.toBeInTheDocument();
     expect(screen.getByRole("list", { name: "What the marks mean" })).not.toHaveTextContent("reads");
     expect(screen.queryByText(/^A mark sums up/)).not.toBeInTheDocument();
+
+    // Where Aleph stopped early there can be no more tables either.
+    const stopped = cell("GET /b: Aleph found no table; Aleph stopped early");
+    expect(screen.getByRole("list", { name: "What the marks mean" })).toHaveTextContent(/Aleph stopped early$/);
+    await userEvent.click(stopped);
+    expect(panel()).toHaveTextContent("Aleph found no table.Aleph stopped after following 3 functions.");
+    expect(panel()).not.toHaveTextContent("more tables");
+    await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
+    const list = screen.getByRole("table", { name: "Endpoints and the tables they lead to" });
+    expect(within(list).queryByRole("cell", { name: "(there can be more)" })).not.toBeInTheDocument();
+    expect(within(list).getAllByRole("cell", { name: "none found" })).toHaveLength(4);
+
     await userEvent.click(screen.getByRole("switch", { name: "Count tests too" }));
     await waitFor(() => expect(sentences()[0]).toMatch(/^Aleph found no table in the code\./));
   });
@@ -664,7 +734,7 @@ describe("what is not known", () => {
     await tree();
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Only the first 8 of 3,000 endpoints are listed. What is said below is about them. Dependencies are missing from indexed files whose references were not read: 2.",
+      "Only the first 8 of 3,000 endpoints are listed, and maybe not every table. What is said below is about what is listed. Dependencies are missing from indexed files whose references were not read: 2.",
     );
     expect(sentences().join()).not.toMatch(/seen to lead/);
     expect(panel()).toHaveTextContent("The endpoint in the address is not listed here");
@@ -707,6 +777,23 @@ describe("what is not known", () => {
     await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Close" }));
     expect(screen.queryByText(/A newer index replaced/)).not.toBeInTheDocument();
   });
+});
+
+test("drops the chosen endpoint when a newer index arrives, and says so", async () => {
+  let head = currentRevision;
+  stubApi({ current: () => head });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderPage("?revision=5&endpoint=1", client);
+  await tree();
+  expect(panel()).toHaveTextContent("GET /users");
+
+  head = { ...currentRevision, id: 6 };
+  await act(() => client.invalidateQueries({ queryKey: ["repositories"] }));
+
+  await waitFor(() => expect(address()).toBe("?revision=6"));
+  expect(screen.getByText("A newer index replaced the one in the address, so no endpoint or table is chosen.")).toBeInTheDocument();
+  await tree();
+  expect(panel()).toHaveTextContent("No endpoint chosen");
 });
 
 test("speaks Polish", async () => {
@@ -841,6 +928,36 @@ describe("the picture by table", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Clear the filters" }));
     expect(address()).toBe("?revision=5&view=tables&table=71");
     expect(screen.queryByText(note)).not.toBeInTheDocument();
+  });
+
+  test("puts the focus in the new picture when what was pressed went with the old one", async () => {
+    stubApi({ ways: SHOP_WAYS });
+    renderPage("?revision=5&view=tables&table=71");
+    const pictured = (name: string) => screen.getByRole("heading", { level: 3, name });
+    const press = async (element: HTMLElement) => {
+      element.focus();
+      await userEvent.keyboard("{Enter}");
+    };
+    const aside = () => screen.getByRole("complementary", { name: "The chosen table" });
+    await screen.findByRole("table", { name: /^Which endpoints lead to each table/ });
+
+    // An endpoint of the table's panel: to its mark.
+    await press(within(aside()).getByRole("link", { name: "GET /users" }));
+    await waitFor(() => expect(cell(/^GET \/users:/)).toHaveFocus());
+
+    // A table's name on the way: to the heading of the picture by table.
+    await press(within(await screen.findByRole("list", { name: /^The way from / })).getByRole("link", { name: "orders" }));
+    await waitFor(() => expect(pictured("Which endpoints lead to each table")).toHaveFocus());
+
+    // The head of a column: to the heading of the picture by path, or the chosen mark where it is among them.
+    await press(screen.getByRole("button", { name: "/health" }));
+    await waitFor(() => expect(pictured("What each endpoint leads to")).toHaveFocus());
+
+    // The switch stays, and so does the focus on it.
+    const other = screen.getByRole("radio", { name: "By table" });
+    await userEvent.click(other);
+    await screen.findByRole("table", { name: /^Which endpoints lead to each table/ });
+    expect(other).toHaveFocus();
   });
 
   test("shows the paths with a part in them from the head of its column", async () => {

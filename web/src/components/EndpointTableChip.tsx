@@ -20,6 +20,7 @@ export default function EndpointTableChip({
   holder,
   accesses,
   more = 0,
+  users = 0,
   onOpen,
 }: {
   table: { id: number; name: string };
@@ -27,6 +28,8 @@ export default function EndpointTableChip({
   accesses: { access: Access; possible: boolean }[];
   /** How many other functions use the table in the same way, which the way does not go to. */
   more?: number;
+  /** How many functions use the table in this way, where no way is shown to any of them. */
+  users?: number;
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -48,6 +51,11 @@ export default function EndpointTableChip({
       {more > 0 && (
         <Text component="span" size="xs" c="dimmed">
           {t("endpoints.chip.more", { count: more, value: formatCount(more, i18n.resolvedLanguage) })}
+        </Text>
+      )}
+      {users > 0 && (
+        <Text component="span" size="xs" c="dimmed">
+          {t("endpoints.chip.used", { count: users, value: formatCount(users, i18n.resolvedLanguage) })}
         </Text>
       )}
     </span>

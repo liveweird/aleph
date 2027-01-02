@@ -74,7 +74,8 @@ export function useEndpointsAddress(currentRevision: number) {
     /** Starting to filter is a step that Back returns from; typing on is not one for each letter. */
     search: (next: string) => {
       setDraft({ typed: next, over: q });
-      move({ q: next }, q !== "");
+      // By what was typed, not by the address: a key can be pressed before the address has the one before it.
+      move({ q: next }, (draft?.typed ?? q) !== "");
     },
     filterWrites: (next: boolean) => move({ writeOnly: next }),
     /** The GET endpoints that can write, all of them. */

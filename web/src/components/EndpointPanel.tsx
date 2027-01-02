@@ -92,7 +92,11 @@ function Leading({ endpoint, revisionId, leads, tables, holders, onOpen, onTable
     <>
       {/* The sentence about the limit is its own, with how far it came. */}
       <Text size="sm">{capitalized(words({ ...tallyOf([endpoint], leads), cut: 0 }, 1), i18n.resolvedLanguage)}</Text>
-      {endpoint.cut && <Text size="sm">{t("endpoints.panel.cut", { value: count(endpoint.reached) })}</Text>}
+      {endpoint.cut && (
+        <Text size="sm">
+          {t(tables.size === 0 ? "endpoints.panel.cutAlone" : "endpoints.panel.cut", { value: count(endpoint.reached) })}
+        </Text>
+      )}
       {led.length === 0 && endpoint.passed > 0 && (
         <Text size="sm">{t("endpoints.panel.passed", { value: count(endpoint.passed) })}</Text>
       )}

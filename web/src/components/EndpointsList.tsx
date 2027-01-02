@@ -42,6 +42,8 @@ export default function EndpointsList({
   const led = (endpoint: EndpointSummary, access: Access) => {
     if (!endpoint.followed) return t("endpoints.list.notFollowed");
     const found = (leads.get(endpoint.id) ?? []).filter((lead) => lead.access === access);
+    // With no table at all, stopping early can have missed none.
+    const more = endpoint.cut && tables.size > 0;
     return (
       <>
         {found.map((lead, index) => (
@@ -51,8 +53,8 @@ export default function EndpointsList({
             {lead.possible && ` (${t("endpoints.chip.possible")})`}
           </Fragment>
         ))}
-        {found.length === 0 && !endpoint.cut && t("endpoints.list.none")}
-        {endpoint.cut && ` ${t("endpoints.list.cut")}`}
+        {found.length === 0 && !more && t("endpoints.list.none")}
+        {more && ` ${t("endpoints.list.cut")}`}
       </>
     );
   };

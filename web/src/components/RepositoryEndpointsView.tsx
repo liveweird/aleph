@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Anchor, Box, Flex, Group, Paper, SegmentedControl, Stack, Switch, Text, Title, VisuallyHidden } from "@mantine/core";
 import { IconRoute } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -82,10 +82,25 @@ function Answer({
   const { leads, grouped, findings } = read;
   const filtered = q !== "" || writeOnly;
   const listed = useMemo(() => filterEndpoints(data.endpoints, leads, { q, writeOnly }), [data, leads, q, writeOnly]);
-  const trees = useMemo(() => moduleTrees(listed, data.modules, grouped), [listed, data.modules, grouped]);
-  const opened = useOpenedRows(trees, endpointId, revealed);
+  const whole = useMemo(() => moduleTrees(data.endpoints, data.modules, grouped), [data, grouped]);
+  const trees = useMemo(
+    () => (filtered ? moduleTrees(listed, data.modules, grouped) : whole),
+    [filtered, listed, data.modules, grouped, whole],
+  );
+  // By the tree of all endpoints: what is opened for one is then open whatever is filtered, now or later.
+  const opened = useOpenedRows(whole, endpointId, revealed);
   const chosen = data.endpoints.find((one) => one.id === endpointId);
   const panel = useMemo(() => (chosen ? alongside(data.endpoints, chosen) : []), [data, chosen]);
+  const shownView = useRef(view);
+  useEffect(() => {
+    if (shownView.current === view) return;
+    shownView.current = view;
+    // What was pressed went with the other picture, and the focus with it: on to the chosen mark, or to the heading.
+    if (document.activeElement !== document.body) return;
+    const heading = document.getElementById(view === "paths" ? "endpoints-picture" : "endpoints-tables");
+    const mark = heading?.closest("section")?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    (mark ?? heading)?.focus();
+  }, [view]);
   const reveal = (id: number) => {
     setRevealed((times) => times + 1);
     choose(id, !listed.some((one) => one.id === id));
@@ -123,7 +138,7 @@ function Answer({
           <Flex direction={{ base: "column", lg: "row" }} align={{ base: "stretch", lg: "flex-start" }} gap="md">
             <Paper component="section" withBorder radius="md" p="sm" flex="1 1 24rem" miw={0} aria-labelledby="endpoints-picture">
               <Stack gap="xs">
-                <Title order={3} size="h5" id="endpoints-picture">
+                <Title order={3} size="h5" id="endpoints-picture" tabIndex={-1}>
                   {t("endpoints.picture.title")}
                 </Title>
                 <Text size="sm" c="dimmed">
@@ -146,6 +161,7 @@ function Answer({
                     leads={leads}
                     total={listed.length}
                     filtered={filtered}
+                    tableless={findings.noTables}
                     chosen={endpointId}
                     opened={opened}
                     onChoose={choose}

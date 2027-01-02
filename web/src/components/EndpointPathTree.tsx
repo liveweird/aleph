@@ -197,6 +197,7 @@ export default function EndpointPathTree({
   leads,
   total,
   filtered,
+  tableless,
   chosen,
   opened: { choices, setChoices, asked },
   onChoose,
@@ -209,6 +210,8 @@ export default function EndpointPathTree({
   /** The endpoints in the tree. */
   total: number;
   filtered: boolean;
+  /** Whether there is no table that anything could lead to. */
+  tableless: boolean;
   chosen: number | undefined;
   /** The rows opened and closed by hand, and what was last asked to be shown. */
   opened: ReturnType<typeof useOpenedRows>;
@@ -217,7 +220,7 @@ export default function EndpointPathTree({
 }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => ({ count: value, value: formatCount(value, i18n.resolvedLanguage) });
-  const words = useEndpointWords();
+  const words = useEndpointWords(tableless);
   const isOpen = (node: PathNode, holdsMost: boolean) => filtered || (choices.get(node.key) ?? holdsMost);
   const branches = useMemo(() => trees.flatMap((tree) => branchesOf(tree.rows)), [trees]);
   const shown = trees.map((tree) => ({ tree, rows: shownRows(tree.rows, isOpen) }));
@@ -233,17 +236,22 @@ export default function EndpointPathTree({
   }, [root, width, columns]);
   // Also when the picture is first drawn: it may be reached by a link to one endpoint.
   const inView = useRef("");
+  // After every draw until it is there: a filter that leaves it out is dropped a moment after it is asked for.
   useLayoutEffect(() => {
     if (inView.current === asked) return;
+    const pressed = root.current!.querySelector('[aria-pressed="true"]');
+    if (!pressed) return;
     inView.current = asked;
-    root.current!.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [root, asked]);
+    pressed.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 
   const press = (event: MouseEvent) => {
     const button = (event.target as HTMLElement).closest<HTMLElement>("[data-toggle], [data-choose]");
     const { toggle, choose } = button?.dataset ?? {};
     if (toggle !== undefined) {
-      // A closed row sums what is below, so a press on one of its marks opens it.
+      // A closed row sums what is below, so a press on one of its marks opens it. The mark is gone then where the row
+      // has no endpoint of its own in that column, and the focus would go with it: the name stays.
+      if (!button!.hasAttribute("aria-expanded")) button!.closest("tr")!.querySelector<HTMLElement>("th [data-place]")!.focus();
       setChoices(new Map([...choices, [toggle, !keys.has(toggle)]]));
     } else if (choose !== undefined) {
       onChoose(Number(choose));

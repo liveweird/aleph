@@ -5,9 +5,10 @@ import { formatCount } from "../utils/format";
 
 /**
  * The words for what some endpoints lead to: how many tables they can write and read, those only possibly apart, and what
- * is not known. The function stays the same while the language does, so that what is drawn with it is not drawn again.
+ * is not known. With [tableless] there is no table that anything could lead to, so stopping early promises no more. The
+ * function stays the same while the language does, so that what is drawn with it is not drawn again.
  */
-export function useEndpointWords() {
+export function useEndpointWords(tableless = false) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage;
   return useCallback(
@@ -28,11 +29,14 @@ export function useEndpointWords() {
       return [
         said || t("endpoints.words.none"),
         tally.notFollowed > 0 && t("endpoints.words.someNotFollowed", value(tally.notFollowed)),
-        tally.cut > 0 && (endpoints === 1 ? t("endpoints.words.cut") : t("endpoints.words.someCut", value(tally.cut))),
+        tally.cut > 0 &&
+          (endpoints === 1
+            ? t(tableless ? "endpoints.words.cutAlone" : "endpoints.words.cut")
+            : t(tableless ? "endpoints.words.someCutAlone" : "endpoints.words.someCut", value(tally.cut))),
       ]
         .filter(Boolean)
         .join("; ");
     },
-    [t, language],
+    [t, language, tableless],
   );
 }

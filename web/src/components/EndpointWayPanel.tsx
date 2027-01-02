@@ -20,14 +20,16 @@ interface Named {
   onTable: (tableId: number) => void;
 }
 
-function Chip({ chip, tables, holders, onTable }: Named & { chip: WayChip }) {
+/** A chip at the end of a way counts the other functions; one of a table that no way is shown to counts them all. */
+function Chip({ chip, unshown = false, tables, holders, onTable }: Named & { chip: WayChip; unshown?: boolean }) {
   return (
     <EndpointTableChip
       // Only the ways to listed tables are shown.
       table={tables.get(chip.tableId)!}
       holder={holders.get(chip.tableId)}
       accesses={chip.accesses}
-      more={chip.users - 1}
+      more={unshown ? 0 : chip.users - 1}
+      users={unshown ? chip.users : 0}
       onOpen={onTable}
     />
   );
@@ -147,7 +149,7 @@ export default function EndpointWayPanel({
         <Group gap={6}>
           <Text size="sm">{t("endpoints.way.hidden")}</Text>
           {hidden.map((chip) => (
-            <Chip key={`${chip.tableId} ${chip.users}`} chip={chip} {...named} />
+            <Chip key={`${chip.tableId} ${chip.users}`} chip={chip} unshown {...named} />
           ))}
         </Group>
       )}

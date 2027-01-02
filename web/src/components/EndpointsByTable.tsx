@@ -79,7 +79,7 @@ export default function EndpointsByTable({
       </VisuallyHidden>
       <Paper component="section" withBorder radius="md" p="sm" flex="1 1 auto" miw={0} aria-labelledby="endpoints-tables">
         <Stack gap="xs">
-          <Title order={3} size="h5" id="endpoints-tables">
+          <Title order={3} size="h5" id="endpoints-tables" tabIndex={-1}>
             {t("endpoints.tables.title")}
           </Title>
           <Text size="sm" c="dimmed">

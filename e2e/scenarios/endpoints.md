@@ -29,11 +29,11 @@
 ## Scenario: a table's name leads to the endpoints of the table, and Back returns
 
 1. An administrator presses the mark of `GET /users`, and `users` on a way.
-   - *Expected*: "By table", with the endpoints that can write and read `users`.
+   - *Expected*: "By table", with the endpoints that can write and read `users`, and the focus on its heading.
 2. They press `carts`.
    - *Expected*: that no endpoint was found, and that a way may be missed.
 3. They press the head of the column `/orders`.
-   - *Expected*: "By path" with the paths that have it.
+   - *Expected*: "By path" with the paths that have it, and the focus on its heading.
 4. They go back twice.
    - *Expected*: "By table" with `carts`, then "By path" with `GET /users` still chosen.
 
