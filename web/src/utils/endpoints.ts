@@ -189,10 +189,14 @@ export interface Row {
   open: boolean;
 }
 
-/** The rows on show, in their order. One that is alone at its level starts open, so that a tree never opens as one row. */
-export function shownRows(rows: readonly PathNode[], opened: (node: PathNode, alone: boolean) => boolean, level = 1): Row[] {
+/**
+ * The rows on show, in their order. [opened] is told whether a row holds most of the endpoints of its level, as one that
+ * is alone there does: such a row starts open, so that a tree never opens with little to see.
+ */
+export function shownRows(rows: readonly PathNode[], opened: (node: PathNode, holdsMost: boolean) => boolean, level = 1): Row[] {
+  const total = rows.reduce((sum, node) => sum + node.all.length, 0);
   return rows.flatMap((node) => {
-    const open = node.children.length > 0 && opened(node, rows.length === 1);
+    const open = node.children.length > 0 && opened(node, node.all.length * 2 > total);
     return [{ node, level, open }, ...(open ? shownRows(node.children, opened, level + 1) : [])];
   });
 }

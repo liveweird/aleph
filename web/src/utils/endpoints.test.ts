@@ -97,13 +97,32 @@ describe("the tree of paths", () => {
 
   test("shows the rows that are open, and opens one that is alone at its level", () => {
     const rows = treeOf([endpoint(1, "GET", "/api/v1/a"), endpoint(2, "GET", "/api/v1/b")], "");
-    const shown = shownRows(rows, (_, alone) => alone);
+    const shown = shownRows(rows, (_, holdsMost) => holdsMost);
     expect(shown.map((row) => [row.node.path, row.level, row.open])).toEqual([
       ["/api/v1", 1, true],
       ["/api/v1/a", 2, false],
       ["/api/v1/b", 2, false],
     ]);
     expect(shownRows(rows, () => false)).toHaveLength(1);
+  });
+
+  test("opens a row that holds more than half of the endpoints of its level, at every level", () => {
+    const paths = (...all: string[]) => {
+      const rows = treeOf(all.map((path, id) => endpoint(id, "GET", path)), "");
+      return shownRows(rows, (_, holdsMost) => holdsMost).map((row) => row.node.path);
+    };
+    // Three of five under `/api/v1`, beside two single rows; and below it, two of its three under `/a`.
+    expect(paths("/api/v1/a/x", "/api/v1/a/y", "/api/v1/b", "/healthz", "/readyz")).toEqual([
+      "/api/v1",
+      "/api/v1/a",
+      "/api/v1/a/x",
+      "/api/v1/a/y",
+      "/api/v1/b",
+      "/healthz",
+      "/readyz",
+    ]);
+    // Just half is not more than half.
+    expect(paths("/api/a", "/api/b", "/healthz", "/readyz")).toEqual(["/api", "/healthz", "/readyz"]);
   });
 
   test("has a tree for each module, the largest first, and one for what no module holds", () => {

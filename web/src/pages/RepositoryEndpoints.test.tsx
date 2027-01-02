@@ -111,13 +111,16 @@ afterEach(async () => {
 });
 
 describe("the tree of paths", () => {
-  test("starts closed, sums what is below a closed row, and opens it on a press", async () => {
+  test("starts open where a row holds most, sums what is below a closed row, and opens it on a press", async () => {
     const api = stubApi();
     renderPage();
     const grid = await tree();
 
     expect(asked(api)).toEqual(["/api/v1/revisions/5/endpoints?test=false"]);
     await waitFor(() => expect(address()).toBe("?revision=5"));
+    // `/users` holds five of the eight, so it starts open; the others have nothing below them.
+    expect(names(grid)).toEqual(["/health", "/users", "/{id}", "/orders", "/… (a part Aleph could not read)"]);
+    await userEvent.click(opener(grid, "users"));
     expect(names(grid)).toEqual(["/health", "/users5, 5 endpoints", "/… (a part Aleph could not read)"]);
     expect(within(grid).getAllByRole("columnheader").map((head) => head.textContent)).toEqual([
       "8 endpoints",
@@ -243,9 +246,10 @@ describe("the tree of paths", () => {
     const grid = await tree();
     const stops = () => [...grid.querySelectorAll<HTMLElement>("[data-place]")].filter((place) => place.tabIndex === 0);
     expect(stops()).toEqual([cell("GET /health, 2 endpoints here: Aleph found no table")]);
+    await userEvent.click(opener(grid, "users"));
 
     const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
-    act(() => stops()[0].focus());
+    act(() => cell(/^GET \/health/).focus());
     await userEvent.keyboard("{ArrowDown}");
     expect(cell(/^GET \/users and below/)).toHaveFocus();
     expect(stops()).toEqual([document.activeElement]);
@@ -450,7 +454,7 @@ describe("the filters", () => {
     expect(screen.getByText("No endpoint matches these filters.", { exact: false })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "back" }));
     expect(screen.getByRole("textbox", { name: "Part of a path" })).toHaveValue("");
-    expect(names(await tree())).toHaveLength(3);
+    expect(names(await tree())).toHaveLength(5);
     expect(grid).toBeDefined();
   });
 

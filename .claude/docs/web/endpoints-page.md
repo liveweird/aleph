@@ -9,8 +9,10 @@ answered: the contract, `getEndpoints` and `getEndpointWays`. Which kinds are en
 - **A tree of paths against methods** (`components/EndpointPathTree.tsx`, `utils/endpoints.ts`). A row that nothing
   branches from is joined with the parts under it; a trailing slash and a part that could not be read (`…`) stay rows of
   their own, so two of them are never taken for one path. Literal parts come before parameters.
-- **Rows start closed**, a row that is alone at its level open. A closed row sums the tables of everything below it and
-  counts the endpoints in each cell; a press on a mark opens it. The rows over a chosen endpoint are opened.
+- **Rows start closed, but one that holds more than half of the endpoints of its level starts open**, as a row that is
+  alone there does, at every level and in each module's tree: beside a `/healthz`, an `/api/v1` that holds nearly all
+  would else leave little to see. A closed row sums the tables of everything below it and counts the endpoints in each
+  cell; a press on a mark opens it. The rows over a chosen endpoint are opened.
 - **Columns** are GET, POST, PUT, PATCH, DELETE where present, other methods by name, then "any method" and "method not
   read". With more than one module each has a heading row, the largest first.
 - **A mark is a circle for reads and a square for writes, larger for more tables**, hollow where every one is only

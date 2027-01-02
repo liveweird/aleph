@@ -226,7 +226,7 @@ export default function EndpointPathTree({
     setOpenedFor(asked);
     setChoices(new Map([...choices, ...branchesTo(trees, chosen).map((node) => [node.key, true] as const)]));
   }
-  const opened = (node: PathNode, alone: boolean) => filtered || (choices.get(node.key) ?? alone);
+  const opened = (node: PathNode, holdsMost: boolean) => filtered || (choices.get(node.key) ?? holdsMost);
   const branches = useMemo(() => trees.flatMap((tree) => branchesOf(tree.rows)), [trees]);
   const shown = trees.map((tree) => ({ tree, rows: shownRows(tree.rows, opened) }));
   const keys = new Set(shown.flatMap((one) => one.rows).filter((row) => row.open).map((row) => row.node.key));
