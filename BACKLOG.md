@@ -75,6 +75,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow more statements on the tables of Exposed:** a receiver that is not written (`with(Users) { .. }`, or a
   function of the table object), an alias and what is joined to it, a property that holds a table or a join, and the
   source of `mergeFrom`.
+- [new] **Follow a table of Exposed that is handed to a helper** (`EventLog(database, GoalEvents)`, whose class then
+  writes `table.insert { .. }`). It is why the endpoints page says that no endpoint leads to nine tables of Lettuce and three
+  of Toadie, which endpoints do use.
 - [new] **Follow a table of Exposed further:** through more than one table class of the repository, one that fixes the
   name or leaves it empty, a companion object that is a table, classes that are tables, the packages of Exposed
   before 1 (`org.jetbrains.exposed.sql`), and an id table that only `dao.id.*` imports, which the library data does
