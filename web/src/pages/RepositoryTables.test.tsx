@@ -461,6 +461,16 @@ describe("the panel of a table", () => {
     expect(await within(await screen.findByRole("complementary")).findByRole("alert")).toBeInTheDocument();
   });
 
+  test("links the chosen table to the endpoints that lead to it", async () => {
+    stubApi();
+    renderPage("?revision=5&table=12");
+    const side = await screen.findByRole("complementary", { name: "The chosen table" });
+    expect(await within(side).findByRole("link", { name: "Which endpoints lead to it" })).toHaveAttribute(
+      "href",
+      "/repositories/3/endpoints?revision=5&view=tables&table=12",
+    );
+  });
+
   test("opens the element's panel from its names, whose link leads back to who uses a table", async () => {
     stubApi();
     renderPage("?revision=5&table=12");

@@ -11,7 +11,7 @@ export default function RepositoryTables() {
           <IndexStateNotice repository={repository} />
           {repository.currentRevision && (
             // Keyed by the repository: nothing of one carries to the next.
-            <RepositoryTablesView key={repository.id} revision={repository.currentRevision} />
+            <RepositoryTablesView key={repository.id} repositoryId={repository.id} revision={repository.currentRevision} />
           )}
         </>
       )}

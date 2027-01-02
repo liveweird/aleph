@@ -68,8 +68,9 @@ which dependencies read, write and refer to one, the plugins say ([plugins](../p
 
 ## Reached from elsewhere
 
-The tabs of a repository, the command palette while on a repository's pages, and "Who uses this table" on a table's
-element panel and page (`components/ElementView.tsx`).
+The tabs of a repository, the command palette while on a repository's pages, "Who uses this table" on a table's
+element panel and page (`components/ElementView.tsx`), and "Who reads and writes it" on the panel of a table on the
+[endpoints page](endpoints-page.md). The panel of a table links back there: "Which endpoints lead to it".
 
 ## Marks and colours
 

@@ -36,7 +36,14 @@ function stubApi({
   endpoints = SHOP_ENDPOINTS,
   ways = waysAnswer(),
   revision = {},
-}: { endpoints?: Endpoints | Response; ways?: EndpointWays | Response; revision?: Partial<Revision> } = {}) {
+  element = elementDetail({ id: USERS, name: "users", kind: "exposed.table", category: "VALUE" }),
+}: {
+  endpoints?: Endpoints | Response;
+  ways?: EndpointWays | Response;
+  revision?: Partial<Revision>;
+  /** What the panel of an element answers. */
+  element?: ReturnType<typeof elementDetail>;
+} = {}) {
   const answer = (body: unknown) => () => (body instanceof Response ? body.clone() : jsonResponse(200, body));
   const api = mockFetch([
     {
@@ -49,7 +56,7 @@ function stubApi({
     { match: /\/revisions\/5\/elements\/\d+\/ways$/, respond: answer(ways) },
     {
       match: /\/api\/v1\/revisions\/5\/elements\/\d+$/,
-      respond: () => jsonResponse(200, elementDetail({ id: USERS, name: "users", kind: "exposed.table", category: "VALUE" })),
+      respond: () => jsonResponse(200, element),
     },
     {
       match: /\/elements\/\d+\/dependencies\?/,
@@ -211,6 +218,20 @@ describe("the tree of paths", () => {
     await userEvent.click(within(side).getByRole("link", { name: "users" }));
     expect(screen.getByTestId("address")).toHaveAttribute("data-how", "PUSH");
     expect(address()).toBe("?revision=5&view=tables&endpoint=8&table=71");
+  });
+
+  test("links the element panel of an endpoint to what it leads to", async () => {
+    stubApi({ element: elementDetail({ id: 1, name: "GET /users", kind: "jakarta.endpoint", category: "CALLABLE" }) });
+    renderPage("?revision=5&endpoint=1");
+    await tree();
+    await userEvent.click(within(panel()).getByRole("link", { name: "GET /users" }));
+    const drawer = await screen.findByRole("dialog");
+
+    const link = await within(drawer).findByRole("link", { name: "What this endpoint leads to" });
+    expect(link).toHaveAttribute("href", "/repositories/3/endpoints?revision=5&endpoint=1");
+    await userEvent.click(link);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(address()).toBe("?revision=5&endpoint=1");
   });
 
   test("tells both of the endpoints that share a cell", async () => {

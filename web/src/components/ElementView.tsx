@@ -6,6 +6,7 @@ import type { ElementDetail } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import { usePeriod } from "../hooks/usePeriod";
+import { endpointPath } from "../utils/endpoints";
 import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import {
@@ -41,12 +42,17 @@ interface ViewProps {
   onLeave?: () => void;
 }
 
-/** The way to the page of the tables with this one chosen; nothing for what is no table. */
-function TableUsesLink({ element, revision, onLeave }: ViewProps) {
+/**
+ * The way to what another page says of this element: who uses a table, what an endpoint leads to. Nothing for an element
+ * of any other kind.
+ */
+function ViewLink({ element, revision, onLeave }: ViewProps) {
   const { t } = useTranslation();
   const { elementKinds } = useKinds();
   const { keep } = usePeriod();
-  if (!revision || !elementKinds?.some((one) => one.kind === element.kind && one.table)) return null;
+  const kind = elementKinds?.find((one) => one.kind === element.kind);
+  if (!revision || !(kind?.table || kind?.endpoint)) return null;
+  const path = kind.table ? tablePath : endpointPath;
   const leave = (event: MouseEvent) => {
     // A new tab leaves this view, and its panel, as they are.
     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onLeave?.();
@@ -54,13 +60,13 @@ function TableUsesLink({ element, revision, onLeave }: ViewProps) {
   return (
     <Anchor
       component={RouterLink}
-      to={keep(tablePath(revision.repositoryId, revision.id, element.id))}
+      to={keep(path(revision.repositoryId, revision.id, element.id))}
       size="sm"
       underline="always"
       onClick={leave}
       style={{ alignSelf: "flex-start" }}
     >
-      {t("tables.link")}
+      {t(kind.table ? "tables.link" : "endpoints.link")}
     </Anchor>
   );
 }
@@ -153,7 +159,7 @@ function Summary(props: ViewProps) {
   return (
     <Stack gap="md">
       <Properties element={element} />
-      <TableUsesLink {...props} />
+      <ViewLink {...props} />
       {element.ancestors.length > 0 && (
         <nav aria-label={t("elements.drawer.ancestors")}>
           <Breadcrumbs

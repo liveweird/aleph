@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ActionIcon, Kbd, Text, UnstyledButton } from "@mantine/core";
 import { useOs } from "@mantine/hooks";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
-import { IconDatabase, IconSearch } from "@tabler/icons-react";
+import { IconDatabase, IconRoute, IconSearch } from "@tabler/icons-react";
 import { ACCOUNT_NAV, sectionsFor } from "../utils/navigation";
 import { isAdmin } from "../api/session";
 import { usePeriod } from "../hooks/usePeriod";
@@ -13,7 +13,7 @@ import classes from "../theme.module.css";
 /**
  * The command palette: ⌘K / Ctrl K, or the search-looking trigger in the header. It lists every
  * page (the same nav model as the sidebar plus the account leaves), and on a repository's pages the
- * way to its tables. Renders BOTH the trigger and the Spotlight, mounted once in the shell header. No `highlightQuery`: it splits a label into
+ * ways to its tables and its endpoints. Renders BOTH the trigger and the Spotlight, mounted once in the shell header. No `highlightQuery`: it splits a label into
  * `<mark>` + text fragments, and tests/e2e locate results by their full name.
  */
 export default function CommandPalette() {
@@ -54,6 +54,12 @@ export default function CommandPalette() {
                 label: t("indexing.nav.tables"),
                 leftSection: <IconDatabase size={18} stroke={1.5} />,
                 onClick: () => go(keep(`/repositories/${repository}/tables`)),
+              },
+              {
+                id: "repository:endpoints",
+                label: t("indexing.nav.endpoints"),
+                leftSection: <IconRoute size={18} stroke={1.5} />,
+                onClick: () => go(keep(`/repositories/${repository}/endpoints`)),
               },
             ],
           },

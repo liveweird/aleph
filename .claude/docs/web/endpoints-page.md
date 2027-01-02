@@ -91,3 +91,9 @@ Reached by the switch "By path / By table" and by the name of a table anywhere o
 and "Only GET that can write" are steps for Back; typing on and choosing an endpoint or a table in its own picture are
 not. An address of another revision drops the chosen endpoint and table and says so. "Count tests too" is kept on the
 device (`endpoints.tests`); off sends `test=false`. The rows opened in the tree are kept while the other picture is shown.
+
+## Reached from elsewhere
+
+The tabs of a repository, the command palette while on a repository's pages, "What this endpoint leads to" on an
+endpoint's element panel and page (`components/ElementView.tsx`), and "Which endpoints lead to it" on the panel of a
+table on the [tables page](tables.md), which opens "By table" with that table chosen.

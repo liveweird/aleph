@@ -42,6 +42,7 @@ type Address = ReturnType<typeof useTablesAddress>;
 /** One answer: what stands out, the picture with the panel of the chosen table beside it, and the table. */
 function Answer({
   data,
+  repositoryId,
   revisionId,
   address,
   tests,
@@ -49,6 +50,7 @@ function Answer({
   onOpen,
 }: {
   data: Tables;
+  repositoryId: number;
   revisionId: number;
   address: Address;
   tests: boolean;
@@ -169,6 +171,7 @@ function Answer({
         <Box component="aside" className={classes.aside} aria-label={t("tables.panel.label")}>
           <Paper withBorder radius="md" p="sm">
             <TableUsePanel
+              repositoryId={repositoryId}
               revisionId={revisionId}
               tableId={tableId}
               data={data}
@@ -194,8 +197,10 @@ function Answer({
 
 /** The tables of one revision: what to look at and what to count, and the answer drawn. */
 export default function RepositoryTablesView({
+  repositoryId,
   revision,
 }: {
+  repositoryId: number;
   revision: NonNullable<RepositoryResponse["currentRevision"]>;
 }) {
   const { t } = useTranslation();
@@ -247,6 +252,7 @@ export default function RepositoryTablesView({
           <Box opacity={stale ? STALE_OPACITY : undefined}>
             <Answer
               data={data}
+              repositoryId={repositoryId}
               revisionId={revision.id}
               address={address}
               tests={counted}

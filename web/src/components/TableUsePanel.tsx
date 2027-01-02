@@ -1,11 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ActionIcon, Alert, Group, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Group, Stack, Text, Title } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
 import { getTableUses, type TableRelation, type Tables, type TableSummary, type TableUse } from "../api/tables";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevisionGone } from "../hooks/useRevisionGone";
+import { tableEndpointsPath } from "../utils/endpoints";
 import { packageNames, type Named } from "../utils/fileGroups";
 import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
@@ -310,6 +313,7 @@ function Related({
  * to. Every name in it is a link, and a plain click on one opens the element's panel.
  */
 export default function TableUsePanel({
+  repositoryId,
   revisionId,
   tableId,
   data,
@@ -317,6 +321,7 @@ export default function TableUsePanel({
   holders,
   onOpen,
 }: {
+  repositoryId: number;
   revisionId: number;
   /** The chosen table, as the address says it. */
   tableId: number | undefined;
@@ -326,6 +331,7 @@ export default function TableUsePanel({
   onOpen: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
+  const { keep } = usePeriod();
   const tables = useMemo(() => new Map(data.tables.map((table) => [table.id, table])), [data.tables]);
   const table = tableId === undefined ? undefined : tables.get(tableId);
 
@@ -363,6 +369,15 @@ export default function TableUsePanel({
         <Text component="div" size="xs" c="dimmed">
           <SourcePlace path={table.path} lineStart={table.line} elementId={table.fileId} onOpen={onOpen} />
         </Text>
+        <Anchor
+          component={RouterLink}
+          to={keep(tableEndpointsPath(repositoryId, revisionId, table.id))}
+          size="xs"
+          underline="always"
+          style={{ alignSelf: "flex-start" }}
+        >
+          {t("tables.panel.endpoints")}
+        </Anchor>
       </Stack>
       <Uses revisionId={revisionId} table={table} tests={tests} packages={data.packages} onOpen={onOpen} />
       <Related title={t("tables.panel.refersTo")} rows={refersTo} tables={tables} holders={holders} onOpen={onOpen} />

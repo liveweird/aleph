@@ -310,6 +310,14 @@ export function findingsOf(data: Endpoints, leads: Leads): Findings {
   };
 }
 
+/** The page of the endpoints with one of them chosen. */
+export const endpointPath = (repositoryId: number, revisionId: number, endpointId: number) =>
+  `/repositories/${repositoryId}/endpoints?revision=${revisionId}&endpoint=${endpointId}`;
+
+/** The page of the endpoints by table, with one table chosen. */
+export const tableEndpointsPath = (repositoryId: number, revisionId: number, tableId: number) =>
+  `/repositories/${repositoryId}/endpoints?revision=${revisionId}&view=tables&table=${tableId}`;
+
 /* ── By table ─────────────────────────────────────────────────────────────── */
 
 /** What stands before the part of a path that says what it is about. */
