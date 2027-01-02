@@ -144,6 +144,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [The period of history: chosen, kept from page to page, a period with no commit](../../e2e/scenarios/period.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
 - [The tables: who reads and writes them, how they relate, the ways to them](../../e2e/scenarios/tables.md)
+- [The endpoints: by path and by table, the ways to their tables and to the page](../../e2e/scenarios/endpoints.md)
 - [Asking with a query: the mark of a fault, the list, the picture, the examples](../../e2e/scenarios/query.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)

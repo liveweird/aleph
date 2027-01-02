@@ -381,8 +381,8 @@ The functions without a caller are a list to start from and not dead code: Ktor 
 
 ### From an endpoint to its tables
 
-**Built: the worker finds and stores it and the API answers it (`getEndpoints`, `getEndpointWays`); no page shows it
-yet.** For each endpoint, which tables the code behind it can
+**Built: the worker finds and stores it, the API answers it (`getEndpoints`, `getEndpointWays`) and
+[the page of the endpoints](web/endpoints-page.md) shows it.** For each endpoint, which tables the code behind it can
 read and which it can write, with the shortest way to each.
 
 - **Where it starts.** In the callable the endpoint sits in. Where that callable serves it (Spring, Jakarta REST), all
@@ -408,12 +408,31 @@ read and which it can write, with the shortest way to each.
   one. What is left out is counted (`persistence.md`, `WAYS_CUT`), and an endpoint that was not followed has no row
   rather than an empty one.
 
+**Measured** on the test stack before it was built (2027-01-02), with SQL that asks for categories of dependencies only,
+and before a table under a second name was followed, so Toadie has more since:
+
+| Repository | Endpoints | Lead to a table | GET that can write | Endpoint and callable pairs | Most reached by one |
+|---|---|---|---|---|---|
+| GeoPulse | 366 | 336 | 15 | 34,896 | 940 |
+| Flow | 118 | 108 | 1 | 6,992 | 257 |
+| Toadie | 152 | 141 | 5 | 10,238 | 882 |
+| Lettuce | 195 | 192 | 3 | 7,897 | 163 |
+| Apollo | 227 | 195 | 0 | 13,026 | 244 |
+| Conductor | 196 | no tables | | 171,538 | 3,774 |
+
+A revision has 516 to 1,775 ends (an endpoint, a table and an access) and at most 1,402 to 10,314 steps to keep; one
+endpoint has at most 29 ends and 302 steps. Of the paths of 1,517 endpoints there, 14 have a part that is not read (`…`, 13 of them the first),
+23 a wildcard or a value of the code (`*`, `**`, `{*path}`, `${..}`), 8 take any method and none an unread one; the
+longest has 11 parts and 105 characters. Flow declares 3 methods and paths twice, each pair on two handlers.
+
 **Where it is wrong.** What is shown is in the code; a request may not take it, since no condition is looked at. And it
 can miss:
 
 - what runs around a handler and is not written on its lines (filters, interceptors, aspects, plugins, listeners of
   events, scheduled work);
 - a call on a value that holds a function, and a handler kept outside the lines and only named on them;
+- a table that a shared helper is given as an argument (`EventLog(database, GoalEvents)`): in Lettuce nine tables of
+  events that endpoints use are said to be led to by none, which is why the page says that a way may be missed;
 - what making an object runs without a call of a constructor: an initializer block, the first value of a property;
 - code in the getter or the delegate of a property;
 - a method in the body of an enum constant;

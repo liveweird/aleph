@@ -26,6 +26,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Draw the edges of a query's picture of modules on a large repository.** They are made from the sums by file,
   400,000 at most, and 300,000 generated elements already have 310,000. Where every node is a module the module sums
   would do, or the sums could be added up in the database first.
+- [new] **Ask for endpoints in a query by what they lead to,** such as every endpoint that leads to one table.
 
 ## Languages and frameworks
 
@@ -106,7 +107,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   is missing. `get { }` and `get("/x") { }` are read.
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
   them to the endpoints of another module that serve them.
-- [todo] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
+- [new] **Follow calls on values that hold a function** in the ways from an endpoint. A handler that is kept outside the
+  lines of its route and only named on them leads to no table.
+- [new] **Tell an override whose parameter types are written differently** from those of the method above it. The ways
+  from an endpoint do not go down to it.
 - [new] **Say whose table a class below a mapped one has.** By reading `@Inheritance`: with one table for all
   it is that of the class at the top, and with the other two strategies each class has its own, named or not.
 - [new] **Leave a class below one of two classes of one name without a table of its own.** The platform does not list a
@@ -454,6 +458,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Link a collection table to the table of its owner** (`@CollectionTable`). The tables page lists it without a
   relation.
 - [new] **Show the tables of one module or package.** The tables page has the whole repository.
+- [new] **Show the endpoints of one module or package.** The endpoints page has the whole repository.
+- [new] **Show on the page of a function which endpoints lead to it.** Only a table says which endpoints do.
+- [new] **Say something of endpoints on the overview,** such as how many there are and how many GET ones can write.
+- [new] **Compare what an endpoint leads to between two revisions.**
+- [new] **Count other safe methods than GET in "can write".** `HEAD` and `OPTIONS` are not meant to change anything either.
 - [new] **Read the tables that only a migration creates,** and the keys between tables that only a migration declares.
 - [todo] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
