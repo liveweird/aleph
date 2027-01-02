@@ -348,15 +348,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [todo] **Show who knows which part of the code.** Estimate knowledge per person for each function from the changes they
   made, with recent work counting more, then roll it up through files and packages. Every estimate links to the commits
-  behind it.
+  behind it. What counts is agreed (`decisions.md`, 2027-01-02). Draft pictures are judged before the map is built.
 - [todo] **Show knowledge risk.** For each area: how many people know it well, areas only one person knows, areas whose
   experts are no longer active, and what would be left uncovered if a chosen person were away.
 - [new] **Show gaps for a person or team.** List the areas they depend on or work next to but have not changed, and who
   could teach them.
 - [todo] **Merge identities and classify contributors.** One person often has several names and emails. Support
-  `.mailmap` and manual merges, and treat bots separately.
+  `.mailmap` and manual merges, and treat bots separately. This comes first: the maps are wrong without it.
 - [new] **Treat AI co-authored commits as weaker evidence of human knowledge.** Read `Co-Authored-By` trailers, make the
-  weight configurable, and show areas written mostly with AI as their own risk.
+  weight configurable, and show areas written mostly with AI as their own risk. The owner decided on 2027-01-02 that the
+  human counts in full and the share with AI is shown beside it, so a lower weight needs a measurement that justifies it.
 - [new] **Discount commits that carry no knowledge.** Mass renames, formatting, dependency updates and generated code
   must not make someone an expert.
 - [new] **Count pull request reviews as knowledge.** Reviewing code is evidence of knowing it. This needs the optional
@@ -364,7 +365,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Keep knowledge maps about coverage, not performance.** No leaderboards, commit counts per person or
   productivity scores. Every signed-in user sees names; only an admin may ask what is uncovered without a person.
 - [todo] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
-  exercise these features.
+  exercise these features. Found: dgs-framework (Kotlin, 130 people), with komga, apollo and conductor beside it.
 
 ## Deeper analysis
 
@@ -468,7 +469,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Count other safe methods than GET in "can write".** `HEAD` and `OPTIONS` are not meant to change anything either.
 - [new] **Read the tables that only a migration creates,** and the keys between tables that only a migration declares.
 - [todo] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
-  summing up by package, hiding weak dependencies, or another layout.
+  summing up by package, hiding weak dependencies, or another layout. The owner approved drafts on 2027-01-02: packages
+  summed up in layers, and a matrix above about 40 boxes (`decisions.md`).
 - [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and
   packages lie under a module's source sets, so the graph's package choice offers the whole repository's packages inside
   a module. With the filter it can offer the module's own.
