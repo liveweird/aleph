@@ -10,6 +10,35 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.22.0",
+    date: "2027-01-02",
+    en: `**A page for the endpoints of a repository**
+
+- **By path.** The new "Endpoints" tab shows the paths as a tree, with a mark for each method: a circle where tables can be read,
+  a square where they can be written. Choose a mark to see the way through the code to each table.
+- **By table.** The other picture shows which parts of the API lead to each table. A table's panel on the "Tables" tab links to it.
+- **A way is what the code allows.** No condition is looked at, so a request may not take it. Hollow marks are only possible. A
+  table passed to a shared helper as an argument is not followed yet, so a way to it can be missing.
+- **Ktor.** Endpoints that code puts together with \`routing\`, \`route\` and \`get<Resource>\` are found now, also across
+  functions and files.
+- **Tables under a second name.** With Exposed, statements on a \`typealias\` of a table now count for that table.
+
+Projects need to be indexed again to get the ways, the endpoints of Ktor and the links of second names.`,
+    pl: `**Strona z endpointami repozytorium**
+
+- **Według ścieżki.** Nowa zakładka „Endpointy” pokazuje ścieżki jako drzewo, ze znakiem dla każdej metody: koło tam, gdzie
+  można odczytać tabele, kwadrat tam, gdzie można je zapisać. Wybierz znak, aby zobaczyć drogę przez kod do każdej tabeli.
+- **Według tabeli.** Drugi obraz pokazuje, które części API prowadzą do każdej tabeli. Prowadzi do niego także panel tabeli
+  w zakładce „Tabele”.
+- **Droga to coś, na co pozwala kod.** Warunki nie są sprawdzane, więc żądanie może nią nie pójść. Znaki puste w środku są tylko
+  możliwe. Tabela przekazana jako argument do wspólnej funkcji nie jest jeszcze śledzona, więc drogi do niej może brakować.
+- **Ktor.** Endpointy składane w kodzie przez \`routing\`, \`route\` i \`get<Resource>\` są teraz znajdowane, także między funkcjami
+  i plikami.
+- **Tabele pod drugą nazwą.** W Exposed instrukcje na \`typealias\` tabeli liczą się teraz dla tej tabeli.
+
+Aby dostać drogi, endpointy Ktora i linki drugich nazw, projekty trzeba zindeksować ponownie.`,
+  },
+  {
     version: "0.21.0",
     date: "2027-01-01",
     en: `**A page for the tables of a repository**
